@@ -90,6 +90,36 @@ impl CapabilitySwitch {
         )
         .await
     }
+
+    pub async fn h2800_button_indicator(
+        device: &ServiceDevice,
+        state: &StateHandle,
+    ) -> anyhow::Result<Self> {
+        let mut switch = Self::new(
+            device,
+            state,
+            &DeviceCapability::synthetic_toggle("buttonIndicator"),
+        )
+        .await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:led-on".to_string());
+        Ok(switch)
+    }
+
+    pub async fn h2800_motion_mode(
+        device: &ServiceDevice,
+        state: &StateHandle,
+    ) -> anyhow::Result<Self> {
+        let mut switch = Self::new(
+            device,
+            state,
+            &DeviceCapability::synthetic_toggle("motionMode"),
+        )
+        .await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:motion-sensor".to_string());
+        Ok(switch)
+    }
 }
 
 #[async_trait]
@@ -160,6 +190,25 @@ impl EntityInstance for CapabilitySwitch {
             if let Some(on) = device.gradient_state {
                 return client
                     .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
+                    .await;
+            }
+        }
+
+        if self.instance_name == "buttonIndicator" {
+            if let Some(on) = device.h2800_button_indicator {
+                return client
+                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
+                    .await;
+            }
+        }
+
+        if self.instance_name == "motionMode" {
+            if let Some(cfg) = device.h2800_radar_config {
+                return client
+                    .publish(
+                        &self.switch.state_topic,
+                        if cfg.enabled { "ON" } else { "OFF" },
+                    )
                     .await;
             }
         }

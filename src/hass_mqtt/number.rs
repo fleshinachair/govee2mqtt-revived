@@ -1,7 +1,7 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE,
-    SET_BRIGHTNESS_PREF_ROUTE,
+    SET_BRIGHTNESS_PREF_ROUTE, SET_MOTION_TIMEOUT_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::service::device::Device as ServiceDevice;
@@ -424,6 +424,113 @@ pub async fn mqtt_set_brightness_pref(
     if let Some(client) = state.get_hass_client().await {
         client
             .publish(h2800_brightness_pref_state_topic(&device), pref.to_string())
+            .await?;
+    }
+    Ok(())
+}
+
+fn h2800_motion_timeout_state_topic(device: &ServiceDevice) -> String {
+    format!("gv2mqtt/{}/notify-motion-timeout", topic_safe_id(device))
+}
+
+fn parse_h2800_motion_timeout(value: &str) -> anyhow::Result<u16> {
+    let parsed = value
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| anyhow::anyhow!("motion timeout must be a number, got {value:?}"))?;
+    anyhow::ensure!(
+        parsed.is_finite(),
+        "motion timeout must be a finite number, got {value:?}"
+    );
+    Ok(parsed.round().clamp(
+        f64::from(crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS),
+        f64::from(crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS),
+    ) as u16)
+}
+
+/// mmWave radar delayed shut-off interval (`30..=900` seconds) for the Govee H2800.
+pub struct H2800MotionTimeoutNumber {
+    number: NumberConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl H2800MotionTimeoutNumber {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_MOTION_TIMEOUT_ROUTE, &[("id", &id)])?;
+        let state_topic = h2800_motion_timeout_state_topic(device);
+        let unique_id = format!("gv2mqtt-{id}-motion-timeout");
+
+        Ok(Self {
+            number: NumberConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Motion Timeout".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id,
+                    entity_category: Some("config".to_string()),
+                    icon: Some("mdi:timer-outline".to_string()),
+                },
+                command_topic,
+                state_topic: Some(state_topic),
+                payload_reset: None,
+                min: Some(f32::from(crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS)),
+                max: Some(f32::from(crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS)),
+                step: 1.0,
+                unit_of_measurement: Some("s"),
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl EntityInstance for H2800MotionTimeoutNumber {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.number.publish(state, client).await
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        if let Some(cfg) = device.h2800_radar_config {
+            let delay = cfg.delay_seconds.clamp(
+                crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
+                crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
+            );
+            self.number.notify_state(client, &delay.to_string()).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_motion_timeout(
+    Payload(value): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let delay_seconds = parse_h2800_motion_timeout(&value)?;
+    let device = state.resolve_device_for_control(&id).await?;
+    state
+        .device_set_h2800_motion_timeout(&device, delay_seconds)
+        .await?;
+
+    if let Some(client) = state.get_hass_client().await {
+        client
+            .publish(
+                h2800_motion_timeout_state_topic(&device),
+                delay_seconds.to_string(),
+            )
             .await?;
     }
     Ok(())

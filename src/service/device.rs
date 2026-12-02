@@ -1,5 +1,5 @@
 use crate::ble::{
-    NotifyElementState, NotifyEnergyMonitoring, NotifyH2800ZoneState,
+    H2800RadarConfig, NotifyElementState, NotifyEnergyMonitoring, NotifyH2800ZoneState,
     NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
     NotifyKettleKeepWarm,
 };
@@ -138,6 +138,10 @@ pub struct Device {
     pub h2800_power_memory: Option<u8>,
     /// Last reported or written H2800 Ambient Brightness Preference (1..=100)
     pub h2800_brightness_pref: Option<u8>,
+    /// Last reported or written H2800 Button Indicator LED state (`aa 48` / `33 48`)
+    pub h2800_button_indicator: Option<bool>,
+    /// Last reported or written H2800 Motion Mode / mmWave radar config (`aa 47 01` / `33 47 01`)
+    pub h2800_radar_config: Option<H2800RadarConfig>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -482,6 +486,14 @@ impl Device {
 
     pub fn set_h2800_brightness_pref(&mut self, pref: u8) {
         self.h2800_brightness_pref.replace(pref);
+    }
+
+    pub fn set_h2800_button_indicator(&mut self, on: bool) {
+        self.h2800_button_indicator.replace(on);
+    }
+
+    pub fn set_h2800_radar_config(&mut self, cfg: H2800RadarConfig) {
+        self.h2800_radar_config.replace(cfg);
     }
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {

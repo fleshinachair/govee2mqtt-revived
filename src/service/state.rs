@@ -384,6 +384,19 @@ impl State {
                 Ok(false)
             }
             Ok(()) => {
+                // H2800 does not include button indicator (0x48) or radar config
+                // (0x47 01) in unsolicited `status` pushes, so query them over
+                // IoT ptReal to hydrate live settings without overwriting the
+                // user's app schedule on subsequent HA commands.
+                if device.sku == "H2800" {
+                    let mut queries = crate::ble::query_h2800_button_indicator().base64();
+                    queries.extend(crate::ble::query_h2800_radar_config().base64());
+                    if let Err(err) = iot.send_real(entry, queries).await {
+                        log::debug!(
+                            "Failed to query H2800 settings registers for {device}: {err:#}"
+                        );
+                    }
+                }
                 // The response will come in async via the mqtt loop in iot.rs
                 // However, if the device is offline, nothing will change our state.
                 // Let's explicitly mark the device as having been polled so that
@@ -934,6 +947,104 @@ impl State {
             Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::TriggerH2800OneTapAdjust {})?;
         self.send_pt_real_lan_or_iot(device, command.base64(), "trigger one-tap adjust")
             .await
+    }
+
+    pub async fn device_set_h2800_button_indicator(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let command = Base64HexBytes::encode_for_sku(
+            &device.sku,
+            &crate::ble::SetH2800ButtonIndicator { on },
+        )?;
+        self.send_pt_real_lan_or_iot(
+            device,
+            command.base64(),
+            &format!("set button indicator to {on}"),
+        )
+        .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_button_indicator(on);
+        Ok(())
+    }
+
+    async fn device_update_h2800_radar_config<F: FnOnce(&mut crate::ble::H2800RadarConfig)>(
+        self: &Arc<Self>,
+        device: &Device,
+        label: &str,
+        apply: F,
+    ) -> anyhow::Result<()> {
+        let mut cfg = self
+            .device_by_id(&device.id)
+            .await
+            .and_then(|d| d.h2800_radar_config)
+            .or(device.h2800_radar_config)
+            .unwrap_or_else(crate::ble::H2800RadarConfig::default_schedule);
+        apply(&mut cfg);
+        cfg.delay_seconds = cfg.delay_seconds.clamp(
+            crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
+            crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
+        );
+
+        let command =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetH2800RadarConfig(cfg))?;
+        self.send_pt_real_lan_or_iot(device, command.base64(), label)
+            .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_radar_config(cfg);
+        Ok(())
+    }
+
+    pub async fn device_set_h2800_motion_mode(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        self.device_update_h2800_radar_config(device, &format!("set motion mode to {on}"), |cfg| {
+            cfg.enabled = on
+        })
+        .await
+    }
+
+    pub async fn device_set_h2800_motion_distance(
+        self: &Arc<Self>,
+        device: &Device,
+        distance_code: u8,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(
+                distance_code,
+                crate::ble::H2800RadarConfig::DISTANCE_80CM
+                    | crate::ble::H2800RadarConfig::DISTANCE_150CM
+            ),
+            "H2800 motion distance code must be 2 (80cm) or 3 (1.5m), got {distance_code}"
+        );
+        self.device_update_h2800_radar_config(
+            device,
+            &format!("set motion distance code to {distance_code}"),
+            |cfg| cfg.distance_code = distance_code,
+        )
+        .await
+    }
+
+    pub async fn device_set_h2800_motion_timeout(
+        self: &Arc<Self>,
+        device: &Device,
+        delay_seconds: u16,
+    ) -> anyhow::Result<()> {
+        let clamped = delay_seconds.clamp(
+            crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
+            crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
+        );
+        self.device_update_h2800_radar_config(
+            device,
+            &format!("set motion timeout to {clamped}s"),
+            |cfg| cfg.delay_seconds = clamped,
+        )
+        .await
     }
 
     // FIXME: this function probably shouldn't exist here
@@ -2427,5 +2538,188 @@ mod tests {
             .device_set_gradient_toggle(&offline, false)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn h2800_hardware_settings_route_over_lan_and_preserve_radar_schedule() {
+        const H2800_ID: &str = "H2:80:00:SE:TT:IN:GS:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        let custom_schedule = crate::ble::H2800RadarConfig {
+            enabled: false,
+            start_hour: 8,
+            start_minute: 30,
+            duration_hours: 10,
+            duration_minutes: 15,
+            days_mask: 0x9f,
+            distance_code: crate::ble::H2800RadarConfig::DISTANCE_80CM,
+            delay_seconds: 120,
+        };
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: H2800_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_h2800_radar_config(custom_schedule);
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        // Power-Off Memory -> Stay Off (2)
+        state
+            .device_set_h2800_power_memory(&device, 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetH2800PowerMemory { mode: 2 })
+                .unwrap()
+                .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_power_memory,
+            Some(2)
+        );
+        assert!(state
+            .device_set_h2800_power_memory(&device, 3)
+            .await
+            .is_err());
+
+        // Ambient Brightness Preference -> 65
+        state
+            .device_set_h2800_brightness_pref(&device, 65)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800BrightnessPref { pref: 65 }
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_brightness_pref,
+            Some(65)
+        );
+
+        // One-Tap Adjust -> 33 4b 03 01
+        state
+            .device_trigger_h2800_onetap_adjust(&device)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::TriggerH2800OneTapAdjust {})
+                .unwrap()
+                .base64()
+        );
+
+        // Button Indicator -> OFF
+        state
+            .device_set_h2800_button_indicator(&device, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800ButtonIndicator { on: false }
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_button_indicator,
+            Some(false)
+        );
+
+        // Motion Mode ON -> preserves custom schedule/days/distance/delay!
+        state
+            .device_set_h2800_motion_mode(&device, true)
+            .await
+            .unwrap();
+        let expected_after_on = crate::ble::H2800RadarConfig {
+            enabled: true,
+            ..custom_schedule
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_after_on)
+            )
+            .unwrap()
+            .base64()
+        );
+
+        // Motion Distance -> 1.5m (code 3), preserving enabled=true and custom schedule
+        state
+            .device_set_h2800_motion_distance(&device, crate::ble::H2800RadarConfig::DISTANCE_150CM)
+            .await
+            .unwrap();
+        let expected_after_dist = crate::ble::H2800RadarConfig {
+            distance_code: crate::ble::H2800RadarConfig::DISTANCE_150CM,
+            ..expected_after_on
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_after_dist)
+            )
+            .unwrap()
+            .base64()
+        );
+
+        // Motion Timeout -> 10s clamps to firmware minimum 30s, preserving all other fields
+        state
+            .device_set_h2800_motion_timeout(&device, 10)
+            .await
+            .unwrap();
+        let expected_after_timeout = crate::ble::H2800RadarConfig {
+            delay_seconds: 30,
+            ..expected_after_dist
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_after_timeout)
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_radar_config,
+            Some(expected_after_timeout)
+        );
     }
 }

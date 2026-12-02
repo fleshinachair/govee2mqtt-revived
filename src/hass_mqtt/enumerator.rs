@@ -8,10 +8,13 @@ use crate::hass_mqtt::humidifier::Humidifier;
 use crate::hass_mqtt::instance::EntityList;
 use crate::hass_mqtt::light::DeviceLight;
 use crate::hass_mqtt::number::{
-    has_adjustable_range, H2800BrightnessPrefNumber, MusicSensitivityNumber, WorkModeNumber,
+    has_adjustable_range, H2800BrightnessPrefNumber, H2800MotionTimeoutNumber,
+    MusicSensitivityNumber, WorkModeNumber,
 };
 use crate::hass_mqtt::scene::SceneConfig;
-use crate::hass_mqtt::select::{H2800PowerMemorySelect, SceneModeSelect, WorkModeSelect};
+use crate::hass_mqtt::select::{
+    H2800MotionDistanceSelect, H2800PowerMemorySelect, SceneModeSelect, WorkModeSelect,
+};
 use crate::hass_mqtt::sensor::{
     BatterySensor, CapabilitySensor, DeviceStatusDiagnostic, EnergyMonitoringSensor,
     GlobalFixedDiagnostic, KettleHeatingState, KettleKeepWarmRemaining, KettlePlacedOnBase,
@@ -274,6 +277,10 @@ pub async fn enumerate_entities_for_device(
         entities.add(H2800PowerMemorySelect::new(d, state)?);
         entities.add(H2800BrightnessPrefNumber::new(d, state)?);
         entities.add(ButtonConfig::h2800_onetap_adjust_for_device(d)?);
+        entities.add(CapabilitySwitch::h2800_button_indicator(d, state).await?);
+        entities.add(CapabilitySwitch::h2800_motion_mode(d, state).await?);
+        entities.add(H2800MotionDistanceSelect::new(d, state)?);
+        entities.add(H2800MotionTimeoutNumber::new(d, state)?);
     }
 
     if let Some(info) = &d.http_device_info {
@@ -786,9 +793,10 @@ mod test {
         let lan_count = entity_count(&lan_only).await;
         // 1 status + 1 request-platform-data + 3 scene (next/prev/info) + 1 main light
         // + 4 synthetic switches (ambient/wall_wash/desk/gradient)
-        // + 3 H2800 config entities (power-memory, brightness-pref, onetap-adjust)
-        // + 16 segment lights = 29
-        assert_eq!(lan_count, 29);
+        // + 7 H2800 config entities (power-memory, brightness-pref, onetap-adjust,
+        //   button-indicator, motion-mode, motion-distance, motion-timeout)
+        // + 16 segment lights = 33
+        assert_eq!(lan_count, 33);
 
         // When Platform API also advertises the same 4 toggles plus powerSwitch,
         // only powerSwitch is added — the 4 H2800 toggles must not be duplicated.
@@ -806,5 +814,9 @@ mod test {
 
         let platform_count = entity_count(&with_platform).await;
         assert_eq!(platform_count, lan_count + 1);
+
+        // An unrelated LAN light must not receive any H2800-specific entities.
+        let other = device_with_capabilities("H9999", vec![]);
+        assert_eq!(entity_count(&other).await, 2);
     }
 }

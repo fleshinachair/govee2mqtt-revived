@@ -1,6 +1,7 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
-    instantiate_route, SET_MODE_SCENE_ROUTE, SET_POWER_MEMORY_ROUTE, SET_WORK_MODE_ROUTE,
+    instantiate_route, SET_MODE_SCENE_ROUTE, SET_MOTION_DISTANCE_ROUTE, SET_POWER_MEMORY_ROUTE,
+    SET_WORK_MODE_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
@@ -288,6 +289,113 @@ pub async fn mqtt_set_power_memory(
         if let Some(label) = h2800_power_memory_label(mode) {
             client
                 .publish(h2800_power_memory_state_topic(&device), label)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+const H2800_MOTION_DISTANCE_OPTIONS: [&str; 2] = ["80cm", "1.5m"];
+
+fn h2800_motion_distance_label(code: u8) -> Option<&'static str> {
+    match code {
+        crate::ble::H2800RadarConfig::DISTANCE_80CM => Some("80cm"),
+        crate::ble::H2800RadarConfig::DISTANCE_150CM => Some("1.5m"),
+        _ => None,
+    }
+}
+
+fn h2800_motion_distance_code(label: &str) -> anyhow::Result<u8> {
+    match label.trim() {
+        "80cm" => Ok(crate::ble::H2800RadarConfig::DISTANCE_80CM),
+        "1.5m" => Ok(crate::ble::H2800RadarConfig::DISTANCE_150CM),
+        other => anyhow::bail!("unsupported H2800 motion distance option {other:?}"),
+    }
+}
+
+fn h2800_motion_distance_state_topic(device: &ServiceDevice) -> String {
+    format!("gv2mqtt/{}/notify-motion-distance", topic_safe_id(device))
+}
+
+pub struct H2800MotionDistanceSelect {
+    select: SelectConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl H2800MotionDistanceSelect {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_MOTION_DISTANCE_ROUTE, &[("id", &id)])?;
+        let state_topic = h2800_motion_distance_state_topic(device);
+        let unique_id = format!("gv2mqtt-{id}-motion-distance");
+
+        Ok(Self {
+            select: SelectConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Motion Distance".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id,
+                    entity_category: Some("config".to_string()),
+                    icon: Some("mdi:radar".to_string()),
+                },
+                command_topic,
+                state_topic,
+                options: H2800_MOTION_DISTANCE_OPTIONS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl EntityInstance for H2800MotionDistanceSelect {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.select.publish(state, client).await
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        if let Some(label) = device
+            .h2800_radar_config
+            .and_then(|cfg| h2800_motion_distance_label(cfg.distance_code))
+        {
+            client.publish(&self.select.state_topic, label).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_motion_distance(
+    Payload(option): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let code = h2800_motion_distance_code(&option)?;
+    let device = state.resolve_device_for_control(&id).await?;
+    state
+        .device_set_h2800_motion_distance(&device, code)
+        .await
+        .context("mqtt_set_motion_distance")?;
+
+    if let Some(client) = state.get_hass_client().await {
+        if let Some(label) = h2800_motion_distance_label(code) {
+            client
+                .publish(h2800_motion_distance_state_topic(&device), label)
                 .await?;
         }
     }
