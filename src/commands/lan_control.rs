@@ -29,12 +29,12 @@ enum SubCommand {
     Color {
         color: csscolorparser::Color,
     },
-    /// Set RGB color of a single 0-based segment via local ptReal (H6061/H6066)
+    /// Set RGB color of a single 0-based segment via local ptReal (H6061/H6066/H2800)
     SegmentRgb {
         segment: u32,
         color: csscolorparser::Color,
     },
-    /// Set brightness (0..100) of a single 0-based segment via local ptReal (H6061/H6066)
+    /// Set brightness (0..100) of a single 0-based segment via local ptReal (H6061/H6066/H2800)
     SegmentBrightness {
         segment: u32,
         percent: u8,
@@ -85,12 +85,24 @@ impl LanControlCommand {
             }
             SubCommand::SegmentRgb { segment, color } => {
                 let [r, g, b, _a] = color.to_rgba8();
+                let protocol = crate::service::quirks::resolve_quirk(&device.sku)
+                    .and_then(|q| q.local_segment_protocol)
+                    .unwrap_or(crate::service::quirks::LocalSegmentProtocol::HexaPtReal);
                 device
-                    .send_segment_rgb(*segment, crate::lan_api::DeviceColor { r, g, b })
+                    .send_segment_rgb_with_protocol(
+                        protocol,
+                        *segment,
+                        crate::lan_api::DeviceColor { r, g, b },
+                    )
                     .await?;
             }
             SubCommand::SegmentBrightness { segment, percent } => {
-                device.send_segment_brightness(*segment, *percent).await?;
+                let protocol = crate::service::quirks::resolve_quirk(&device.sku)
+                    .and_then(|q| q.local_segment_protocol)
+                    .unwrap_or(crate::service::quirks::LocalSegmentProtocol::HexaPtReal);
+                device
+                    .send_segment_brightness_with_protocol(protocol, *segment, *percent)
+                    .await?;
             }
             SubCommand::Scene { list, scene } => {
                 let mut scene_code_by_name = BTreeMap::new();

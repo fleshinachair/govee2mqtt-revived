@@ -1015,8 +1015,22 @@ pub fn encode_hexa_segment_rgb(
     ]))
 }
 
-/// Encode a 20-byte `ptReal` segment brightness frame (`0x33 0x05 0x15 0x02`) for Govee Glide Hexa
-/// (H6061/H6066), placing the 2-byte little-endian segment bitmask at bytes 5..=6.
+/// Encode a 20-byte `ptReal` segment RGB frame (`0x33 0x05 0x15 0x01`) for Govee Smart Monitor
+/// Light Bar (H2800), placing the 2-byte little-endian segment bitmask at bytes 12..=13.
+pub fn encode_h2800_segment_rgb(
+    segments: &[u32],
+    r: u8,
+    g: u8,
+    b: u8,
+) -> anyhow::Result<Base64HexBytes> {
+    let [mask_lo, mask_hi] = build_segment_bitmask(segments)?;
+    Ok(Base64HexBytes::with_bytes(vec![
+        0x33, 0x05, 0x15, 0x01, r, g, b, 0x00, 0x00, 0x00, 0x00, 0x00, mask_lo, mask_hi,
+    ]))
+}
+
+/// Encode a 20-byte `ptReal` segment brightness frame (`0x33 0x05 0x15 0x02`) for devices using
+/// a 2-byte little-endian segment bitmask at bytes 5..=6 (Glide Hexa H6061/H6066 and H2800).
 pub fn encode_hexa_segment_brightness(
     segments: &[u32],
     brightness: u8,
@@ -1632,5 +1646,49 @@ a3 ff 05 0a 0f 06 0c 12 07 0e 15 00 00 00 00 00 00 00 00 58
         assert!(encode_hexa_segment_rgb(&[16], 255, 0, 0).is_err());
         assert!(encode_hexa_segment_brightness(&[], 100).is_err());
         assert!(encode_hexa_segment_brightness(&[16], 100).is_err());
+    }
+
+    #[test]
+    fn h2800_segment_rgb_and_brightness_vectors() {
+        // Hardware-verified H2800 ptReal frames (bitmask at bytes 12..=13 for RGB,
+        // bytes 5..=6 for brightness).
+        let seg0 = encode_h2800_segment_rgb(&[0], 0x12, 0x34, 0x56).unwrap();
+        assert_eq!(
+            seg0.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0x12, 0x34, 0x56, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x53,
+            ]
+        );
+
+        let seg8 = encode_h2800_segment_rgb(&[8], 0xff, 0x00, 0x00).unwrap();
+        assert_eq!(
+            seg8.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0xdc,
+            ]
+        );
+
+        let all_black = encode_h2800_segment_rgb(&(0..16).collect::<Vec<_>>(), 0, 0, 0).unwrap();
+        assert_eq!(
+            all_black.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x22,
+            ]
+        );
+
+        let seg0_bri = encode_hexa_segment_brightness(&[0], 42).unwrap();
+        assert_eq!(
+            seg0_bri.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x02, 0x2a, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x0a,
+            ]
+        );
+
+        assert!(encode_h2800_segment_rgb(&[], 255, 0, 0).is_err());
+        assert!(encode_h2800_segment_rgb(&[16], 255, 0, 0).is_err());
     }
 }

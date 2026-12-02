@@ -26,6 +26,9 @@ pub enum LocalSegmentProtocol {
     /// Govee Glide Hexa (H6061/H6066) `ptReal` 20-byte frames:
     /// RGB bitmask at bytes 9..=10, brightness bitmask at bytes 5..=6.
     HexaPtReal,
+    /// Govee Smart Monitor Light Bar (H2800) `ptReal` 20-byte frames:
+    /// RGB bitmask at bytes 12..=13, brightness bitmask at bytes 5..=6.
+    H2800PtReal,
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +387,11 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::device("H7173", DeviceType::Kettle, "mdi:kettle")
             .with_platform_temperature_sensor_units(TemperatureUnits::Fahrenheit)
             .with_show_as_preset_modes(&["Tea", "Coffee", "DIY"]),
+        // Govee Smart Monitor Light Bar (H2800): hardware-verified LAN API,
+        // 2700-6500K color temperature range, and 16 RGBIC segments via local ptReal.
+        Quirk::lan_api_capable_light("H2800", DESK)
+            .with_color_temp_range(2700, 6500)
+            .with_local_segments(LocalSegmentProtocol::H2800PtReal, 16),
         // Lights from the list of LAN API enabled devices
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
@@ -604,5 +612,20 @@ mod test {
             // ble_only would stop any entity from being created
             assert!(!quirk.ble_only, "{sku}");
         }
+    }
+
+    #[test]
+    fn h2800_is_a_lan_capable_monitor_light_bar_with_local_segments() {
+        let quirk = resolve_quirk("H2800").expect("H2800 quirk must be registered");
+        assert_eq!(quirk.device_type, DeviceType::Light);
+        assert_eq!(quirk.icon.as_ref(), DESK);
+        assert!(quirk.lan_api_capable);
+        assert!(quirk.iot_api_supported);
+        assert_eq!(quirk.color_temp_range, Some((2700, 6500)));
+        assert_eq!(
+            quirk.local_segment_protocol,
+            Some(LocalSegmentProtocol::H2800PtReal)
+        );
+        assert_eq!(quirk.default_segment_count, Some(16));
     }
 }

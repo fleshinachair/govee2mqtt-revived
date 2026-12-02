@@ -914,13 +914,15 @@ impl State {
         b: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
+            if let (Some(protocol), true) = (
                 device.local_segment_protocol(),
                 crate::ble::segment_fits_local_bitmask(segment),
             ) {
                 let color = crate::lan_api::DeviceColor { r, g, b };
                 log::info!("Using LAN API to set {device} segment {segment} color");
-                lan_dev.send_segment_rgb(segment, color).await?;
+                lan_dev
+                    .send_segment_rgb_with_protocol(protocol, segment, color)
+                    .await?;
                 return Ok(());
             }
         }
@@ -943,21 +945,27 @@ impl State {
         percent: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
+            if let (Some(protocol), true) = (
                 device.local_segment_protocol(),
                 crate::ble::segment_fits_local_bitmask(segment),
             ) {
                 if percent == 0 {
-                    // On H6061, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the panel off.
+                    // On H6061 and H2800, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the segment off.
                     log::info!("Using LAN API to turn {device} segment {segment} off");
                     lan_dev
-                        .send_segment_rgb(segment, crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 })
+                        .send_segment_rgb_with_protocol(
+                            protocol,
+                            segment,
+                            crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 },
+                        )
                         .await?;
                 } else {
                     log::info!(
                         "Using LAN API to set {device} segment {segment} brightness to {percent}%"
                     );
-                    lan_dev.send_segment_brightness(segment, percent).await?;
+                    lan_dev
+                        .send_segment_brightness_with_protocol(protocol, segment, percent)
+                        .await?;
                 }
                 return Ok(());
             }
