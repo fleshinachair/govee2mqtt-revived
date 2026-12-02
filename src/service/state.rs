@@ -2218,4 +2218,136 @@ mod tests {
             "the fallback must use the caller's snapshot"
         );
     }
+
+    async fn recv_lan_pt_real(sock: &tokio::net::UdpSocket) -> Vec<String> {
+        let mut buf = [0u8; 1024];
+        let (len, _) = tokio::time::timeout(Duration::from_secs(2), sock.recv_from(&mut buf))
+            .await
+            .expect("timed out waiting for LAN UDP packet")
+            .expect("recv_from failed");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&buf[..len]).expect("valid JSON LAN payload");
+        assert_eq!(parsed["msg"]["cmd"], "ptReal");
+        parsed["msg"]["data"]["command"]
+            .as_array()
+            .expect("command array")
+            .iter()
+            .map(|v| v.as_str().expect("base64 string").to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn h2800_lan_routes_segments_zones_and_gradient_over_udp() {
+        const H2800_ID: &str = "H2:80:00:LA:NR:OU:TE:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        let lan_dev = crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: H2800_ID.to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        };
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(lan_dev);
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        // Segment RGB (seg 0, #123456) -> H2800 bitmask at bytes 12..=13
+        state
+            .device_set_segment_rgb(&device, 0, 0x12, 0x34, 0x56)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_h2800_segment_rgb(&[0], 0x12, 0x34, 0x56)
+                .unwrap()
+                .base64()
+        );
+
+        // Segment brightness 42% (seg 0)
+        state
+            .device_set_segment_brightness(&device, 0, 42)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_hexa_segment_brightness(&[0], 42)
+                .unwrap()
+                .base64()
+        );
+
+        // Segment brightness 0% -> H2800 RGB (0,0,0) with bitmask at bytes 12..=13
+        state
+            .device_set_segment_brightness(&device, 8, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_h2800_segment_rgb(&[8], 0, 0, 0)
+                .unwrap()
+                .base64()
+        );
+
+        // Zone toggle: deskLightToggle ON -> 33 36 02 01, leaving other zones None
+        state
+            .device_set_element_toggle(&device, "deskLightToggle", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &SetElementToggle {
+                    element: 2,
+                    on: true,
+                }
+            )
+            .unwrap()
+            .base64()
+        );
+        let updated = state.device_by_id(H2800_ID).await.unwrap();
+        assert_eq!(updated.h2800_zone_state.desk, Some(true));
+        assert_eq!(updated.h2800_zone_state.ambient, None);
+        assert_eq!(updated.h2800_zone_state.wall_wash, None);
+
+        // Gradient toggle ON -> 33 a3 01
+        state
+            .device_set_gradient_toggle(&device, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetGradientToggle { on: true })
+                .unwrap()
+                .base64()
+        );
+        assert_eq!(
+            state.device_by_id(H2800_ID).await.unwrap().gradient_state,
+            Some(true)
+        );
+
+        // Without LAN, IoT, or Platform API, commands fail cleanly.
+        let offline = Device::new("H2800", "H2:80:00:OF:FL:IN:E0:01");
+        assert!(state
+            .device_set_segment_rgb(&offline, 0, 255, 0, 0)
+            .await
+            .is_err());
+        assert!(state
+            .device_set_element_toggle(&offline, "ambientLightToggle", true)
+            .await
+            .is_err());
+        assert!(state
+            .device_set_gradient_toggle(&offline, false)
+            .await
+            .is_err());
+    }
 }

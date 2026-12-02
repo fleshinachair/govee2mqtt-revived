@@ -761,4 +761,43 @@ mod test {
             entities.len()
         );
     }
+
+    #[tokio::test]
+    async fn h2800_enumerates_16_segments_and_toggles_without_duplicates() {
+        let mut lan_only = ServiceDevice::new("H2800", DEVICE_ID);
+        lan_only.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: DEVICE_ID.to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+
+        assert_eq!(lan_only.supports_segmented_rgb(), Some(0..16));
+        assert_eq!(lan_only.get_color_temperature_range(), Some((2700, 6500)));
+
+        let lan_count = entity_count(&lan_only).await;
+        // 1 status + 1 request-platform-data + 3 scene (next/prev/info) + 1 main light
+        // + 4 synthetic switches (ambient/wall_wash/desk/gradient) + 16 segment lights = 26
+        assert_eq!(lan_count, 26);
+
+        // When Platform API also advertises the same 4 toggles plus powerSwitch,
+        // only powerSwitch is added — the 4 H2800 toggles must not be duplicated.
+        let mut with_platform = device_with_capabilities(
+            "H2800",
+            vec![
+                DeviceCapability::synthetic_toggle("powerSwitch"),
+                DeviceCapability::synthetic_toggle("ambientLightToggle"),
+                DeviceCapability::synthetic_toggle("wallWashingLightToggle"),
+                DeviceCapability::synthetic_toggle("deskLightToggle"),
+                DeviceCapability::synthetic_toggle("gradientToggle"),
+            ],
+        );
+        with_platform.lan_device = lan_only.lan_device.clone();
+
+        let platform_count = entity_count(&with_platform).await;
+        assert_eq!(platform_count, lan_count + 1);
+    }
 }

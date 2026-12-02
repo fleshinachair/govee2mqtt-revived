@@ -1248,3 +1248,112 @@ mod energy_test {
         assert_eq!(packet.state.uptime_seconds(), Some(325070));
     }
 }
+
+#[cfg(test)]
+mod h2800_test {
+    use super::*;
+    use crate::service::device::H2800ZoneState;
+
+    #[test]
+    fn h2800_iot_status_decodes_zones_and_gradient() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+
+        // Sanitized H2800 IoT status push: onOff=1, 60%, 3000K, gradient=ON (with
+        // trailing Kelvin bytes 0x0b 0xb8), zones ambient=ON wall_wash=OFF desk=ON.
+        let status_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "status",
+                "state": {
+                    "onOff": 1,
+                    "brightness": 60,
+                    "color": {"r": 0, "g": 0, "b": 0},
+                    "colorTemInKelvin": 3000,
+                    "mode": 5
+                },
+                "op": {
+                    "command": [
+                        "qgUVAQu4AAAAAAAAAAAAAAAAAAg=",
+                        "qjYBAAEAAAAAAAAAAAAAAAAAAJw="
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        merge_iot_packet(&mut device, "H2800", &status_pkt);
+
+        let status = device
+            .iot_device_status
+            .as_ref()
+            .expect("iot status must be populated");
+        assert!(status.on);
+        assert_eq!(status.brightness, 60);
+        assert_eq!(status.color_temperature_kelvin, 3000);
+        assert_eq!(
+            device.h2800_zone_state,
+            H2800ZoneState {
+                ambient: Some(true),
+                wall_wash: Some(false),
+                desk: Some(true),
+            }
+        );
+        assert_eq!(device.gradient_state, Some(true));
+
+        // Echoed ptReal ACK packets (33 36 / 33 a3) must not clobber cached state.
+        let echo_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "ptReal",
+                "state": {},
+                "op": {
+                    "command": [
+                        "MzYAAAAAAAAAAAAAAAAAAAAAAAU=",
+                        "M6MBAAAAAAAAAAAAAAAAAAAAAJM="
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &echo_pkt);
+        assert_eq!(
+            device.h2800_zone_state,
+            H2800ZoneState {
+                ambient: Some(true),
+                wall_wash: Some(false),
+                desk: Some(true),
+            }
+        );
+        assert_eq!(device.gradient_state, Some(true));
+
+        // Subsequent status push flipping gradient OFF and all zones OFF.
+        let off_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "status",
+                "state": {"onOff": 0, "brightness": 60, "colorTemInKelvin": 0},
+                "op": {
+                    "command": [
+                        "qgUVAAAAAAAAAAAAAAAAAAAAALo=",
+                        "qjYAAAAAAAAAAAAAAAAAAAAAAJw="
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &off_pkt);
+        assert!(!device.iot_device_status.unwrap().on);
+        assert_eq!(
+            device.h2800_zone_state,
+            H2800ZoneState {
+                ambient: Some(false),
+                wall_wash: Some(false),
+                desk: Some(false),
+            }
+        );
+        assert_eq!(device.gradient_state, Some(false));
+    }
+}
