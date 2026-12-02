@@ -363,6 +363,82 @@ impl PacketManager {
             },
         ));
 
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetH2800PowerMemory,
+            SetH2800PowerMemory,
+            0x33,
+            0x41,
+            0x02,
+            mode,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            NotifyH2800PowerMemory,
+            NotifyH2800PowerMemory,
+            0xaa,
+            0x41,
+            0x02,
+            mode,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetH2800BrightnessPref,
+            SetH2800BrightnessPref,
+            0x33,
+            0x4b,
+            0x02,
+            pref,
+        ));
+
+        // H2800 reports ambient brightness preference in both the auto-pushed
+        // status form (`aa 4b 01 01 02 <pref>`) and the sub-register readback
+        // (`aa 4b 02 <pref>`). Reject `aa 4b 01 01 00 00` so an unrelated 0x4b
+        // reply never overwrites the preference with 0.
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |value: &NotifyH2800BrightnessPref| Ok(finish(vec![0xaa, 0x4b, 0x02, value.pref])),
+            |data| {
+                let Some(head) = data.get(..6) else {
+                    anyhow::bail!("EOF");
+                };
+                if head[0] != 0xaa || head[1] != 0x4b {
+                    anyhow::bail!("unexpected prefix for H2800 NotifyH2800BrightnessPref");
+                }
+                let pref = if head[2] == 0x01 && head[4] == 0x02 {
+                    head[5]
+                } else if head[2] == 0x02 {
+                    head[3]
+                } else {
+                    anyhow::bail!("unsupported 0x4b sub-register");
+                };
+                Ok(GoveeBlePacket::NotifyH2800BrightnessPref(
+                    NotifyH2800BrightnessPref { pref },
+                ))
+            },
+        ));
+
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |_value: &TriggerH2800OneTapAdjust| Ok(finish(vec![0x33, 0x4b, 0x03, 0x01])),
+            |data| {
+                let body = data.get(..data.len().saturating_sub(1)).unwrap_or_default();
+                let Some(head) = body.get(..4) else {
+                    anyhow::bail!("EOF");
+                };
+                anyhow::ensure!(
+                    head == [0x33, 0x4b, 0x03, 0x01]
+                        && body.get(4..).unwrap_or_default().iter().all(|&b| b == 0),
+                    "unexpected bytes for TriggerH2800OneTapAdjust"
+                );
+                Ok(GoveeBlePacket::TriggerH2800OneTapAdjust(
+                    TriggerH2800OneTapAdjust {},
+                ))
+            },
+        ));
+
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
             all_codecs: all_codecs.into_iter().map(Arc::new).collect(),
@@ -912,6 +988,36 @@ pub struct NotifyGradientState {
     pub on: bool,
 }
 
+/// Sets H2800 Power-Off Memory behavior (`33 41 02 <0|1|2>`):
+/// 0 = previous status, 1 = stay on, 2 = stay off.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetH2800PowerMemory {
+    pub mode: u8,
+}
+
+/// Reported H2800 Power-Off Memory (`aa 41 02 <0|1|2>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800PowerMemory {
+    pub mode: u8,
+}
+
+/// Sets H2800 Ambient Light Brightness Preference (`33 4b 02 <1..=100>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetH2800BrightnessPref {
+    pub pref: u8,
+}
+
+/// Reported H2800 Ambient Light Brightness Preference (`aa 4b 01 01 02 <pref>`
+/// or `aa 4b 02 <pref>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800BrightnessPref {
+    pub pref: u8,
+}
+
+/// Triggers the H2800 One-Tap Adjust ambient calibration fade (`33 4b 03 01`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct TriggerH2800OneTapAdjust {}
+
 /// Electrical readings reported by smart plugs with energy monitoring,
 /// such as the H5086, as part of their IoT status.
 /// The plug doesn't always fill in the checksum, but the packet
@@ -973,6 +1079,11 @@ pub enum GoveeBlePacket {
     NotifyH2800ZoneState(NotifyH2800ZoneState),
     SetGradientToggle(SetGradientToggle),
     NotifyGradientState(NotifyGradientState),
+    SetH2800PowerMemory(SetH2800PowerMemory),
+    NotifyH2800PowerMemory(NotifyH2800PowerMemory),
+    SetH2800BrightnessPref(SetH2800BrightnessPref),
+    NotifyH2800BrightnessPref(NotifyH2800BrightnessPref),
+    TriggerH2800OneTapAdjust(TriggerH2800OneTapAdjust),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -1849,6 +1960,57 @@ a3 ff 05 0a 0f 06 0c 12 07 0e 15 00 00 00 00 00 00 00 00 58
             .unwrap()
             .base64(),
             vec!["MzAAAQAAAAAAAAAAAAAAAAAAAAI="]
+        );
+    }
+
+    #[test]
+    fn h2800_power_memory_and_ambient_calibration_packets_match_captures() {
+        // Power-Off Memory write & captured status decode (mode 2 = stay off)
+        let mem_write = Base64HexBytes::encode_for_sku("H2800", &SetH2800PowerMemory { mode: 2 })
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            mem_write,
+            vec![0x33, 0x41, 0x02, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72]
+        );
+        assert_eq!(
+            decode_base64("H2800", "qkECAgAAAAAAAAAAAAAAAAAAAOs="),
+            GoveeBlePacket::NotifyH2800PowerMemory(NotifyH2800PowerMemory { mode: 2 })
+        );
+
+        // Ambient Brightness Preference write & both captured status forms
+        let pref_write =
+            Base64HexBytes::encode_for_sku("H2800", &SetH2800BrightnessPref { pref: 50 })
+                .unwrap()
+                .0
+                 .0;
+        assert_eq!(
+            pref_write,
+            vec![0x33, 0x4b, 0x02, 0x32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x48]
+        );
+        assert_eq!(
+            decode_base64("H2800", "qksBAQIBAAAAAAAAAAAAAAAAAOI="),
+            GoveeBlePacket::NotifyH2800BrightnessPref(NotifyH2800BrightnessPref { pref: 1 })
+        );
+        assert_eq!(
+            decode_base64("H2800", "qksCAQAAAAAAAAAAAAAAAAAAAOI="),
+            GoveeBlePacket::NotifyH2800BrightnessPref(NotifyH2800BrightnessPref { pref: 1 })
+        );
+        // Unrelated `aa 4b 01 01 00 00` must remain Generic
+        assert!(matches!(
+            decode_base64("H2800", "qksBAQAAAAAAAAAAAAAAAAAAAOE="),
+            GoveeBlePacket::Generic(_)
+        ));
+
+        // One-Tap Adjust trigger: 33 4b 03 01 ... 7a
+        let onetap = Base64HexBytes::encode_for_sku("H2800", &TriggerH2800OneTapAdjust {})
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            onetap,
+            vec![0x33, 0x4b, 0x03, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7a]
         );
     }
 }

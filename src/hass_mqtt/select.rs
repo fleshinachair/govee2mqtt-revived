@@ -1,6 +1,6 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
-    instantiate_route, SET_MODE_SCENE_ROUTE, SET_WORK_MODE_ROUTE,
+    instantiate_route, SET_MODE_SCENE_ROUTE, SET_POWER_MEMORY_ROUTE, SET_WORK_MODE_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
@@ -190,6 +190,107 @@ pub async fn mqtt_set_mode_scene(
         .await
         .context("mqtt_set_mode_scene: state.device_set_scene")?;
 
+    Ok(())
+}
+
+const H2800_POWER_MEMORY_OPTIONS: [&str; 3] = ["Previous Status", "Stay On", "Stay Off"];
+
+fn h2800_power_memory_label(mode: u8) -> Option<&'static str> {
+    H2800_POWER_MEMORY_OPTIONS.get(usize::from(mode)).copied()
+}
+
+fn h2800_power_memory_code(label: &str) -> anyhow::Result<u8> {
+    match label.trim() {
+        "Previous Status" => Ok(0),
+        "Stay On" => Ok(1),
+        "Stay Off" => Ok(2),
+        other => anyhow::bail!("unsupported H2800 power-off memory option {other:?}"),
+    }
+}
+
+fn h2800_power_memory_state_topic(device: &ServiceDevice) -> String {
+    format!("gv2mqtt/{}/notify-power-memory", topic_safe_id(device))
+}
+
+pub struct H2800PowerMemorySelect {
+    select: SelectConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl H2800PowerMemorySelect {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_POWER_MEMORY_ROUTE, &[("id", &id)])?;
+        let state_topic = h2800_power_memory_state_topic(device);
+        let unique_id = format!("gv2mqtt-{id}-power-memory");
+
+        Ok(Self {
+            select: SelectConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Power-Off Memory".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id,
+                    entity_category: Some("config".to_string()),
+                    icon: Some("mdi:power-settings".to_string()),
+                },
+                command_topic,
+                state_topic,
+                options: H2800_POWER_MEMORY_OPTIONS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl EntityInstance for H2800PowerMemorySelect {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.select.publish(state, client).await
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        if let Some(label) = device.h2800_power_memory.and_then(h2800_power_memory_label) {
+            client.publish(&self.select.state_topic, label).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_power_memory(
+    Payload(option): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let mode = h2800_power_memory_code(&option)?;
+    let device = state.resolve_device_for_control(&id).await?;
+    state
+        .device_set_h2800_power_memory(&device, mode)
+        .await
+        .context("mqtt_set_power_memory")?;
+
+    if let Some(client) = state.get_hass_client().await {
+        if let Some(label) = h2800_power_memory_label(mode) {
+            client
+                .publish(h2800_power_memory_state_topic(&device), label)
+                .await?;
+        }
+    }
     Ok(())
 }
 

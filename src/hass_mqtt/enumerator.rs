@@ -7,9 +7,11 @@ use crate::hass_mqtt::fan::Fan;
 use crate::hass_mqtt::humidifier::Humidifier;
 use crate::hass_mqtt::instance::EntityList;
 use crate::hass_mqtt::light::DeviceLight;
-use crate::hass_mqtt::number::{has_adjustable_range, MusicSensitivityNumber, WorkModeNumber};
+use crate::hass_mqtt::number::{
+    has_adjustable_range, H2800BrightnessPrefNumber, MusicSensitivityNumber, WorkModeNumber,
+};
 use crate::hass_mqtt::scene::SceneConfig;
-use crate::hass_mqtt::select::{SceneModeSelect, WorkModeSelect};
+use crate::hass_mqtt::select::{H2800PowerMemorySelect, SceneModeSelect, WorkModeSelect};
 use crate::hass_mqtt::sensor::{
     BatterySensor, CapabilitySensor, DeviceStatusDiagnostic, EnergyMonitoringSensor,
     GlobalFixedDiagnostic, KettleHeatingState, KettleKeepWarmRemaining, KettlePlacedOnBase,
@@ -269,6 +271,9 @@ pub async fn enumerate_entities_for_device(
                 );
             }
         }
+        entities.add(H2800PowerMemorySelect::new(d, state)?);
+        entities.add(H2800BrightnessPrefNumber::new(d, state)?);
+        entities.add(ButtonConfig::h2800_onetap_adjust_for_device(d)?);
     }
 
     if let Some(info) = &d.http_device_info {
@@ -780,8 +785,10 @@ mod test {
 
         let lan_count = entity_count(&lan_only).await;
         // 1 status + 1 request-platform-data + 3 scene (next/prev/info) + 1 main light
-        // + 4 synthetic switches (ambient/wall_wash/desk/gradient) + 16 segment lights = 26
-        assert_eq!(lan_count, 26);
+        // + 4 synthetic switches (ambient/wall_wash/desk/gradient)
+        // + 3 H2800 config entities (power-memory, brightness-pref, onetap-adjust)
+        // + 16 segment lights = 29
+        assert_eq!(lan_count, 29);
 
         // When Platform API also advertises the same 4 toggles plus powerSwitch,
         // only powerSwitch is added — the 4 H2800 toggles must not be duplicated.

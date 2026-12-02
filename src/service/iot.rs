@@ -659,6 +659,12 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifyGradientState(grad) => {
                     device.set_gradient_state(grad.on);
                 }
+                GoveeBlePacket::NotifyH2800PowerMemory(mem) => {
+                    device.set_h2800_power_memory(mem.mode);
+                }
+                GoveeBlePacket::NotifyH2800BrightnessPref(pref) => {
+                    device.set_h2800_brightness_pref(pref.pref);
+                }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);
                 }
@@ -691,6 +697,9 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::SetHumidifierMode(_)
                 | GoveeBlePacket::SetElementToggle(_)
                 | GoveeBlePacket::SetGradientToggle(_)
+                | GoveeBlePacket::SetH2800PowerMemory(_)
+                | GoveeBlePacket::SetH2800BrightnessPref(_)
+                | GoveeBlePacket::TriggerH2800OneTapAdjust(_)
                 | GoveeBlePacket::SetHumidifierNightlight(_) => {
                     // Ignore packets that are essentially echoing
                     // commands sent to the device

@@ -44,6 +44,9 @@ command_routes! {
     FAN_COMMAND_ROUTE = "gv2mqtt/fan/:id/command";
     ENERGY_COUNTER_ROUTE = "gv2mqtt/energy/:id/counter";
     AUTO_STOP_ROUTE = "gv2mqtt/:id/set-auto-stop";
+    SET_POWER_MEMORY_ROUTE = "gv2mqtt/:id/set-power-memory";
+    SET_BRIGHTNESS_PREF_ROUTE = "gv2mqtt/:id/set-brightness-pref";
+    ONETAP_ADJUST_ROUTE = "gv2mqtt/:id/onetap-adjust";
 }
 
 /// A command topic that was instantiated from a registered route pattern.

@@ -134,6 +134,10 @@ pub struct Device {
     pub h2800_zone_state: H2800ZoneState,
     /// Last reported or optimistically toggled gradient state (e.g. H2800 `aa 05 15`)
     pub gradient_state: Option<bool>,
+    /// Last reported or written H2800 Power-Off Memory mode (0=previous, 1=stay on, 2=stay off)
+    pub h2800_power_memory: Option<u8>,
+    /// Last reported or written H2800 Ambient Brightness Preference (1..=100)
+    pub h2800_brightness_pref: Option<u8>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -470,6 +474,14 @@ impl Device {
 
     pub fn set_gradient_state(&mut self, on: bool) {
         self.gradient_state.replace(on);
+    }
+
+    pub fn set_h2800_power_memory(&mut self, mode: u8) {
+        self.h2800_power_memory.replace(mode);
+    }
+
+    pub fn set_h2800_brightness_pref(&mut self, pref: u8) {
+        self.h2800_brightness_pref.replace(pref);
     }
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {

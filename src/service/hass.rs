@@ -3,9 +3,10 @@ use crate::hass_mqtt::command_routes::{
     device_id_segment, CommandTopic, AUTO_STOP_ROUTE, ENERGY_COUNTER_ROUTE, FAN_COMMAND_ROUTE,
     FAN_SET_PERCENTAGE_ROUTE, HUMIDIFIER_SET_MODE_ROUTE, HUMIDIFIER_SET_TARGET_ROUTE,
     LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE, MUSIC_SENSITIVITY_CLEAR_ROUTE,
-    MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE, ONECLICK_ROUTE, PURGE_CACHES_ROUTE,
-    REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_MODE_SCENE_ROUTE,
-    SET_MUSIC_PALETTE_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
+    MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE, ONECLICK_ROUTE, ONETAP_ADJUST_ROUTE,
+    PURGE_CACHES_ROUTE, REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE,
+    SET_BRIGHTNESS_PREF_ROUTE, SET_MODE_SCENE_ROUTE, SET_MUSIC_PALETTE_ROUTE,
+    SET_POWER_MEMORY_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -95,6 +96,9 @@ macro_rules! mqtt_routes {
             FAN_COMMAND_ROUTE => crate::hass_mqtt::fan::mqtt_fan_command,
             ENERGY_COUNTER_ROUTE => mqtt_energy_counter,
             AUTO_STOP_ROUTE => crate::hass_mqtt::switch::mqtt_set_auto_stop,
+            SET_POWER_MEMORY_ROUTE => crate::hass_mqtt::select::mqtt_set_power_memory,
+            SET_BRIGHTNESS_PREF_ROUTE => crate::hass_mqtt::number::mqtt_set_brightness_pref,
+            ONETAP_ADJUST_ROUTE => mqtt_onetap_adjust,
         }
     };
 }
@@ -823,6 +827,15 @@ async fn mqtt_scene_prev(
     State(state): State<StateHandle>,
 ) -> anyhow::Result<()> {
     scene_cycle(&state, &id, -1).await
+}
+
+async fn mqtt_onetap_adjust(
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let device = state.resolve_device_for_control(&id).await?;
+    state.device_trigger_h2800_onetap_adjust(&device).await?;
+    Ok(())
 }
 
 /// Computes the target scene index for cycling.
@@ -1809,6 +1822,12 @@ mod tests {
             ("gv2mqtt/fan/:id/command", "mqtt_fan_command"),
             ("gv2mqtt/energy/:id/counter", "mqtt_energy_counter"),
             ("gv2mqtt/:id/set-auto-stop", "mqtt_set_auto_stop"),
+            ("gv2mqtt/:id/set-power-memory", "mqtt_set_power_memory"),
+            (
+                "gv2mqtt/:id/set-brightness-pref",
+                "mqtt_set_brightness_pref",
+            ),
+            ("gv2mqtt/:id/onetap-adjust", "mqtt_onetap_adjust"),
         ];
 
         assert_eq!(MQTT_ROUTE_PAIRINGS.len(), EXPECTED.len());

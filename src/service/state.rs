@@ -858,6 +858,84 @@ impl State {
         anyhow::bail!("Unable to set gradientToggle for {device}");
     }
 
+    async fn send_pt_real_lan_or_iot(
+        self: &Arc<Self>,
+        device: &Device,
+        commands: Vec<String>,
+        label: &str,
+    ) -> anyhow::Result<()> {
+        if let Some(lan_dev) = &device.lan_device {
+            log::info!("Using LAN API to {label} for {device}");
+            lan_dev.send_real(commands).await?;
+            return Ok(());
+        }
+
+        if let Some(iot) = self.get_iot_client().await {
+            if let Some(info) = &device.undoc_device_info {
+                log::info!("Using IoT API to {label} for {device}");
+                iot.send_real(&info.entry, commands).await?;
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("Unable to {label} for {device}: no LAN or IoT path available");
+    }
+
+    pub async fn device_set_h2800_power_memory(
+        self: &Arc<Self>,
+        device: &Device,
+        mode: u8,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            mode <= 2,
+            "H2800 power-off memory mode must be 0..=2, got {mode}"
+        );
+        let command =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetH2800PowerMemory { mode })?;
+        self.send_pt_real_lan_or_iot(
+            device,
+            command.base64(),
+            &format!("set power-off memory to {mode}"),
+        )
+        .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_power_memory(mode);
+        Ok(())
+    }
+
+    pub async fn device_set_h2800_brightness_pref(
+        self: &Arc<Self>,
+        device: &Device,
+        pref: u8,
+    ) -> anyhow::Result<()> {
+        let clamped = pref.clamp(1, 100);
+        let command = Base64HexBytes::encode_for_sku(
+            &device.sku,
+            &crate::ble::SetH2800BrightnessPref { pref: clamped },
+        )?;
+        self.send_pt_real_lan_or_iot(
+            device,
+            command.base64(),
+            &format!("set ambient brightness preference to {clamped}"),
+        )
+        .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_brightness_pref(clamped);
+        Ok(())
+    }
+
+    pub async fn device_trigger_h2800_onetap_adjust(
+        self: &Arc<Self>,
+        device: &Device,
+    ) -> anyhow::Result<()> {
+        let command =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::TriggerH2800OneTapAdjust {})?;
+        self.send_pt_real_lan_or_iot(device, command.base64(), "trigger one-tap adjust")
+            .await
+    }
+
     // FIXME: this function probably shouldn't exist here
     async fn try_humidifier_set_nightlight<F: Fn(&mut SetHumidifierNightlightParams)>(
         self: &Arc<Self>,

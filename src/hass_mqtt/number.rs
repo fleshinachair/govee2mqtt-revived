@@ -1,6 +1,7 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE,
+    SET_BRIGHTNESS_PREF_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::service::device::Device as ServiceDevice;
@@ -329,6 +330,103 @@ fn parse_music_sensitivity(value: &str) -> anyhow::Result<u8> {
         "music sensitivity must be a finite number, got {value:?}"
     );
     Ok(parsed.round().clamp(0.0, 100.0) as u8)
+}
+
+fn h2800_brightness_pref_state_topic(device: &ServiceDevice) -> String {
+    format!("gv2mqtt/{}/notify-brightness-pref", topic_safe_id(device))
+}
+
+fn parse_h2800_brightness_pref(value: &str) -> anyhow::Result<u8> {
+    let parsed = value
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| anyhow::anyhow!("brightness preference must be a number, got {value:?}"))?;
+    anyhow::ensure!(
+        parsed.is_finite(),
+        "brightness preference must be a finite number, got {value:?}"
+    );
+    Ok(parsed.round().clamp(1.0, 100.0) as u8)
+}
+
+/// Ambient light brightness preference (`1..=100`) for the Govee H2800.
+pub struct H2800BrightnessPrefNumber {
+    number: NumberConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl H2800BrightnessPrefNumber {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_BRIGHTNESS_PREF_ROUTE, &[("id", &id)])?;
+        let state_topic = h2800_brightness_pref_state_topic(device);
+        let unique_id = format!("gv2mqtt-{id}-brightness-pref");
+
+        Ok(Self {
+            number: NumberConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Ambient Brightness Preference".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id,
+                    entity_category: Some("config".to_string()),
+                    icon: Some("mdi:brightness-auto".to_string()),
+                },
+                command_topic,
+                state_topic: Some(state_topic),
+                payload_reset: None,
+                min: Some(1.0),
+                max: Some(100.0),
+                step: 1.0,
+                unit_of_measurement: None,
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl EntityInstance for H2800BrightnessPrefNumber {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.number.publish(state, client).await
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        if let Some(pref) = device.h2800_brightness_pref {
+            self.number.notify_state(client, &pref.to_string()).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_brightness_pref(
+    Payload(value): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let pref = parse_h2800_brightness_pref(&value)?;
+    let device = state.resolve_device_for_control(&id).await?;
+    state
+        .device_set_h2800_brightness_pref(&device, pref)
+        .await?;
+
+    if let Some(client) = state.get_hass_client().await {
+        client
+            .publish(h2800_brightness_pref_state_topic(&device), pref.to_string())
+            .await?;
+    }
+    Ok(())
 }
 
 async fn publish_current_music_sensitivity_with<P: MusicSensitivityPublisher>(
