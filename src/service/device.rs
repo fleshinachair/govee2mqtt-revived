@@ -1,6 +1,7 @@
 use crate::ble::{
-    NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
-    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm,
+    NotifyElementState, NotifyEnergyMonitoring, NotifyH2800ZoneState,
+    NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
+    NotifyKettleKeepWarm,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -80,6 +81,18 @@ fn with_segment_count(
     }
 }
 
+/// Per-zone on/off state for the H2800 Smart Monitor Light Bar.
+///
+/// Each zone is tracked independently as `Option<bool>` so an optimistic LAN
+/// toggle of one zone does not fabricate states for the other two zones when
+/// AWS IoT is not connected.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct H2800ZoneState {
+    pub ambient: Option<bool>,
+    pub wall_wash: Option<bool>,
+    pub desk: Option<bool>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Device {
     pub sku: String,
@@ -117,6 +130,10 @@ pub struct Device {
     /// Last reported main-panel / halo-ring state, for fixtures that
     /// have independently switchable elements
     pub element_state: Option<NotifyElementState>,
+    /// Last reported or optimistically toggled zone states for H2800
+    pub h2800_zone_state: H2800ZoneState,
+    /// Last reported or optimistically toggled gradient state (e.g. H2800 `aa 05 15`)
+    pub gradient_state: Option<bool>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -432,6 +449,27 @@ impl Device {
 
     pub fn set_element_state(&mut self, params: NotifyElementState) {
         self.element_state.replace(params);
+    }
+
+    pub fn set_h2800_zone_state(&mut self, zones: NotifyH2800ZoneState) {
+        self.h2800_zone_state = H2800ZoneState {
+            ambient: Some(zones.ambient),
+            wall_wash: Some(zones.wall_wash),
+            desk: Some(zones.desk),
+        };
+    }
+
+    pub fn set_h2800_zone_toggle(&mut self, instance: &str, on: bool) {
+        match instance {
+            "ambientLightToggle" => self.h2800_zone_state.ambient = Some(on),
+            "wallWashingLightToggle" => self.h2800_zone_state.wall_wash = Some(on),
+            "deskLightToggle" => self.h2800_zone_state.desk = Some(on),
+            _ => {}
+        }
+    }
+
+    pub fn set_gradient_state(&mut self, on: bool) {
+        self.gradient_state.replace(on);
     }
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {

@@ -144,6 +144,26 @@ impl EntityInstance for CapabilitySwitch {
             }
         }
 
+        let h2800_zone_on = match self.instance_name.as_str() {
+            "ambientLightToggle" => device.h2800_zone_state.ambient,
+            "wallWashingLightToggle" => device.h2800_zone_state.wall_wash,
+            "deskLightToggle" => device.h2800_zone_state.desk,
+            _ => None,
+        };
+        if let Some(on) = h2800_zone_on {
+            return client
+                .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
+                .await;
+        }
+
+        if self.instance_name == "gradientToggle" {
+            if let Some(on) = device.gradient_state {
+                return client
+                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
+                    .await;
+            }
+        }
+
         if let Some(cap) = device.get_state_capability_by_instance(&self.instance_name) {
             match cap.state.pointer("/value").and_then(|v| v.as_i64()) {
                 Some(n) => {

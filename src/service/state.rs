@@ -747,22 +747,24 @@ impl State {
         anyhow::bail!("Unable to control color temperature for {device}");
     }
 
-    /// Turn one light element (main panel / background halo ring) on or off.
+    /// Turn one light element (main/halo on H1270, or ambient/wall-wash/desk
+    /// zones on H2800) on or off.
     ///
-    /// The Platform API exposes these as the `mainLightToggle` and
-    /// `backgroundLightToggle` instances, but at least on the H1270 those
-    /// report success without changing anything. The IoT path carries the
-    /// packet the vendor app itself uses, so try it first and only fall back
-    /// to the Platform API for devices we have no packet encoding for.
+    /// When a `SetElementToggle` packet codec is registered for `device.sku`,
+    /// prefer local LAN `ptReal`, then AWS IoT `ptReal`, and finally fall back
+    /// to the Platform API.
     pub async fn device_set_element_toggle(
         self: &Arc<Self>,
         device: &Device,
         instance: &str,
         on: bool,
     ) -> anyhow::Result<()> {
-        let element = match instance {
-            "mainLightToggle" => Some(0),
-            "backgroundLightToggle" => Some(1),
+        let element = match (device.sku.as_str(), instance) {
+            ("H2800", "ambientLightToggle") => Some(0),
+            ("H2800", "wallWashingLightToggle") => Some(1),
+            ("H2800", "deskLightToggle") => Some(2),
+            (_, "mainLightToggle") => Some(0),
+            (_, "backgroundLightToggle") => Some(1),
             _ => None,
         };
 
@@ -772,10 +774,22 @@ impl State {
             if let Ok(command) =
                 Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
             {
+                if let Some(lan_dev) = &device.lan_device {
+                    log::info!("Using LAN API to set {device} {instance} to {on}");
+                    lan_dev.send_real(command.base64()).await?;
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .set_h2800_zone_toggle(instance, on);
+                    return Ok(());
+                }
+
                 if let Some(iot) = self.get_iot_client().await {
                     if let Some(info) = &device.undoc_device_info {
                         log::info!("Using IoT API to set {device} {instance} to {on}");
                         iot.send_real(&info.entry, command.base64()).await?;
+                        self.device_mut(&device.sku, &device.id)
+                            .await
+                            .set_h2800_zone_toggle(instance, on);
                         return Ok(());
                     }
                 }
@@ -786,11 +800,62 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} {instance} to {on}");
                 client.set_toggle_state(info, instance, on).await?;
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .set_h2800_zone_toggle(instance, on);
                 return Ok(());
             }
         }
 
         anyhow::bail!("Unable to set {instance} for {device}");
+    }
+
+    /// Turn gradient blending (`gradientToggle`) on or off.
+    ///
+    /// When a `SetGradientToggle` codec is registered for `device.sku` (e.g.
+    /// H2800 `33 a3 <on>`), prefer LAN `ptReal`, then AWS IoT `ptReal`, before
+    /// falling back to the Platform API.
+    pub async fn device_set_gradient_toggle(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        if let Ok(command) =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetGradientToggle { on })
+        {
+            if let Some(lan_dev) = &device.lan_device {
+                log::info!("Using LAN API to set {device} gradientToggle to {on}");
+                lan_dev.send_real(command.base64()).await?;
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .set_gradient_state(on);
+                return Ok(());
+            }
+
+            if let Some(iot) = self.get_iot_client().await {
+                if let Some(info) = &device.undoc_device_info {
+                    log::info!("Using IoT API to set {device} gradientToggle to {on}");
+                    iot.send_real(&info.entry, command.base64()).await?;
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .set_gradient_state(on);
+                    return Ok(());
+                }
+            }
+        }
+
+        if let Some(client) = self.get_platform_client().await {
+            if let Some(info) = &device.http_device_info {
+                log::info!("Using Platform API to set {device} gradientToggle to {on}");
+                client.set_toggle_state(info, "gradientToggle", on).await?;
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .set_gradient_state(on);
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("Unable to set gradientToggle for {device}");
     }
 
     // FIXME: this function probably shouldn't exist here

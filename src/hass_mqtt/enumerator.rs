@@ -244,6 +244,33 @@ pub async fn enumerate_entities_for_device(
         entities.add(CapabilitySwitch::video_mode(d, state).await?);
     }
 
+    // H2800 zone and gradient toggles work over pure LAN ptReal even when the
+    // Platform API is disabled or has not yet reported capabilities; only add
+    // synthetic toggles for instances not already advertised by http_device_info.
+    if d.sku == "H2800" {
+        for instance in [
+            "ambientLightToggle",
+            "wallWashingLightToggle",
+            "deskLightToggle",
+            "gradientToggle",
+        ] {
+            let advertised = d.http_device_info.as_ref().is_some_and(|info| {
+                info.capabilities.iter().any(|cap| {
+                    matches!(
+                        cap.kind,
+                        DeviceCapabilityKind::Toggle | DeviceCapabilityKind::OnOff
+                    ) && cap.instance == instance
+                })
+            });
+            if !advertised {
+                entities.add(
+                    CapabilitySwitch::new(d, state, &DeviceCapability::synthetic_toggle(instance))
+                        .await?,
+                );
+            }
+        }
+    }
+
     if let Some(info) = &d.http_device_info {
         for cap in &info.capabilities {
             match &cap.kind {

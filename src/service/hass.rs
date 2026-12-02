@@ -1321,11 +1321,18 @@ async fn mqtt_switch_command(
         state.device_power_on(&device, on).await?;
     } else if matches!(
         instance.as_str(),
-        "mainLightToggle" | "backgroundLightToggle"
+        "mainLightToggle"
+            | "backgroundLightToggle"
+            | "ambientLightToggle"
+            | "wallWashingLightToggle"
+            | "deskLightToggle"
     ) {
         state
             .device_set_element_toggle(&device, &instance, on)
             .await?;
+        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+    } else if instance == "gradientToggle" {
+        state.device_set_gradient_toggle(&device, on).await?;
         publish_assumed_toggle_state(&state, &device, &instance, on).await?;
     } else if instance == "videoMode" {
         // Synthetic toggle (see CapabilitySwitch::video_mode); not a real
