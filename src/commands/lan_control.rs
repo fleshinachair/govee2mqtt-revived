@@ -85,24 +85,16 @@ impl LanControlCommand {
             }
             SubCommand::SegmentRgb { segment, color } => {
                 let [r, g, b, _a] = color.to_rgba8();
-                let protocol = crate::service::quirks::resolve_quirk(&device.sku)
-                    .and_then(|q| q.local_segment_protocol)
-                    .unwrap_or(crate::service::quirks::LocalSegmentProtocol::HexaPtReal);
                 device
                     .send_segment_rgb_with_protocol(
-                        protocol,
+                        segment_protocol_for_sku(&device.sku),
                         *segment,
                         crate::lan_api::DeviceColor { r, g, b },
                     )
                     .await?;
             }
             SubCommand::SegmentBrightness { segment, percent } => {
-                let protocol = crate::service::quirks::resolve_quirk(&device.sku)
-                    .and_then(|q| q.local_segment_protocol)
-                    .unwrap_or(crate::service::quirks::LocalSegmentProtocol::HexaPtReal);
-                device
-                    .send_segment_brightness_with_protocol(protocol, *segment, *percent)
-                    .await?;
+                device.send_segment_brightness(*segment, *percent).await?;
             }
             SubCommand::Scene { list, scene } => {
                 let mut scene_code_by_name = BTreeMap::new();
@@ -149,4 +141,10 @@ impl LanControlCommand {
 
         Ok(())
     }
+}
+
+fn segment_protocol_for_sku(sku: &str) -> crate::service::quirks::LocalSegmentProtocol {
+    crate::service::quirks::resolve_quirk(sku)
+        .and_then(|q| q.local_segment_protocol)
+        .unwrap_or(crate::service::quirks::LocalSegmentProtocol::HexaPtReal)
 }
