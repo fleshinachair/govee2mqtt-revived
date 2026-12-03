@@ -384,19 +384,6 @@ impl State {
                 Ok(false)
             }
             Ok(()) => {
-                // H2800 does not include button indicator (0x48) or radar config
-                // (0x47 01) in unsolicited `status` pushes, so query them over
-                // IoT ptReal to hydrate live settings without overwriting the
-                // user's app schedule on subsequent HA commands.
-                if device.sku == "H2800" {
-                    let mut queries = crate::ble::query_h2800_button_indicator().base64();
-                    queries.extend(crate::ble::query_h2800_radar_config().base64());
-                    if let Err(err) = iot.send_real(entry, queries).await {
-                        log::debug!(
-                            "Failed to query H2800 settings registers for {device}: {err:#}"
-                        );
-                    }
-                }
                 // The response will come in async via the mqtt loop in iot.rs
                 // However, if the device is offline, nothing will change our state.
                 // Let's explicitly mark the device as having been polled so that
@@ -407,6 +394,31 @@ impl State {
                 Ok(true)
             }
         }
+    }
+
+    /// Query H2800 hardware settings registers (`aa 48` button indicator and
+    /// `aa 47 01` mmWave radar schedule) over AWS IoT `ptReal`.
+    ///
+    /// Runs independently of `poll_iot_api` so LAN-enabled H2800 units still
+    /// hydrate their live button indicator and radar schedule (neither is
+    /// included in LAN `devStatus` or unsolicited IoT `status` pushes).
+    pub async fn poll_h2800_settings(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if !device.supports_h2800_hardware_settings() || !device.h2800_settings_poll_due() {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+
+        log::trace!("requesting H2800 settings readback via IoT MQTT {device}");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_h2800_settings_poll();
+        let mut queries = crate::ble::query_h2800_button_indicator().base64();
+        queries.extend(crate::ble::query_h2800_radar_config().base64());
+        iot.send_real(entry, queries)
+            .await
+            .context("iot.send_real(h2800 settings)")
     }
 
     /// Ask an energy monitoring plug for its current readings, which
@@ -974,12 +986,51 @@ impl State {
         label: &str,
         apply: F,
     ) -> anyhow::Result<()> {
-        let mut cfg = self
+        let existing = self
             .device_by_id(&device.id)
             .await
             .and_then(|d| d.h2800_radar_config)
-            .or(device.h2800_radar_config)
-            .unwrap_or_else(crate::ble::H2800RadarConfig::default_schedule);
+            .or(device.h2800_radar_config);
+
+        let mut cfg = match existing {
+            Some(cfg) => cfg,
+            None => {
+                // When AWS IoT is configured for this device, refuse to write a
+                // fabricated default schedule before `aa 47 01` has been read
+                // back, otherwise the first HA edit would overwrite the user's
+                // Govee app schedule. Trigger an immediate readback if IoT is
+                // currently connected.
+                if let Some(iot) = self.get_iot_client().await {
+                    if let Some(info) = &device.undoc_device_info {
+                        if iot.is_device_compatible(&info.entry) {
+                            if iot.is_connected() {
+                                let _ = iot
+                                    .send_real(
+                                        &info.entry,
+                                        crate::ble::query_h2800_radar_config().base64(),
+                                    )
+                                    .await;
+                                anyhow::bail!(
+                                    "H2800 motion settings have not been read from {device} yet; \
+                                     requested current settings over IoT — retry shortly to avoid \
+                                     overwriting your schedule"
+                                );
+                            }
+                            anyhow::bail!(
+                                "H2800 motion settings have not been read from {device} yet and \
+                                 AWS IoT is not connected; refusing to overwrite your schedule \
+                                 with defaults"
+                            );
+                        }
+                    }
+                }
+                log::warn!(
+                    "H2800 motion settings for {device} have not been read (AWS IoT unavailable); \
+                     applying default 24/7 schedule"
+                );
+                crate::ble::H2800RadarConfig::default_schedule()
+            }
+        };
         apply(&mut cfg);
         cfg.delay_seconds = cfg.delay_seconds.clamp(
             crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
