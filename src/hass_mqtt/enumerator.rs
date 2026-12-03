@@ -252,7 +252,7 @@ pub async fn enumerate_entities_for_device(
     // H2800 zone and gradient toggles work over pure LAN ptReal even when the
     // Platform API is disabled or has not yet reported capabilities; only add
     // synthetic toggles for instances not already advertised by http_device_info.
-    if d.sku == "H2800" {
+    if d.supports_h2800_hardware_settings() {
         for instance in [
             "ambientLightToggle",
             "wallWashingLightToggle",

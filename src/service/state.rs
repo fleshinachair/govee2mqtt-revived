@@ -772,10 +772,10 @@ impl State {
         instance: &str,
         on: bool,
     ) -> anyhow::Result<()> {
-        let element = match (device.sku.as_str(), instance) {
-            ("H2800", "ambientLightToggle") => Some(0),
-            ("H2800", "wallWashingLightToggle") => Some(1),
-            ("H2800", "deskLightToggle") => Some(2),
+        let element = match (device.supports_h2800_hardware_settings(), instance) {
+            (true, "ambientLightToggle") => Some(0),
+            (true, "wallWashingLightToggle") => Some(1),
+            (true, "deskLightToggle") => Some(2),
             (_, "mainLightToggle") => Some(0),
             (_, "backgroundLightToggle") => Some(1),
             _ => None,
@@ -787,23 +787,27 @@ impl State {
             if let Ok(command) =
                 Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
             {
-                if let Some(lan_dev) = &device.lan_device {
-                    log::info!("Using LAN API to set {device} {instance} to {on}");
-                    lan_dev.send_real(command.base64()).await?;
-                    self.device_mut(&device.sku, &device.id)
-                        .await
-                        .set_h2800_zone_toggle(instance, on);
-                    return Ok(());
-                }
-
-                if let Some(iot) = self.get_iot_client().await {
-                    if let Some(info) = &device.undoc_device_info {
-                        log::info!("Using IoT API to set {device} {instance} to {on}");
-                        iot.send_real(&info.entry, command.base64()).await?;
+                if device.supports_lan_element_toggle() {
+                    if let Some(lan_dev) = &device.lan_device {
+                        log::info!("Using LAN API to set {device} {instance} to {on}");
+                        lan_dev.send_real(command.base64()).await?;
                         self.device_mut(&device.sku, &device.id)
                             .await
                             .set_h2800_zone_toggle(instance, on);
                         return Ok(());
+                    }
+                }
+
+                if let Some(iot) = self.iot_for_command(device).await {
+                    if let Some(info) = &device.undoc_device_info {
+                        if iot.is_device_compatible(&info.entry) {
+                            log::info!("Using IoT API to set {device} {instance} to {on}");
+                            iot.send_real(&info.entry, command.base64()).await?;
+                            self.device_mut(&device.sku, &device.id)
+                                .await
+                                .set_h2800_zone_toggle(instance, on);
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -813,9 +817,6 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} {instance} to {on}");
                 client.set_toggle_state(info, instance, on).await?;
-                self.device_mut(&device.sku, &device.id)
-                    .await
-                    .set_h2800_zone_toggle(instance, on);
                 return Ok(());
             }
         }
@@ -845,14 +846,16 @@ impl State {
                 return Ok(());
             }
 
-            if let Some(iot) = self.get_iot_client().await {
+            if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
-                    log::info!("Using IoT API to set {device} gradientToggle to {on}");
-                    iot.send_real(&info.entry, command.base64()).await?;
-                    self.device_mut(&device.sku, &device.id)
-                        .await
-                        .set_gradient_state(on);
-                    return Ok(());
+                    if iot.is_device_compatible(&info.entry) {
+                        log::info!("Using IoT API to set {device} gradientToggle to {on}");
+                        iot.send_real(&info.entry, command.base64()).await?;
+                        self.device_mut(&device.sku, &device.id)
+                            .await
+                            .set_gradient_state(on);
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -861,9 +864,6 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} gradientToggle to {on}");
                 client.set_toggle_state(info, "gradientToggle", on).await?;
-                self.device_mut(&device.sku, &device.id)
-                    .await
-                    .set_gradient_state(on);
                 return Ok(());
             }
         }
@@ -883,12 +883,10 @@ impl State {
             return Ok(());
         }
 
-        if let Some(iot) = self.get_iot_client().await {
-            if let Some(info) = &device.undoc_device_info {
-                log::info!("Using IoT API to {label} for {device}");
-                iot.send_real(&info.entry, commands).await?;
-                return Ok(());
-            }
+        if let Some((iot, entry)) = self.iot_device(device).await {
+            log::info!("Using IoT API to {label} for {device}");
+            iot.send_real(entry, commands).await?;
+            return Ok(());
         }
 
         anyhow::bail!("Unable to {label} for {device}: no LAN or IoT path available");

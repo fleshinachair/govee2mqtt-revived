@@ -566,6 +566,14 @@ impl Device {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.energy_monitoring)
     }
 
+    pub fn supports_lan_element_toggle(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.lan_element_toggle)
+    }
+
+    pub fn supports_h2800_hardware_settings(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.h2800_hardware_settings)
+    }
+
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
