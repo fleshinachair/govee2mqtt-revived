@@ -249,10 +249,11 @@ pub async fn enumerate_entities_for_device(
         entities.add(CapabilitySwitch::video_mode(d, state).await?);
     }
 
-    // H2800 zone and gradient toggles work over pure LAN ptReal even when the
-    // Platform API is disabled or has not yet reported capabilities; only add
-    // synthetic toggles for instances not already advertised by http_device_info.
-    if d.supports_h2800_hardware_settings() {
+    // H2800 zone/gradient synthetic toggles and ptReal-only hardware settings
+    // require either LAN or AWS IoT transport. In Platform-only mode the
+    // Platform API already advertises the supported toggles below, and the
+    // ptReal-only config entities would fail on every write.
+    if d.supports_h2800_hardware_settings() && (d.lan_device.is_some() || iot_reachable) {
         for instance in [
             "ambientLightToggle",
             "wallWashingLightToggle",
@@ -814,6 +815,58 @@ mod test {
 
         let platform_count = entity_count(&with_platform).await;
         assert_eq!(platform_count, lan_count + 1);
+
+        // Platform-only H2800 (no LAN device and no IoT topic) must NOT advertise
+        // the 7 ptReal-only config entities (which would fail on every write).
+        // Without LAN or a SegmentColorSetting capability:
+        // 1 status + 1 request-platform-data + 3 scene + 1 main light + 5 toggles = 11.
+        let platform_only = device_with_capabilities(
+            "H2800",
+            vec![
+                DeviceCapability::synthetic_toggle("powerSwitch"),
+                DeviceCapability::synthetic_toggle("ambientLightToggle"),
+                DeviceCapability::synthetic_toggle("wallWashingLightToggle"),
+                DeviceCapability::synthetic_toggle("deskLightToggle"),
+                DeviceCapability::synthetic_toggle("gradientToggle"),
+            ],
+        );
+        assert_eq!(
+            entity_count(&platform_only).await,
+            11,
+            "Platform-only H2800 should omit the 7 ptReal-only hardware settings entities"
+        );
+
+        // IoT-only H2800 (no LAN device, but valid undoc IoT topic) DOES expose
+        // the 4 synthetic toggles and 7 hardware settings entities:
+        // 1 status + 1 request-platform-data + 3 scene + 1 main light
+        // + 4 synthetic switches + 7 H2800 config entities = 17.
+        let mut iot_only = ServiceDevice::new("H2800", DEVICE_ID);
+        let undoc_entry: crate::undoc_api::DeviceEntry = crate::platform_api::from_json(
+            r#"{
+                "attributesId": 0,
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "deviceExt": {
+                    "deviceSettings": "{\"topic\":\"GA/test-h2800\"}",
+                    "extResources": "{}",
+                    "lastDeviceData": "{}"
+                },
+                "deviceName": "Monitor Light Bar",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "H2800",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "1.0",
+                "versionSoft": "1.0"
+            }"#,
+        )
+        .unwrap();
+        iot_only.set_undoc_device_info(undoc_entry, None);
+        assert_eq!(
+            entity_count(&iot_only).await,
+            17,
+            "IoT-only H2800 should advertise the 4 synthetic toggles and 7 hardware settings entities"
+        );
 
         // An unrelated LAN light must not receive any H2800-specific entities.
         let other = device_with_capabilities("H9999", vec![]);

@@ -343,22 +343,29 @@ impl PacketManager {
             on,
         ));
 
-        // H2800 reports gradient in `aa 05 15 <on>` followed by the active Kelvin
-        // value in bytes 4..=5 (e.g. `0b b8` for 3000K), so the trailing bytes
-        // are not always zero and cannot use the zero-tail `packet!` macro.
+        // H2800 reports gradient in `aa 05 15 <on: 0|1> <kelvin_hi> <kelvin_lo> 00*13 <xor>`
+        // (status pushes, where bytes 4..=5 carry the active Kelvin value or 0 in RGB mode)
+        // and in `aa a3 <on: 0|1> 00*16 <xor>` (direct gradient readback).
         all_codecs.push(PacketCodec::new(
             &["H2800"],
             |value: &NotifyGradientState| Ok(finish(vec![0xaa, 0x05, 0x15, btoi(value.on)])),
             |data| {
-                let Some(prefix) = data.get(..4) else {
-                    anyhow::bail!("EOF");
+                let Ok(frame): Result<&[u8; 20], _> = data.try_into() else {
+                    anyhow::bail!("unexpected frame length for H2800 NotifyGradientState");
                 };
-                anyhow::ensure!(
-                    prefix[0] == 0xaa && prefix[1] == 0x05 && prefix[2] == 0x15,
-                    "unexpected prefix for H2800 NotifyGradientState"
-                );
+                let on = match frame {
+                    [0xaa, 0x05, 0x15, on @ (0 | 1), _, _, tail @ .., _xor]
+                        if tail.iter().all(|&b| b == 0) =>
+                    {
+                        *on == 1
+                    }
+                    [0xaa, 0xa3, on @ (0 | 1), tail @ .., _xor] if tail.iter().all(|&b| b == 0) => {
+                        *on == 1
+                    }
+                    _ => anyhow::bail!("unexpected bytes for H2800 NotifyGradientState"),
+                };
                 Ok(GoveeBlePacket::NotifyGradientState(NotifyGradientState {
-                    on: itob(&prefix[3]),
+                    on,
                 }))
             },
         ));
@@ -2128,6 +2135,30 @@ a3 ff 05 0a 0f 06 0c 12 07 0e 15 00 00 00 00 00 00 00 00 58
             Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x00]).decode_for_sku("H2800"),
             GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: false })
         );
+        // Direct gradient readback `aa a3 <0|1>`
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0xa3, 0x01]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: true })
+        );
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0xa3, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: false })
+        );
+        // Malformed / unrelated `aa 05 15` frames (invalid boolean, non-zero tail
+        // past the Kelvin field, or truncated length) must fall back to Generic.
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x02]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x01, 0x0b, 0xb8, 0x01])
+                .decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes(HexBytes(vec![0xaa, 0x05, 0x15, 0x01])).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
 
         // H1270 remains isolated on 0x30
         assert_eq!(
