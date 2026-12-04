@@ -1,5 +1,38 @@
 # Changelog
 
+## Nineteenth pre-release
+
+- Picking a color on the web page works when opened through Home Assistant
+- Effect names holding "#", "?" or "/" are sent whole
+- The page no longer stays on the previous version after an update
+  (this once, reload with Ctrl+F5 if it looks the same)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
+## Eighteenth pre-release
+
+- The web page has a brightness slider and an effect picker
+- Its controls no longer jump back before the bridge reports the change
+- Home Assistant hears at once about an effect chosen on that page
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
+## Seventeenth pre-release
+
+- The web page shows an icon, on or off, brightness and effect for each device
+- Status badges on that page are now plain words
+- Its power switches keep following the device after being clicked
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
+## Sixteenth pre-release
+
+- set-music-palette works on the H7025, H61E5 and H8057 (Paulo Silveira)
+- The H61E5 gets its 12 segments instead of the 15 Govee reports. Delete the
+  spare segment entities in Home Assistant
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Fifteenth pre-release
 
 - New setting segment_counts, such as H612D=20, for lights shown with the wrong

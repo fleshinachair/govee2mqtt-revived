@@ -9,19 +9,22 @@
 // 1.94 to 1.98; the code it flags is unchanged and predates that.
 #![allow(clippy::result_large_err)]
 
+use crate::hass_mqtt::light::effect_list;
+use crate::platform_api::DeviceType;
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
 use crate::service::state::StateHandle;
 use anyhow::Context;
 use axum::extract::{ConnectInfo, Request};
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpListener;
@@ -72,16 +75,21 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
     let mut devices = state.devices().await;
     devices.sort_by_key(|d| (d.room_name().map(|name| name.to_string()), d.name()));
     let mqtt_connected = state.get_hass_client().await.is_some();
+    let api_configured = state.get_platform_client().await.is_some();
 
     #[derive(Serialize)]
     struct DeviceItem {
         pub sku: String,
         pub id: String,
         pub name: String,
+        pub device_type: DeviceType,
+        /// The Material Design icon Home Assistant is given for this model
+        pub icon: Option<String>,
         pub room: Option<String>,
         pub ip: Option<IpAddr>,
         pub state: Option<DeviceState>,
         pub mqtt_connected: bool,
+        pub api_configured: bool,
         pub api_available: bool,
         pub lan_active: bool,
         pub cloud_online: Option<bool>,
@@ -96,10 +104,13 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
             let ip = d.ip_addr();
             DeviceItem {
                 name: d.name(),
+                device_type: d.device_type(),
+                icon: d.resolve_quirk().map(|quirk| quirk.icon.into_owned()),
                 room: d.room_name().map(|r| r.to_string()),
                 ip,
                 state: device_state,
                 mqtt_connected,
+                api_configured,
                 api_available,
                 lan_active: ip.is_some(),
                 cloud_online,
@@ -196,14 +207,52 @@ async fn device_set_scene(
     State(state): State<StateHandle>,
     Path((id, scene)): Path<(String, String)>,
 ) -> Result<Response, Response> {
-    let device = resolve_device_for_control(&state, &id).await?;
+    activate_scene(&state, &id, &scene).await
+}
+
+#[derive(Deserialize)]
+struct SceneByName {
+    name: String,
+}
+
+/// The same, with the name in the query. Home Assistant's ingress hands a path
+/// on without escaping it again, so a name holding "#", "?" or "/" would not
+/// arrive whole in the path
+async fn device_set_scene_by_name(
+    State(state): State<StateHandle>,
+    Path(id): Path<String>,
+    Query(scene): Query<SceneByName>,
+) -> Result<Response, Response> {
+    activate_scene(&state, &id, &scene.name).await
+}
+
+async fn activate_scene(state: &StateHandle, id: &str, scene: &str) -> Result<Response, Response> {
+    let device = resolve_device_for_control(state, id).await?;
 
     state
-        .device_set_scene(&device, &scene)
+        .device_set_scene(&device, scene)
         .await
         .map_err(generic)?;
 
+    // A LAN scene change is not read back, so tell Home Assistant now rather
+    // than at the next poll
+    if let Err(err) = state.notify_of_state_change(&device.id).await {
+        log::warn!("Unable to report the new scene of {device}: {err:#}");
+    }
+
     Ok(response_with_code(StatusCode::OK, "ok"))
+}
+
+/// Returns a JSON array of the effects Home Assistant offers for a device
+async fn device_list_effects(
+    State(state): State<StateHandle>,
+    Path(id): Path<String>,
+) -> Result<Response, Response> {
+    let device = resolve_device_read_only(&state, &id).await?;
+
+    let effects = effect_list(&state, &device).await.map_err(generic)?;
+
+    Ok(Json(effects).into_response())
 }
 
 /// Returns a JSON array of the available scenes with category structure preserved
@@ -284,6 +333,16 @@ async fn redirect_to_index() -> Response {
     axum::response::Redirect::to("assets/index.html").into_response()
 }
 
+/// Without this a browser guesses how long to keep the page's files, and can
+/// go on showing the old page after the bridge has been updated. With it the
+/// browser asks each time, and an unchanged file is not sent again
+async fn check_for_newer(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
 fn build_router(state: StateHandle) -> Router {
     Router::new()
         .route("/api/devices", get(list_devices))
@@ -300,7 +359,9 @@ fn build_router(state: StateHandle) -> Router {
         )
         .route("/api/device/{id}/color/{color}", get(device_set_color))
         .route("/api/device/{id}/scene/{scene}", get(device_set_scene))
+        .route("/api/device/{id}/scene", get(device_set_scene_by_name))
         .route("/api/device/{id}/scenes", get(device_list_scenes))
+        .route("/api/device/{id}/effects", get(device_list_effects))
         .route(
             "/api/device/{id}/scene-catalog",
             get(device_list_scenes_categorized),
@@ -309,6 +370,7 @@ fn build_router(state: StateHandle) -> Router {
         .route("/api/oneclick/activate/{scene}", get(activate_one_click))
         .route("/", get(redirect_to_index))
         .nest_service("/assets", ServeDir::new("assets"))
+        .layer(middleware::map_response(check_for_newer))
         .with_state(state)
 }
 
@@ -415,6 +477,37 @@ mod ingress_test {
             assert_eq!(response.status().as_u16(), 403, "{path}");
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn browsers_are_told_to_check_for_a_newer_page() -> anyhow::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let state = std::sync::Arc::new(crate::service::state::State::new());
+        tokio::spawn(async move { axum::serve(listener, build_router(state)).await });
+
+        for path in ["/assets/index.html", "/assets/components/devices.js"] {
+            let response = reqwest::get(format!("{base}{path}")).await?;
+            assert_eq!(response.status().as_u16(), 200, "{path}");
+            assert_eq!(response.headers()["cache-control"], "no-cache", "{path}");
+        }
+        Ok(())
+    }
+
+    /// The page sends a colour without its "#", which ingress would drop
+    #[test]
+    fn a_colour_is_understood_without_its_hash() {
+        let color = csscolorparser::parse("ff8000").unwrap();
+        assert_eq!(color.to_rgba8(), [255, 128, 0, 255]);
+    }
+
+    #[test]
+    fn a_scene_name_arrives_whole_in_the_query() {
+        let uri = "/api/device/x/scene?name=A%23B%3FC%2FD%26E%25%20F"
+            .parse()
+            .unwrap();
+        let Query(scene) = Query::<SceneByName>::try_from_uri(&uri).unwrap();
+        assert_eq!(scene.name, "A#B?C/D&E% F");
     }
 
     /// Ingress serves the page below a path of its own, where a link that

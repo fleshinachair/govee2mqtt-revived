@@ -213,6 +213,9 @@ lights, are only possible over AWS IoT and still use it.
 Govee reports too many or too few segments for some lights. You can give the
 right number.
 
+The H61E5 is already set to its 12 segments. Give `H61E5=15` to get the count
+Govee reports back.
+
 |ENV|App Config|Default|Purpose|
 |---|----------|-------|-------|
 |`GOVEE_SEGMENT_COUNTS=H612D=20,H7094=4`|`segment_counts`|*(Govee's count)*|Model or device ID and its number of segments, from 0 to 128, separated by commas|
@@ -260,7 +263,7 @@ let you trim or disable the published effect list. They are environment-only
 |*(none)*|`GOVEE_ALLOWED_EFFECTS=Aurora,Rainbow`|`allowed_effects`|*(all)*|Comma-separated allowlist; only effects matching these names are published. Keeps some effects while shrinking the payload.|
 
 `disable_effects` wins: if it is set, no effects are published regardless of
-`allowed_effects`.
+`allowed_effects`. Both also apply to the effect lists on the web page.
 
 ## Music Mode
 

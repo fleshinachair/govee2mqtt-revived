@@ -5,21 +5,104 @@
 //! reactive colours are only reachable through the device's internal
 //! protocol (`ptReal`), and the byte that selects the style there — the
 //! "profile id" — is NOT the Platform enum value and is NOT portable
-//! between SKUs. This table maps `(sku, style name)` to that byte.
+//! between SKUs. This table maps `(sku, style name)` to that byte, to the
+//! frame dialect the SKU speaks, and to the parameter bytes each style
+//! expects after its colours.
 //!
 //! It is deliberately a standalone table rather than a `Quirk` field:
 //! `Quirk` is a flat per-SKU struct, whereas this data is two-dimensional
-//! (SKU × style → profile id).
+//! (SKU × style → profile id and shape).
 //!
 //! Every entry below was learned and verified on real hardware. The
 //! procedure for mapping a new SKU is documented in `docs/MUSIC_MODE.md`;
 //! contributions must state the SKU, firmware version and how the profile
 //! id was captured.
 
+/// How a SKU frames a palette on the wire. The frames themselves are built
+/// in `ble.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicDialect {
+    /// Two `a3` fragments: 12 palette bytes in the first, the rest in the
+    /// `a3 ff` tail (H607C and its relatives). [`crate::ble::SetMusicPalette`].
+    Classic,
+    /// One `41 <profile> <n> <RGB>*n <tail>` flow cut into `a3` fragments:
+    /// 15 bytes in the first, 17 in each intermediate one, and at most
+    /// `tail_max` in the final `a3 ff`. The H7025 app keeps the final
+    /// fragment to 8 bytes; the H61E5 and H8057 take the full 17.
+    /// [`crate::ble::SetMusicPaletteFragmented`].
+    Fragmented { tail_max: usize },
+}
+
+/// The bytes a style expects after its colours, or where its colour goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleShape {
+    /// Palette, then these fixed parameter bytes (possibly none).
+    Palette(&'static [u8]),
+    /// Palette, then a background colour (RGB), its relative brightness,
+    /// and these fixed bytes. The background colour comes from the caller;
+    /// `01 01 01` (off) is the app's default when none is chosen.
+    Background {
+        brightness: u8,
+        suffix: &'static [u8],
+    },
+    /// No `a3` palette at all: one colour rides inside the activation
+    /// frame. [`crate::ble::SetMusicInline`].
+    Inline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MusicStyle {
+    pub name: &'static str,
+    /// The internal profile id, not the Platform API enum value.
+    pub profile: u8,
+    pub shape: StyleShape,
+}
+
 struct SkuMusicProfiles {
     sku: &'static str,
-    /// (style name, internal profile id)
-    styles: &'static [(&'static str, u8)],
+    dialect: MusicDialect,
+    styles: &'static [MusicStyle],
+}
+
+/// A palette style with no parameter bytes after the colours.
+const fn plain(name: &'static str, profile: u8) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::Palette(&[]),
+    }
+}
+
+/// A palette style followed by fixed parameter bytes.
+const fn with_tail(name: &'static str, profile: u8, tail: &'static [u8]) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::Palette(tail),
+    }
+}
+
+/// A palette style followed by a background colour and its brightness.
+const fn with_background(
+    name: &'static str,
+    profile: u8,
+    brightness: u8,
+    suffix: &'static [u8],
+) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::Background { brightness, suffix },
+    }
+}
+
+/// A style whose single colour travels in the activation frame.
+const fn inline(name: &'static str, profile: u8) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::Inline,
+    }
 }
 
 /// Verified 2026-08 on hardware owned by @peas (github.com/peas):
@@ -29,39 +112,42 @@ struct SkuMusicProfiles {
 static MUSIC_PROFILES: &[SkuMusicProfiles] = &[
     SkuMusicProfiles {
         sku: "H607C",
+        dialect: MusicDialect::Classic,
         styles: &[
-            ("Touching", 0x73),
-            ("Rhythm", 0x72),
-            ("Splash", 0x84),
-            ("Stippling", 0x83),
-            ("Hopping", 0x33),
-            ("Luminous", 0x51),
-            ("Blend", 0x4f),
-            ("Fantasy", 0x74),
-            ("Spring", 0x85),
+            plain("Touching", 0x73),
+            plain("Rhythm", 0x72),
+            plain("Splash", 0x84),
+            plain("Stippling", 0x83),
+            plain("Hopping", 0x33),
+            plain("Luminous", 0x51),
+            plain("Blend", 0x4f),
+            plain("Fantasy", 0x74),
+            plain("Spring", 0x85),
         ],
     },
     SkuMusicProfiles {
         sku: "H6020",
+        dialect: MusicDialect::Classic,
         styles: &[
-            ("Rhythm", 0x38),
-            ("Beat A", 0x4e),
-            ("Gridding", 0x44),
-            ("Energic", 0x39),
-            ("Dandelion", 0x4b),
-            ("Drifting", 0x4c),
+            plain("Rhythm", 0x38),
+            plain("Beat A", 0x4e),
+            plain("Gridding", 0x44),
+            plain("Energic", 0x39),
+            plain("Dandelion", 0x4b),
+            plain("Drifting", 0x4c),
         ],
     },
     SkuMusicProfiles {
         sku: "H60B0",
+        dialect: MusicDialect::Classic,
         styles: &[
-            ("Stippling", 0x83),
-            ("Hopping", 0x33),
-            ("Luminous", 0x51),
-            ("Rhythm", 0x72),
-            ("Flowing Light", 0x53),
-            ("Sprouting", 0x30),
-            ("Shiny", 0x31),
+            plain("Stippling", 0x83),
+            plain("Hopping", 0x33),
+            plain("Luminous", 0x51),
+            plain("Rhythm", 0x72),
+            plain("Flowing Light", 0x53),
+            plain("Sprouting", 0x30),
+            plain("Shiny", 0x31),
         ],
     },
     // H60B2, firmware 1.00.07, same owner. Bloom is from an app snapshot;
@@ -70,25 +156,114 @@ static MUSIC_PROFILES: &[SkuMusicProfiles] = &[
     // two-colour Bloom palette sent as the classic frames alone lit all
     // three sections, the same as with the `33 36 <zone> 01` frames the
     // app adds for this model. Hopping (0x48) is left out: on this lamp it
-    // needs a background colour after the palette, which the encoder does
-    // not send. Colorful, Luminous and Rolling are left out until their
-    // palettes have been tried.
+    // needs a background colour after the palette, which the classic
+    // encoder does not send. Colorful, Luminous and Rolling are left out
+    // until their palettes have been tried.
     SkuMusicProfiles {
         sku: "H60B2",
-        styles: &[("Bloom", 0x43), ("Rhythm", 0x4b), ("Stippling", 0x83)],
+        dialect: MusicDialect::Classic,
+        styles: &[
+            plain("Bloom", 0x43),
+            plain("Rhythm", 0x4b),
+            plain("Stippling", 0x83),
+        ],
+    },
+    // H7025 outdoor string light (15 bulbs), same owner, 2026-08. Every
+    // style below reproduces an app snapshot byte for byte, and each
+    // snapshot was replayed to the light over the LAN. The parameter
+    // bytes are per style and the light depends on them: the tail of one
+    // style sent with another switches the light off or hangs it until it
+    // is power-cycled. Tail meanings, cross-checked with the H617A
+    // description in teh-hippo/ha-govee-led-ble: Rolling and Separation
+    // carry a direction (`08` = default); Flow carries direction, group
+    // count and a constant; Day and Night carries the segment count; Piano
+    // Keys carries gradient, key count and two derived values. Hopping and
+    // Star take a background colour with relative brightness 3 (the app's
+    // default, "off"). Rhythm is the firmware default and takes its one
+    // colour inline (snapshots with and without the soft flag).
+    SkuMusicProfiles {
+        sku: "H7025",
+        dialect: MusicDialect::Fragmented { tail_max: 8 },
+        styles: &[
+            inline("Rhythm", 0x03),
+            with_background("Hopping", 0x48, 0x03, &[]),
+            with_background("Star", 0x98, 0x03, &[]),
+            with_tail("Sway", 0x8e, &[0x00, 0x00, 0x00]),
+            with_tail("Rolling", 0x5a, &[0x08]),
+            with_tail("Piano Keys", 0x34, &[0x00, 0x05, 0x0a, 0x04, 0x04]),
+            with_tail("Flow", 0x59, &[0x00, 0x02, 0x05]),
+            with_tail("Twinkle", 0x8f, &[0x00, 0x00, 0x00]),
+            with_tail("Day and Night", 0x37, &[0x03, 0x0a, 0x00]),
+            with_tail("Separation", 0x5d, &[0x08]),
+        ],
+    },
+    // H61E5 COB strip (36 ICs by `aa 40`, 15 Platform segments), firmware
+    // 1.00.10, same owner, 2026-11-20. No app capture: the ids come from
+    // the cloud echo (`a3 41 <id>`) and the `aa 05 13` read-back, which
+    // on this family reflects both Platform API and LAN writes. They
+    // match the H6099/H61F5 family in teh-hippo/ha-govee-led-ble byte for
+    // byte except Piano Keys. The tails are that family's parameter
+    // templates with the geometry derived for 36 ICs; all eleven styles
+    // were accepted over the LAN (upload ack, `aa 01 01`, read-back
+    // returning the first tail byte) and Hopping was confirmed by eye.
+    // The other tails are family hypotheses: accepted and stored, not yet
+    // watched with music. Rhythm, Spectrum, Energic and Rolling arrive
+    // from the cloud without any `a3` frame: their one colour is inline.
+    SkuMusicProfiles {
+        sku: "H61E5",
+        dialect: MusicDialect::Fragmented { tail_max: 17 },
+        styles: &[
+            inline("Rhythm", 0x03),
+            inline("Spectrum", 0x04),
+            inline("Energic", 0x05),
+            inline("Rolling", 0x06),
+            // speed without and with rhythm
+            with_tail("Sprouting", 0x30, &[0x0a, 0x50]),
+            // brightness min and max, speed
+            with_tail("Shiny", 0x31, &[0x05, 0x64, 0x0a]),
+            // point 3, no gradient, companion for 30 ICs or more
+            with_tail("Separation", 0x32, &[0x03, 0x00, 0x63]),
+            // speed 98, piece 1-3, count 5-15 for 36 ICs
+            with_background("Hopping", 0x33, 0x19, &[0x62, 0x01, 0x03, 0x05, 0x0f]),
+            // no gradient, 5 keys, speed 35, off min 1, off max 2
+            with_tail("Piano Keys", 0x34, &[0x00, 0x05, 0x23, 0x01, 0x02]),
+            // two-way start, piece 2, 4 pieces, speed 85
+            with_tail("Fountain", 0x35, &[0x01, 0x02, 0x04, 0x55]),
+            // 6 pieces, speed 20, no gradient
+            with_tail("Day and Night", 0x37, &[0x06, 0x14, 0x00]),
+        ],
+    },
+    // H8057 flood lights (four heads, one device; H7057 outside the US),
+    // firmware 3.00.05, same owner, 2026-11-24. Ids from the cloud echo
+    // and `aa 05 13` read-back; none coincides with the other lights
+    // here. Waves with two colours and no tail was accepted over the LAN
+    // (upload ack, read-back with the first colour, `aa 01 01`). Shiny
+    // and Hopping tails follow the H705A description in
+    // teh-hippo/ha-govee-led-ble and are hypotheses. Rolling is left out:
+    // the Platform API accepts it and the light does nothing.
+    SkuMusicProfiles {
+        sku: "H8057",
+        dialect: MusicDialect::Fragmented { tail_max: 17 },
+        styles: &[
+            plain("Waves", 0x49),
+            with_tail("Shiny", 0x64, &[0x05, 0x64, 0x0a]),
+            with_background("Hopping", 0x31, 0x0f, &[]),
+            plain("Flow", 0x48),
+            plain("Colorful", 0x63),
+        ],
     },
 ];
 
-/// Look up the internal profile id for a style on a given SKU.
-/// Style names match the Govee app spelling, case-insensitively.
-pub fn music_profile(sku: &str, style: &str) -> Option<u8> {
-    MUSIC_PROFILES
-        .iter()
-        .find(|entry| entry.sku == sku)?
+/// Look up a style on a given SKU: the dialect the SKU speaks and the
+/// style's profile id and shape. Style names match the Govee app
+/// spelling, case-insensitively.
+pub fn music_style(sku: &str, style: &str) -> Option<(MusicDialect, &'static MusicStyle)> {
+    let entry = MUSIC_PROFILES.iter().find(|entry| entry.sku == sku)?;
+    entry
         .styles
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(style))
-        .map(|(_, profile)| *profile)
+        .find(|candidate| candidate.name.eq_ignore_ascii_case(style))
+        .map(|style| (entry.dialect, style))
 }
 
 /// Style names available for a SKU, for error messages and documentation.
@@ -96,7 +271,7 @@ pub fn music_styles(sku: &str) -> Option<Vec<&'static str>> {
     MUSIC_PROFILES
         .iter()
         .find(|entry| entry.sku == sku)
-        .map(|entry| entry.styles.iter().map(|(name, _)| *name).collect())
+        .map(|entry| entry.styles.iter().map(|style| style.name).collect())
 }
 
 /// Parse a `#rrggbb` colour string into an RGB triple.
@@ -114,22 +289,76 @@ pub fn parse_hex_color(color: &str) -> anyhow::Result<[u8; 3]> {
 mod test {
     use super::*;
 
+    fn profile(sku: &str, style: &str) -> Option<u8> {
+        music_style(sku, style).map(|(_, style)| style.profile)
+    }
+
     #[test]
     fn profile_lookup_is_per_sku_and_case_insensitive() {
         // The same style name maps to different bytes on different SKUs —
         // the whole reason this table exists.
-        assert_eq!(music_profile("H607C", "Rhythm"), Some(0x72));
-        assert_eq!(music_profile("H6020", "rhythm"), Some(0x38));
-        assert_eq!(music_profile("H6020", "Hopping"), None);
-        assert_eq!(music_profile("H60B2", "Rhythm"), Some(0x4b));
-        assert_eq!(music_profile("H60B2", "Hopping"), None);
-        assert_eq!(music_profile("H9999", "Rhythm"), None);
+        assert_eq!(profile("H607C", "Rhythm"), Some(0x72));
+        assert_eq!(profile("H6020", "rhythm"), Some(0x38));
+        assert_eq!(profile("H6020", "Hopping"), None);
+        assert_eq!(profile("H60B2", "Rhythm"), Some(0x4b));
+        assert_eq!(profile("H60B2", "Hopping"), None);
+        assert_eq!(profile("H7025", "hopping"), Some(0x48));
+        assert_eq!(profile("H61E5", "Hopping"), Some(0x33));
+        assert_eq!(profile("H8057", "Hopping"), Some(0x31));
+        assert_eq!(profile("H9999", "Rhythm"), None);
+    }
+
+    #[test]
+    fn dialect_and_shape_follow_the_sku() {
+        let (dialect, style) = music_style("H607C", "Rhythm").unwrap();
+        assert_eq!(dialect, MusicDialect::Classic);
+        assert_eq!(style.shape, StyleShape::Palette(&[]));
+
+        let (dialect, style) = music_style("H7025", "Rolling").unwrap();
+        assert_eq!(dialect, MusicDialect::Fragmented { tail_max: 8 });
+        assert_eq!(style.shape, StyleShape::Palette(&[0x08]));
+
+        let (dialect, style) = music_style("H61E5", "Rhythm").unwrap();
+        assert_eq!(dialect, MusicDialect::Fragmented { tail_max: 17 });
+        assert_eq!(style.shape, StyleShape::Inline);
+
+        let (dialect, style) = music_style("H8057", "Hopping").unwrap();
+        assert_eq!(dialect, MusicDialect::Fragmented { tail_max: 17 });
+        assert_eq!(
+            style.shape,
+            StyleShape::Background {
+                brightness: 0x0f,
+                suffix: &[]
+            }
+        );
+    }
+
+    #[test]
+    fn classic_skus_carry_no_tails() {
+        // The classic encoder does not send parameter bytes, so a classic
+        // entry with a tail or an inline style would be silently wrong.
+        for entry in MUSIC_PROFILES
+            .iter()
+            .filter(|entry| entry.dialect == MusicDialect::Classic)
+        {
+            for style in entry.styles {
+                assert_eq!(
+                    style.shape,
+                    StyleShape::Palette(&[]),
+                    "{} {}",
+                    entry.sku,
+                    style.name
+                );
+            }
+        }
     }
 
     #[test]
     fn styles_listing_matches_table() {
         let styles = music_styles("H60B0").expect("H60B0 is mapped");
         assert!(styles.contains(&"Flowing Light"));
+        let styles = music_styles("H8057").expect("H8057 is mapped");
+        assert_eq!(styles, ["Waves", "Shiny", "Hopping", "Flow", "Colorful"]);
         assert_eq!(music_styles("H9999"), None);
     }
 

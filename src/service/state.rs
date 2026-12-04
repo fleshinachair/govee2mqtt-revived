@@ -1,6 +1,5 @@
 use crate::ble::{
     Base64HexBytes, SetElementToggle, SetHumidifierMode, SetHumidifierNightlightParams,
-    SetMusicPalette,
 };
 use crate::lan_api::{
     Client as LanClient, DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice,
@@ -1697,10 +1696,8 @@ impl State {
     pub async fn device_set_music_palette(
         self: &Arc<Self>,
         device: &Device,
-        command: &SetMusicPalette,
+        encoded: Vec<String>,
     ) -> anyhow::Result<()> {
-        let encoded = Base64HexBytes::encode_for_sku("Generic:Light", command)?.base64();
-
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} music palette");
             lan_dev.send_real(encoded.clone()).await?;

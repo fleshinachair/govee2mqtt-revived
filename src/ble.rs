@@ -276,6 +276,16 @@ impl PacketManager {
             SetMusicPalette::encode,
             SetMusicPalette::decode,
         ));
+        all_codecs.push(PacketCodec::new(
+            &["Generic:Light"],
+            SetMusicPaletteFragmented::encode,
+            SetMusicPaletteFragmented::decode,
+        ));
+        all_codecs.push(PacketCodec::new(
+            &["Generic:Light"],
+            SetMusicInline::encode,
+            SetMusicInline::decode,
+        ));
 
         all_codecs.push(packet!(
             &["Generic:Light"],
@@ -997,6 +1007,174 @@ impl SetMusicPalette {
 
     fn decode(_data: &[u8]) -> anyhow::Result<GoveeBlePacket> {
         anyhow::bail!("SetMusicPalette::decode is not implemented");
+    }
+}
+
+/// The most colours the fragmented music dialect takes: what the Govee app
+/// offers on the H7025, and the count proven over the LAN.
+pub const FRAGMENTED_MUSIC_MAX_COLORS: usize = 8;
+
+/// Music mode with a palette for the SKUs that take one `41` flow cut into
+/// `a3` fragments (H7025, H61E5, H8057; [`crate::music::MusicDialect`]).
+/// The classic [`SetMusicPalette`] puts 12 palette bytes in the first
+/// fragment and everything else in `a3 ff`; this dialect slices a single
+/// flow instead, and each style has parameter bytes after the colours
+/// that the light depends on.
+///
+/// Frame sequence (each frame padded to 19 bytes + XOR checksum):
+///
+/// ```text
+/// 33 04 <brightness>
+/// a3 00 01 <nfrags> <flow[0..15]>
+/// a3 01 <flow[15..32]>               (only when the rest exceeds tail_max)
+/// a3 ff <rest>                       (at most tail_max bytes)
+/// 33 05 13 <profile> <sensitivity>
+///
+/// flow = 41 <profile> <ncolors> <RGB>*ncolors <tail>
+/// ```
+///
+/// `nfrags` counts every `a3` frame, the `a3 ff` included. `tail_max` is 8
+/// on the H7025, which is how its app slices (a 2-fragment write with 10
+/// bytes in `a3 ff` was also accepted by the light, so this is fidelity,
+/// not a device limit), and 17 on the H61E5 and H8057. The brightness
+/// frame mirrors the app, which always sends the current slider value
+/// first.
+///
+/// Verified byte for byte against eight H7025 app captures (1, 3, 4 and 8
+/// colours, with and without a background colour, every style), each
+/// replayed to the light over the LAN; on the H61E5 and H8057 against
+/// writes the lights acknowledged and read back. Golden tests below carry
+/// those bytes.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct SetMusicPaletteFragmented {
+    pub profile: u8,
+    pub colors: Vec<[u8; 3]>,
+    /// Style parameter bytes after the colours, background colour included.
+    pub tail: Vec<u8>,
+    /// Most bytes the final `a3 ff` fragment may carry.
+    pub tail_max: usize,
+    /// Brightness percentage for the leading `33 04` frame.
+    pub brightness: u8,
+    pub sensitivity: u8,
+}
+
+impl SetMusicPaletteFragmented {
+    fn encode(&self) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(
+            (1..=FRAGMENTED_MUSIC_MAX_COLORS).contains(&self.colors.len()),
+            "music palette wants 1..={FRAGMENTED_MUSIC_MAX_COLORS} colours, got {}",
+            self.colors.len()
+        );
+        anyhow::ensure!(
+            self.sensitivity <= 100,
+            "sensitivity is a percentage, got {}",
+            self.sensitivity
+        );
+        anyhow::ensure!(
+            (1..=100).contains(&self.brightness),
+            "brightness is a percentage from 1, got {}",
+            self.brightness
+        );
+        anyhow::ensure!(
+            (1..=17).contains(&self.tail_max),
+            "the final fragment carries 1..=17 bytes, not {}",
+            self.tail_max
+        );
+
+        let mut flow = vec![0x41, self.profile, self.colors.len() as u8];
+        flow.extend(self.colors.iter().flatten());
+        flow.extend_from_slice(&self.tail);
+
+        let (head, mut rest) = flow.split_at(flow.len().min(15));
+        let mut middle: Vec<Vec<u8>> = vec![];
+        while rest.len() > self.tail_max {
+            let (chunk, remaining) = rest.split_at(rest.len().min(17));
+            let mut fragment = vec![0xa3, (middle.len() + 1) as u8];
+            fragment.extend_from_slice(chunk);
+            middle.push(fragment);
+            rest = remaining;
+        }
+
+        let mut first = vec![0xa3, 0x00, 0x01, (2 + middle.len()) as u8];
+        first.extend_from_slice(head);
+
+        let mut last = vec![0xa3, 0xff];
+        last.extend_from_slice(rest);
+
+        let mut frames = finish(vec![0x33, 0x04, self.brightness]);
+        frames.append(&mut finish(first));
+        for fragment in middle {
+            frames.append(&mut finish(fragment));
+        }
+        frames.append(&mut finish(last));
+        frames.append(&mut finish(vec![
+            0x33,
+            0x05,
+            0x13,
+            self.profile,
+            self.sensitivity,
+        ]));
+        Ok(frames)
+    }
+
+    fn decode(_data: &[u8]) -> anyhow::Result<GoveeBlePacket> {
+        anyhow::bail!("SetMusicPaletteFragmented::decode is not implemented");
+    }
+}
+
+/// Music styles that take no palette: Rhythm on the H7025; Rhythm,
+/// Spectrum, Energic and Rolling on the H61E5. Their one colour rides in
+/// the activation frame, and no `a3` frame is sent:
+///
+/// ```text
+/// 33 04 <brightness>
+/// 33 05 13 <profile> <sensitivity> <calm 0|1> 01 <R G B>
+/// ```
+///
+/// `calm` is the app's Soft (1) versus Dynamic (0) switch; the `01` says a
+/// colour follows. From H7025 app captures (replayed over the LAN) and
+/// the H61E5 read-back, which also showed that a second colour here is
+/// dropped by the light.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct SetMusicInline {
+    pub profile: u8,
+    pub color: [u8; 3],
+    pub calm: bool,
+    /// Brightness percentage for the leading `33 04` frame.
+    pub brightness: u8,
+    pub sensitivity: u8,
+}
+
+impl SetMusicInline {
+    fn encode(&self) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(
+            self.sensitivity <= 100,
+            "sensitivity is a percentage, got {}",
+            self.sensitivity
+        );
+        anyhow::ensure!(
+            (1..=100).contains(&self.brightness),
+            "brightness is a percentage from 1, got {}",
+            self.brightness
+        );
+
+        let mut frames = finish(vec![0x33, 0x04, self.brightness]);
+        let mut activation = vec![
+            0x33,
+            0x05,
+            0x13,
+            self.profile,
+            self.sensitivity,
+            self.calm as u8,
+            0x01,
+        ];
+        activation.extend_from_slice(&self.color);
+        frames.append(&mut finish(activation));
+        Ok(frames)
+    }
+
+    fn decode(_data: &[u8]) -> anyhow::Result<GoveeBlePacket> {
+        anyhow::bail!("SetMusicInline::decode is not implemented");
     }
 }
 
@@ -1929,6 +2107,313 @@ a3 ff 05 0a 0f 06 0c 12 07 0e 15 00 00 00 00 00 00 00 00 58
             ..base
         };
         assert!(over_range.encode().is_err());
+    }
+
+    /// Golden frames for the fragmented dialect. Every expected line below
+    /// is copied from the Python reference implementation's test-suite,
+    /// where it reproduces either an app capture replayed to the light or
+    /// a write the light acknowledged and read back; none was derived from
+    /// this encoder.
+    mod fragmented {
+        use super::*;
+
+        const RED: [u8; 3] = [0xff, 0x00, 0x00];
+        const GREEN: [u8; 3] = [0x00, 0xff, 0x00];
+        const BLUE: [u8; 3] = [0x00, 0x00, 0xff];
+        const ORANGE: [u8; 3] = [0xff, 0x7f, 0x00];
+        const YELLOW: [u8; 3] = [0xff, 0xff, 0x00];
+        const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
+        const CYAN: [u8; 3] = [0x00, 0xff, 0xff];
+        const PURPLE: [u8; 3] = [0x83, 0x38, 0xec];
+
+        fn h7025(profile: u8, colors: &[[u8; 3]], tail: &[u8], brightness: u8) -> String {
+            let command = SetMusicPaletteFragmented {
+                profile,
+                colors: colors.to_vec(),
+                tail: tail.to_vec(),
+                tail_max: 8,
+                brightness,
+                sensitivity: 0x63,
+            };
+            hex_lines(&command.encode().unwrap())
+        }
+
+        fn seventeen(profile: u8, colors: &[[u8; 3]], tail: &[u8], brightness: u8) -> String {
+            let command = SetMusicPaletteFragmented {
+                profile,
+                colors: colors.to_vec(),
+                tail: tail.to_vec(),
+                tail_max: 17,
+                brightness,
+                sensitivity: 0x63,
+            };
+            hex_lines(&command.encode().unwrap())
+        }
+
+        /// H7025 app capture: Hopping, one purple colour, background off
+        /// (`01 01 01` with relative brightness 3), brightness 70.
+        #[test]
+        fn h7025_hopping_one_colour_matches_the_app_capture() {
+            k9::snapshot!(
+                h7025(0x48, &[PURPLE], &[0x01, 0x01, 0x01, 0x03], 0x46),
+                "
+33 04 46 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 71
+a3 00 01 02 41 48 01 83 38 ec 01 01 01 03 00 00 00 00 00 fd
+a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
+33 05 13 48 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0e
+"
+            );
+        }
+
+        /// H7025 app capture: Hopping with eight colours and an orange
+        /// background does not fit two fragments. The app announces three
+        /// (`01 03`) and opens an `a3 01`; the light accepted the replay.
+        #[test]
+        fn h7025_eight_colours_open_an_intermediate_fragment() {
+            k9::snapshot!(
+                h7025(
+                    0x48,
+                    &[PURPLE, RED, ORANGE, YELLOW, WHITE, CYAN, BLUE, GREEN],
+                    &[0xf1, 0x73, 0x00, 0x03],
+                    0x37
+                ),
+                "
+33 04 37 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+a3 00 01 03 41 48 08 83 38 ec ff 00 00 ff 7f 00 ff ff 00 88
+a3 01 ff ff ff 00 ff ff 00 00 ff 00 ff 00 f1 73 00 03 00 dc
+a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
+33 05 13 48 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0e
+"
+            );
+        }
+
+        /// H7025 app capture: Piano Keys with five colours. The fifth
+        /// colour plus the five-byte tail fill the `a3 ff` to exactly
+        /// the app's eight-byte quota, so no intermediate fragment opens.
+        #[test]
+        fn h7025_piano_keys_fills_the_final_fragment() {
+            k9::snapshot!(
+                h7025(
+                    0x34,
+                    &[RED, ORANGE, YELLOW, GREEN, BLUE],
+                    &[0x00, 0x05, 0x0a, 0x04, 0x04],
+                    0x3c
+                ),
+                "
+33 04 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0b
+a3 00 01 02 41 34 05 ff 00 00 ff 7f 00 ff ff 00 00 ff 00 50
+a3 ff 00 00 ff 00 05 0a 04 04 00 00 00 00 00 00 00 00 00 ac
+33 05 13 34 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 72
+"
+            );
+        }
+
+        /// H7025 app capture: Star with three colours and a blue
+        /// background. The background's brightness byte spills into
+        /// `a3 ff` on its own.
+        #[test]
+        fn h7025_star_with_background_spills_one_byte() {
+            let command = SetMusicPaletteFragmented {
+                profile: 0x98,
+                colors: vec![RED, ORANGE, [0xff, 0x00, 0x6e]],
+                tail: vec![0x00, 0x00, 0xff, 0x03],
+                tail_max: 8,
+                brightness: 0x3c,
+                sensitivity: 0x5f,
+            };
+            k9::snapshot!(
+                hex_lines(&command.encode().unwrap()),
+                "
+33 04 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0b
+a3 00 01 02 41 98 03 ff 00 00 ff 7f 00 ff 00 6e 00 00 ff 6b
+a3 ff 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5f
+33 05 13 98 5f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 e2
+"
+            );
+        }
+
+        /// H61E5 write the strip acknowledged, read back and the owner
+        /// confirmed by eye: Hopping in red, green and blue over a yellow
+        /// background. The nine-byte tail spills into `a3 ff` without
+        /// opening an `a3 01`, because this family takes 17 bytes there.
+        #[test]
+        fn h61e5_hopping_spills_nine_bytes_without_a_middle_fragment() {
+            k9::snapshot!(
+                seventeen(
+                    0x33,
+                    &[RED, GREEN, BLUE],
+                    &[0xff, 0xff, 0x00, 0x19, 0x62, 0x01, 0x03, 0x05, 0x0f],
+                    0x3c
+                ),
+                "
+33 04 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0b
+a3 00 01 02 41 33 03 ff 00 00 00 ff 00 00 00 ff ff ff 00 2e
+a3 ff 19 62 01 03 05 0f 00 00 00 00 00 00 00 00 00 00 00 2f
+33 05 13 33 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 75
+"
+            );
+        }
+
+        /// H61E5 write the strip acknowledged and read back: Piano Keys.
+        #[test]
+        fn h61e5_piano_keys_matches_the_accepted_write() {
+            k9::snapshot!(
+                seventeen(
+                    0x34,
+                    &[RED, GREEN, BLUE],
+                    &[0x00, 0x05, 0x23, 0x01, 0x02],
+                    0x3c
+                ),
+                "
+33 04 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0b
+a3 00 01 02 41 34 03 ff 00 00 00 ff 00 00 00 ff 00 05 23 0f
+a3 ff 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5f
+33 05 13 34 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 72
+"
+            );
+        }
+
+        /// H8057 write the flood lights acknowledged and read back: Waves
+        /// in blue and cyan, no tail, brightness 100.
+        #[test]
+        fn h8057_waves_matches_the_accepted_write() {
+            k9::snapshot!(
+                seventeen(0x49, &[BLUE, CYAN], &[], 100),
+                "
+33 04 64 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53
+a3 00 01 02 41 49 02 00 00 ff 00 ff ff 00 00 00 00 00 00 55
+a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
+33 05 13 49 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0f
+"
+            );
+        }
+
+        /// Nine bytes left after the first fragment open an `a3 01` under
+        /// the H7025's quota of 8 and go straight into `a3 ff` under 17.
+        #[test]
+        fn tail_max_decides_whether_a_middle_fragment_opens() {
+            let frames = |tail_max| {
+                SetMusicPaletteFragmented {
+                    profile: 0x33,
+                    colors: vec![[1, 1, 1]; 4],
+                    tail: vec![0; 9],
+                    tail_max,
+                    brightness: 100,
+                    sensitivity: 99,
+                }
+                .encode()
+                .unwrap()
+                .len()
+                    / 20
+            };
+            assert_eq!(frames(8), 5);
+            assert_eq!(frames(17), 4);
+        }
+
+        #[test]
+        fn fragmented_rejects_bad_input() {
+            let base = SetMusicPaletteFragmented {
+                profile: 0x48,
+                colors: vec![RED],
+                tail: vec![],
+                tail_max: 8,
+                brightness: 100,
+                sensitivity: 99,
+            };
+            assert!(base.encode().is_ok());
+
+            let empty = SetMusicPaletteFragmented {
+                colors: vec![],
+                ..base.clone()
+            };
+            assert!(empty.encode().is_err());
+
+            let too_many = SetMusicPaletteFragmented {
+                colors: vec![RED; 9],
+                ..base.clone()
+            };
+            assert!(too_many.encode().is_err());
+
+            let over_range = SetMusicPaletteFragmented {
+                sensitivity: 101,
+                ..base.clone()
+            };
+            assert!(over_range.encode().is_err());
+
+            let dark = SetMusicPaletteFragmented {
+                brightness: 0,
+                ..base.clone()
+            };
+            assert!(dark.encode().is_err());
+
+            let no_tail_room = SetMusicPaletteFragmented {
+                tail_max: 0,
+                ..base
+            };
+            assert!(no_tail_room.encode().is_err());
+        }
+
+        /// H7025 app capture: Rhythm in red with the Soft switch on.
+        #[test]
+        fn h7025_rhythm_inline_matches_the_app_capture() {
+            let command = SetMusicInline {
+                profile: 0x03,
+                color: RED,
+                calm: true,
+                brightness: 100,
+                sensitivity: 0x63,
+            };
+            k9::snapshot!(
+                hex_lines(&command.encode().unwrap()),
+                "
+33 04 64 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53
+33 05 13 03 63 01 01 ff 00 00 00 00 00 00 00 00 00 00 00 ba
+"
+            );
+        }
+
+        /// H61E5 write the strip read back: Spectrum in green, Dynamic.
+        #[test]
+        fn h61e5_spectrum_inline_matches_the_accepted_write() {
+            let command = SetMusicInline {
+                profile: 0x04,
+                color: GREEN,
+                calm: false,
+                brightness: 0x3c,
+                sensitivity: 0x63,
+            };
+            k9::snapshot!(
+                hex_lines(&command.encode().unwrap()),
+                "
+33 04 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0b
+33 05 13 04 63 00 01 00 ff 00 00 00 00 00 00 00 00 00 00 bc
+"
+            );
+        }
+
+        #[test]
+        fn fragmented_and_inline_are_registered_for_generic_lights() {
+            let palette = SetMusicPaletteFragmented {
+                profile: 0x49,
+                colors: vec![BLUE, CYAN],
+                tail: vec![],
+                tail_max: 17,
+                brightness: 100,
+                sensitivity: 99,
+            };
+            let encoded = Base64HexBytes::encode_for_sku("Generic:Light", &palette).unwrap();
+            assert_eq!(encoded.base64().len(), 4);
+
+            let inline = SetMusicInline {
+                profile: 0x03,
+                color: RED,
+                calm: false,
+                brightness: 100,
+                sensitivity: 99,
+            };
+            let encoded = Base64HexBytes::encode_for_sku("Generic:Light", &inline).unwrap();
+            assert_eq!(encoded.base64().len(), 2);
+        }
     }
 
     #[test]

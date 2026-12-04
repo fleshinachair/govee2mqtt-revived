@@ -749,6 +749,119 @@ struct MusicPaletteCommand {
     colors: Vec<String>,
     #[serde(default = "default_music_sensitivity")]
     sensitivity: u8,
+    /// Background colour for the styles that take one (Hopping and Star on
+    /// the fragmented dialect). Off when absent.
+    #[serde(default)]
+    background: Option<String>,
+    /// The app's Soft switch for the styles whose colour is inline.
+    #[serde(default)]
+    calm: bool,
+}
+
+/// What the Govee app sends when no background colour is chosen: all
+/// channels at 1, read as "off".
+const BACKGROUND_OFF: [u8; 3] = [0x01, 0x01, 0x01];
+
+/// Brightness for the `33 04` frame that opens a fragmented music write,
+/// mirroring the app, which sends the current slider value. Falls back to
+/// 100 when the bridge has no usable reading.
+fn music_brightness(device: &ServiceDevice) -> u8 {
+    device
+        .device_state()
+        .map(|state| state.brightness)
+        .filter(|brightness| (1..=100).contains(brightness))
+        .unwrap_or(100)
+}
+
+/// Build the frames for a style on a device from the parsed payload, in
+/// whichever dialect the SKU speaks (`src/music.rs`).
+fn music_palette_frames(
+    device: &ServiceDevice,
+    dialect: crate::music::MusicDialect,
+    style: &crate::music::MusicStyle,
+    command: &MusicPaletteCommand,
+) -> anyhow::Result<Vec<String>> {
+    use crate::music::{MusicDialect, StyleShape};
+
+    let colors = command
+        .colors
+        .iter()
+        .map(|color| crate::music::parse_hex_color(color))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!colors.is_empty(), "colors must list at least one colour");
+
+    let background = command
+        .background
+        .as_deref()
+        .map(crate::music::parse_hex_color)
+        .transpose()?;
+    if background.is_some() && !matches!(style.shape, StyleShape::Background { .. }) {
+        anyhow::bail!(
+            "style {:?} takes no background colour on {}",
+            style.name,
+            device.sku
+        );
+    }
+
+    // The parameter bytes that follow the colours. `None` is a style whose
+    // colour travels in the activation frame instead.
+    let tail = match style.shape {
+        StyleShape::Palette(tail) => Some(tail.to_vec()),
+        StyleShape::Background { brightness, suffix } => {
+            let mut tail = background.unwrap_or(BACKGROUND_OFF).to_vec();
+            tail.push(brightness);
+            tail.extend_from_slice(suffix);
+            Some(tail)
+        }
+        StyleShape::Inline => None,
+    };
+
+    let encoded = match (dialect, tail) {
+        (MusicDialect::Classic, _) => crate::ble::Base64HexBytes::encode_for_sku(
+            "Generic:Light",
+            &crate::ble::SetMusicPalette {
+                profile: style.profile,
+                colors,
+                sensitivity: command.sensitivity,
+            },
+        )?,
+        (MusicDialect::Fragmented { .. }, None) => {
+            if colors.len() > 1 {
+                log::warn!(
+                    "{} {} takes one colour; the light keeps the first and drops the rest",
+                    device.sku,
+                    style.name
+                );
+            }
+            let color = *colors
+                .first()
+                .context("colors must list at least one colour")?;
+            crate::ble::Base64HexBytes::encode_for_sku(
+                "Generic:Light",
+                &crate::ble::SetMusicInline {
+                    profile: style.profile,
+                    color,
+                    calm: command.calm,
+                    brightness: music_brightness(device),
+                    sensitivity: command.sensitivity,
+                },
+            )?
+        }
+        (MusicDialect::Fragmented { tail_max }, Some(tail)) => {
+            crate::ble::Base64HexBytes::encode_for_sku(
+                "Generic:Light",
+                &crate::ble::SetMusicPaletteFragmented {
+                    profile: style.profile,
+                    colors,
+                    tail,
+                    tail_max,
+                    brightness: music_brightness(device),
+                    sensitivity: command.sensitivity,
+                },
+            )?
+        }
+    };
+    Ok(encoded.base64())
 }
 
 fn default_music_sensitivity() -> u8 {
@@ -782,38 +895,25 @@ async fn mqtt_set_music_palette(
 
     let device = state.resolve_device_for_control(&id).await?;
 
-    let profile = crate::music::music_profile(&device.sku, &command.style).ok_or_else(|| {
-        match crate::music::music_styles(&device.sku) {
-            Some(styles) => anyhow::anyhow!(
-                "style {:?} is not mapped for {}; mapped styles: {}",
-                command.style,
-                device.sku,
-                styles.join(", ")
-            ),
-            None => anyhow::anyhow!(
-                "{} has no music profile table entry yet; \
+    let (dialect, style) =
+        crate::music::music_style(&device.sku, &command.style).ok_or_else(|| {
+            match crate::music::music_styles(&device.sku) {
+                Some(styles) => anyhow::anyhow!(
+                    "style {:?} is not mapped for {}; mapped styles: {}",
+                    command.style,
+                    device.sku,
+                    styles.join(", ")
+                ),
+                None => anyhow::anyhow!(
+                    "{} has no music profile table entry yet; \
                  docs/MUSIC_MODE.md describes how to map a new SKU",
-                device.sku
-            ),
-        }
-    })?;
+                    device.sku
+                ),
+            }
+        })?;
 
-    let colors = command
-        .colors
-        .iter()
-        .map(|color| crate::music::parse_hex_color(color))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-
-    state
-        .device_set_music_palette(
-            &device,
-            &crate::ble::SetMusicPalette {
-                profile,
-                colors,
-                sensitivity: command.sensitivity,
-            },
-        )
-        .await
+    let frames = music_palette_frames(&device, dialect, style, &command)?;
+    state.device_set_music_palette(&device, frames).await
 }
 
 /// Someone pressed the "Scene Next" button
@@ -2118,6 +2218,98 @@ mod tests {
         }
         assert!(!music_palette_enabled(None));
         assert!(music_palette_enabled(Some("true")));
+    }
+
+    /// Payload to frames for one style on one SKU, as the topic handler
+    /// does it. A device with no readings sends brightness 100.
+    fn music_frames(sku: &str, payload: &str) -> anyhow::Result<Vec<String>> {
+        let device = ServiceDevice::new(sku, "AA:BB:CC:DD:EE:FF:11:22");
+        let command: MusicPaletteCommand = serde_json::from_str(payload)?;
+        let (dialect, style) = crate::music::music_style(sku, &command.style)
+            .ok_or_else(|| anyhow::anyhow!("unmapped"))?;
+        music_palette_frames(&device, dialect, style, &command)
+    }
+
+    /// The H8057 Waves write the flood lights accepted, as the Python
+    /// reference's test records it, reached from the JSON payload. The
+    /// base64 is what `ptReal` carries.
+    #[test]
+    fn music_palette_payload_reaches_the_fragmented_frames() {
+        let frames = music_frames(
+            "H8057",
+            r##"{"style": "waves", "colors": ["#0000ff", "#00ffff"], "sensitivity": 99}"##,
+        )
+        .unwrap();
+        let hex: Vec<String> = frames
+            .iter()
+            .map(|frame| {
+                data_encoding::BASE64
+                    .decode(frame.as_bytes())
+                    .unwrap()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            hex,
+            [
+                format!("330464{}53", "00".repeat(16)),
+                format!("a30001024149020000ff00ffff{}55", "00".repeat(6)),
+                format!("a3ff{}5c", "00".repeat(17)),
+                format!("3305134963{}0f", "00".repeat(14)),
+            ]
+        );
+    }
+
+    /// The H7025 Hopping capture with one colour and the background off:
+    /// `background` omitted gives the app's `01 01 01 03` tail.
+    #[test]
+    fn music_palette_background_defaults_to_off() {
+        let frames = music_frames(
+            "H7025",
+            r##"{"style": "Hopping", "colors": ["#8338ec"], "sensitivity": 99}"##,
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 4);
+        assert_eq!(frames[1], "owABAkFIAYM47AEBAQMAAAAAAP0=");
+    }
+
+    #[test]
+    fn music_palette_payload_options_are_checked_per_style() {
+        // A background colour only makes sense on a background style.
+        assert!(music_frames(
+            "H7025",
+            r##"{"style": "Sway", "colors": ["#ff0000"], "background": "#0000ff"}"##,
+        )
+        .is_err());
+        assert!(music_frames(
+            "H7025",
+            r##"{"style": "Star", "colors": ["#ff0000"], "background": "#0000ff"}"##,
+        )
+        .is_ok());
+
+        // Inline styles carry one colour and the Soft switch.
+        let frames = music_frames(
+            "H61E5",
+            r##"{"style": "Rhythm", "colors": ["#ff0000"], "sensitivity": 99, "calm": true}"##,
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 2);
+
+        // The classic path is unchanged.
+        let frames = music_frames(
+            "H607C",
+            r##"{"style": "Rhythm", "colors": ["#ff0000", "#00ff00"]}"##,
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 3);
+
+        // Eight colours are the fragmented limit; nine are refused.
+        let nine: Vec<&str> = vec!["#010203"; 9];
+        let payload = serde_json::json!({"style": "Hopping", "colors": nine}).to_string();
+        assert!(music_frames("H7025", &payload).is_err());
+        assert!(music_frames("H7025", r##"{"style": "Hopping", "colors": []}"##).is_err());
     }
 
     #[tokio::test]

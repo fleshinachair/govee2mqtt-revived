@@ -41,8 +41,10 @@ byte-level write-up is at
   command reads the old one.
 - A reported `mode` can be old data with a fresh timestamp. That is why the
   work-mode observation time is tracked separately.
-- On one H6020, turning off over the LAN left the state stale for hours. Over
-  the Platform API it came back by poll and IoT.
+- Corrected 2026-12-02: an H6020 that seemed to keep stale state after a LAN
+  "off" was running an older build with the lamp left out of the LAN scan. On
+  `2026.11.28.0721` it is discovered and its state follows on and off within
+  15 s, with no cloud help.
 
 ## Music mode over the LAN
 

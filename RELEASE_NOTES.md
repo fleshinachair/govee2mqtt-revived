@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): fifteenth pre-release
+# Govee to MQTT (Revived): nineteenth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -6,7 +6,8 @@ Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb6
 has been tried for real: earlier pre-releases ran on one setup with three lights
 on the LAN, and one contributor has since signed in to a real Govee account with
 two-step verification. Reported back on recent builds: effects work on an H607C
-over the LAN; the web page matches the Home Assistant theme; Rhythm and Stippling
+over the LAN; on/off and the effect picker on the web page work with an H6062;
+the web page matches the Home Assistant theme; Rhythm and Stippling
 palettes work on an H60B2; **Unavailable When Offline** marked offline H601C
 lights unavailable (the way back is untested); moving from wez's add-on kept all
 121 entities on one setup (on the tenth pre-release); and on a Raspberry Pi it
@@ -22,6 +23,68 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighteenth pre-release
+
+* **Picking a color on the web page now works through Home Assistant.** Opened
+  from Home Assistant, the color box did nothing, because the request lost
+  everything from the "#" on the way. Effects with "#", "?" or "/" in their name
+  were cut short the same way.
+* **The color box** now follows the device, and returns to the reported color if
+  the command is refused.
+* **The page updates with the add-on:** a browser could keep running the previous
+  version's page. It now checks each time. This once, if the page looks or
+  behaves as before, reload it with Ctrl+F5 (Cmd+Shift+R on a Mac).
+
+The color fix was tried in a browser against a stand-in that treats requests as
+Home Assistant does, not yet on an installation.
+
+## New since the seventeenth pre-release
+
+* **Brightness slider and effect picker on the web page:** each light has a
+  slider, and devices with effects have a list to choose from. It is the same
+  list Home Assistant offers, so **Disable Effects** and **Allowed Effects**
+  apply to it too.
+* **Controls on that page** keep what you chose until the bridge reports it,
+  instead of jumping back at the next refresh, and return to the reported value
+  if the command is refused.
+* **Home Assistant** is now told straight away when an effect is chosen on the
+  web page.
+* The list is wider, so on a narrow screen or a phone you scroll the table
+  sideways.
+
+The new controls were tried in a browser with stand-in data, not on a real
+device.
+
+## New since the sixteenth pre-release
+
+* **Easier web page:** the device list now has an icon beside each name, tinted
+  with the light's color while it is on, and a line saying on or off, the
+  brightness and the active effect when the bridge knows it. The row of status
+  badges is now words, such as "Local network" or "Offline in Govee cloud", and
+  the Govee API key is only mentioned if you have set one. Sensors have no power
+  switch, and sensors, sockets and kettles have no color picker. The
+  "Unassigned" heading is gone when there are no rooms.
+* **Switches on that page** now keep following the device's state after you
+  have clicked them. This was found by reading the code.
+
+The page was checked in a browser with stand-in data, not yet on an
+installation. Icons in Home Assistant do not change.
+
+## New since the fifteenth pre-release
+
+* **Music palettes on three more models:**
+  [`set-music-palette`](docs/MUSIC_MODE.md) now works on the H7025, H61E5 and
+  H8057, with a background colour for some styles, by
+  [Paulo Silveira](https://github.com/peas). Paulo tried it on an H61E5 and an
+  H8057; the H7025 has not been tried through the bridge, and some H61E5 and
+  H8057 styles are informed guesses. The topic is still off unless you turn it
+  on.
+* **H61E5 segments:** the strip now gets 12 segments, as in the Govee app,
+  instead of the 15 that Govee's API reports (wez#567). Segments 13 and up show
+  as unavailable once Home Assistant has restarted, and you can delete them. If
+  yours really has more, set `segment_counts` to `H61E5=15`. Two owners reported
+  the count of 12; this build has not been tried on the strip.
 
 ## New since the fourteenth pre-release
 

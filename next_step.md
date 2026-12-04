@@ -15,7 +15,55 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: fifteenth pre-release
+## Status: nineteenth pre-release
+
+On 2026-12-04: choosing a color on the web page did nothing through Home
+Assistant ingress; fixed, with effect names sent in the query, and web files are
+now revalidated by the browser. Tests pass. On the eighteenth, on/off and the
+effect picker were reported working on an H6062; the color fix has not been
+tried on an installation.
+
+Open:
+
+* On one setup an H6062 stopped answering on the LAN for under two hours, around
+  the time a brightness change was sent from the web page, and returned without
+  a restart of the add-on. An H607C there also drops out. Cause not established.
+* Fork #7 (erikpendragon, H706A/B/C local control and a cloud power fix) is a
+  draft. The review points are addressed in `5d367ba`; reviewed by reading only.
+* H60B0 section control (wez#441): Paulo confirmed the LAN frames on their lamp
+  and offered to test. Not started. See fork #5.
+* Upstream pull requests worth a look, not requested: wez#755 (confirm LAN
+  commands in the background), wez#754 (prefer LAN scenes).
+* The web page loads its scripts from unpkg.com. Bundling them was offered, not
+  accepted.
+* Offered to the user, not accepted: show a lamp the bridge has not found as
+  unavailable.
+
+---
+
+## Earlier status: eighteenth pre-release
+
+On 2026-12-04: the web page has a brightness slider and an effect picker, using
+the same effect list as Home Assistant.
+
+---
+
+## Earlier status: seventeenth pre-release
+
+On 2026-12-03: the web page's device list has icons, a state line and status in
+words. Tests pass; checked in a browser with stand-in data only.
+
+---
+
+## Earlier status: sixteenth pre-release
+
+On 2026-12-02: Paulo Silveira's fragmented music dialect (fork #8) is merged,
+and the H61E5 has a built-in count of 12 segments. Tests pass; the segment
+count is not confirmed with this build.
+
+---
+
+## Earlier status: fifteenth pre-release
 
 On 2026-11-28: commands, polling and the follow-up poll use the Platform API
 while AWS IoT is disconnected, and `segment_counts` (`GOVEE_SEGMENT_COUNTS`)

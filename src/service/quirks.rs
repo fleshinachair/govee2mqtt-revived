@@ -43,6 +43,10 @@ pub struct Quirk {
     pub lan_api_capable: bool,
     pub local_segment_protocol: Option<LocalSegmentProtocol>,
     pub default_segment_count: Option<u32>,
+    /// Used instead of the segment count Govee reports, for a model where
+    /// that count is known to be wrong. The `segment_counts` setting still
+    /// wins over it.
+    pub segment_count_override: Option<u32>,
     pub device_type: DeviceType,
     pub platform_temperature_sensor_units: Option<TemperatureUnits>,
     pub platform_humidity_sensor_units: Option<HumidityUnits>,
@@ -83,6 +87,7 @@ impl Quirk {
             lan_api_capable: false,
             local_segment_protocol: None,
             default_segment_count: None,
+            segment_count_override: None,
             device_type,
             platform_temperature_sensor_units: None,
             platform_humidity_sensor_units: None,
@@ -170,6 +175,11 @@ impl Quirk {
     ) -> Self {
         self.local_segment_protocol = Some(protocol);
         self.default_segment_count = Some(default_segment_count);
+        self
+    }
+
+    pub fn with_segment_count_override(mut self, segment_count: u32) -> Self {
+        self.segment_count_override = Some(segment_count);
         self
     }
 
@@ -503,7 +513,12 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H61D3", STRIP),
         Quirk::lan_api_capable_light("H61D4", STRIP),
         Quirk::lan_api_capable_light("H61E0", STRIP),
-        Quirk::lan_api_capable_light("H61E5", STRIP).with_color_temp_range(2700, 6500),
+        // wez/govee2mqtt#567: the 3 m strip has 12 segments in the Govee app
+        // while the Platform API reports more (15 or 16). Two owners; on one
+        // strip segments 13-15 did nothing and 1-12 matched the app's.
+        Quirk::lan_api_capable_light("H61E5", STRIP)
+            .with_color_temp_range(2700, 6500)
+            .with_segment_count_override(12),
         Quirk::lan_api_capable_light("H61F2", STRIP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H61F5", STRIP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H6811", STRING),

@@ -192,9 +192,11 @@ Contributions to this fork:
   [field notes](docs/FIELD_NOTES.md)
   ([#4](https://github.com/fleshinachair/govee2mqtt-revived/pull/4)),
   correct effects on the H607C and H60B0
-  ([#5](https://github.com/fleshinachair/govee2mqtt-revived/pull/5)), and
+  ([#5](https://github.com/fleshinachair/govee2mqtt-revived/pull/5)),
   H60B2 music palettes
-  ([#6](https://github.com/fleshinachair/govee2mqtt-revived/pull/6))
+  ([#6](https://github.com/fleshinachair/govee2mqtt-revived/pull/6)), and
+  music palettes for the H7025, H61E5 and H8057
+  ([#8](https://github.com/fleshinachair/govee2mqtt-revived/pull/8))
 
 Fixes adapted from other forks of wez/govee2mqtt:
 

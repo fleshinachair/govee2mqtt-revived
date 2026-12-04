@@ -63,9 +63,17 @@ Publish JSON to `gv2mqtt/<device-id>/set-music-palette`:
 
 - `style`: one of the styles mapped for your SKU (Govee app spelling,
   case-insensitive).
-- `colors`: 1 to 7 `#rrggbb` entries. The device cycles its reactive
-  points through them.
+- `colors`: 1 to 7 `#rrggbb` entries (1 to 8 on the fragmented dialect
+  below). The device cycles its reactive points through them.
 - `sensitivity`: 0–100, optional (default 100).
+- `background`: one `#rrggbb` colour, optional. Only for the styles marked
+  *background* in the table below (Hopping and Star): the colour of the
+  points that are not reacting, shown at a fixed low brightness. Omitted
+  means off, which is what the app sends by default. Other styles reject
+  it.
+- `calm`: `true` or `false`, optional (default `false`). Only for the
+  styles marked *inline* below: the app's Soft (`true`) versus Dynamic
+  switch. Ignored elsewhere.
 
 Example with Home Assistant:
 
@@ -85,7 +93,10 @@ Notes:
   the transport is UDP without acknowledgement, and the sequence is
   idempotent.
 - Brightness is deliberately not part of the payload — use the light's
-  normal brightness control.
+  normal brightness control. On the fragmented dialect the app always
+  opens the write with a brightness frame, so the bridge sends one too,
+  carrying the brightness it last read from the device (100 if it has
+  none).
 - `sensitivity` here writes the device's LAN/BLE slot — the one the
   `aa 05 13` read-back reports. The Platform API's `musicMode.sensitivity`
   (used by the `Music: <style>` effects and any HA sensitivity preference
@@ -103,12 +114,15 @@ SKU-specific: the same style name maps to different bytes on different
 SKUs, and ids are not portable. The mapped SKUs live in
 [`src/music.rs`](../src/music.rs); at the time of writing:
 
-| SKU | Device | Styles |
-|-----|--------|--------|
-| H607C | Floor lamp | Touching, Rhythm, Splash, Stippling, Hopping, Luminous, Blend, Fantasy, Spring |
-| H6020 | Table lamp | Rhythm, Beat A, Gridding, Energic, Dandelion, Drifting |
-| H60B0 | Uplighter floor lamp | Stippling, Hopping, Luminous, Rhythm, Flowing Light, Sprouting, Shiny |
-| H60B2 | Floor lamp, three sections | Bloom, Rhythm, Stippling |
+| SKU | Device | Dialect | Styles |
+|-----|--------|---------|--------|
+| H607C | Floor lamp | classic | Touching, Rhythm, Splash, Stippling, Hopping, Luminous, Blend, Fantasy, Spring |
+| H6020 | Table lamp | classic | Rhythm, Beat A, Gridding, Energic, Dandelion, Drifting |
+| H60B0 | Uplighter floor lamp | classic | Stippling, Hopping, Luminous, Rhythm, Flowing Light, Sprouting, Shiny |
+| H60B2 | Floor lamp, three sections | classic | Bloom, Rhythm, Stippling |
+| H7025 | Outdoor string light, 15 bulbs | fragmented, 8 | Rhythm (inline), Hopping (background), Star (background), Sway, Rolling, Piano Keys, Flow, Twinkle, Day and Night, Separation |
+| H61E5 | COB strip, 36 ICs | fragmented, 17 | Rhythm, Spectrum, Energic, Rolling (all inline), Sprouting, Shiny, Separation, Hopping (background), Piano Keys, Fountain, Day and Night |
+| H8057 | Flood lights, four heads | fragmented, 17 | Waves, Shiny, Hopping (background), Flow, Colorful |
 
 The style ids above were captured from app traffic and visually verified
 on these SKUs. The palette frames themselves have live runtime
@@ -119,8 +133,85 @@ the Python reference the styles were validated with. On the H60B2 a Bloom
 palette sent as these frames lit all three sections. Rhythm and Stippling sent
 through `set-music-palette` on `2026.11.27.1931` showed their colours and
 reacted to sound (LAN only, firmware 1.00.07).
-Some SKUs (e.g. H7025) use a different frame dialect with per-style
-trailing bytes and are intentionally not supported yet.
+### The fragmented dialect (H7025, H61E5, H8057)
+
+These three speak a different dialect, selected per SKU in
+[`src/music.rs`](../src/music.rs) and encoded by
+`SetMusicPaletteFragmented` and `SetMusicInline` in
+[`src/ble.rs`](../src/ble.rs). The palette and the style's parameters form
+one flow that is cut into `a3` fragments:
+
+```text
+33 04 <brightness>
+a3 00 01 <nfrags> <flow[0..15]>
+a3 01 <flow[15..32]>               only when more than tail_max bytes remain
+a3 ff <rest>                       at most tail_max bytes
+33 05 13 <profile> <sensitivity>
+
+flow = 41 <profile> <ncolors> <R G B>*ncolors <tail>
+```
+
+`nfrags` counts every `a3` frame, the `a3 ff` included. `tail_max` is the
+number after "fragmented" in the table: 8 on the H7025, which is how its
+app slices (the light also accepted a two-fragment write with 10 bytes in
+`a3 ff`, so the bridge keeps the app's habit for fidelity, not out of
+need), and 17 on the H61E5 and H8057. With up to four colours and no tail
+the bytes are the same as the classic dialect's.
+
+The **tail** is the part that makes these models different: each style
+expects its own parameter bytes after the colours, and the light depends
+on them. On the H7025, sending one style's tail with another style
+switched the light off or hung it until it was power-cycled. The tails are
+fixed per style in the table (direction, group count, key count, speeds,
+piece counts), except for the *background* styles, Hopping and Star, whose
+tail is the `background` colour followed by a fixed relative brightness and,
+on the H61E5, geometry bytes.
+
+The **inline** styles take no palette at all. Their one colour travels in
+the activation frame, and no `a3` frame is sent:
+
+```text
+33 04 <brightness>
+33 05 13 <profile> <sensitivity> <calm 0|1> 01 <R G B>
+```
+
+Only the first entry of `colors` is used; the H61E5 read-back showed that a
+second colour is dropped.
+
+Evidence, by model:
+
+- **H7025** (firmware 1.00.x, 2026-08): every style's frames reproduce an
+  app capture byte for byte, and each capture was replayed to the light
+  over the LAN. One, three, four and eight colours, with and without a
+  background colour, were seen in captures. Rhythm's inline form comes
+  from captures with the Soft switch on and off.
+- **H61E5** (firmware 1.00.10, 2026-11-20): no app capture. The ids come
+  from the cloud's `a3 41 <id>` echo and the `aa 05 13` read-back, which
+  on this family reflects both Platform API and LAN writes, and they match
+  the H6099/H61F5 family described in teh-hippo/ha-govee-led-ble except
+  Piano Keys. The tails are that family's parameter templates with the
+  geometry worked out for 36 ICs (the count the strip reports to `aa 40`).
+  All eleven styles were accepted over the LAN with these bytes (upload
+  ack, read-back returning the first tail byte, light still on). Hopping
+  was confirmed by eye; the other tails are hypotheses that the strip
+  accepted and stored.
+- **H8057** (firmware 3.00.05, 2026-11-24): ids from the cloud echo and
+  the read-back; none coincides with any other light here. Waves with two
+  colours was accepted over the LAN and read back with the first colour.
+  The Shiny and Hopping tails follow the H705A description in
+  teh-hippo/ha-govee-led-ble and are hypotheses. Rolling is left out: the
+  Platform API accepts it and the light does nothing.
+
+Most of the evidence above comes from a standalone script on the same
+network. The topic itself was then tried on 2026-12-02, with a build of the
+code that added this dialect:
+
+- **H61E5:** Hopping with two colours and a background reacted to claps along
+  the whole strip.
+- **H8057:** Waves with three colours reacted to sound, and Shiny with two
+  colours looked and reacted differently, so the Shiny tail works on that lamp.
+- **H7025:** not tried through the bridge. It is covered by the byte-for-byte
+  tests only.
 
 ## Mapping a new SKU
 
@@ -138,6 +229,14 @@ The read-back procedure:
    for the active style.
 3. Repeat per style, then verify each entry by sending a palette to it
    and checking the device visually.
+
+For a model on the fragmented dialect the id is not enough: find the
+style's tail too, from an app capture (the gold standard, it carries the
+whole write with checksums) or from a family already described in
+teh-hippo/ha-govee-led-ble together with the IC count the device reports
+to `aa 40`. On that dialect the `aa 05 13` read-back also returns the
+first tail byte and the first colour, which confirms delivery without
+looking at the light.
 
 Caveats learned the hard way:
 

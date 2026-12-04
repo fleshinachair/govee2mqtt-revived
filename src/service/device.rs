@@ -1130,7 +1130,16 @@ impl Device {
         let wanted = std::env::var(SEGMENT_COUNTS_ENV_VAR)
             .ok()
             .and_then(|list| self.segment_count_in(&list));
-        with_segment_count(self.reported_segments(), wanted)
+        // The user's count beats the model's known one, which beats Govee's
+        with_segment_count(self.known_segments(), wanted)
+    }
+
+    /// What Govee reports, corrected for models where it is known to be wrong
+    fn known_segments(&self) -> Option<std::ops::Range<u32>> {
+        let known = self
+            .resolve_quirk()
+            .and_then(|quirk| quirk.segment_count_override);
+        with_segment_count(self.reported_segments(), known)
     }
 
     /// The count given for this device. An entry naming the device itself
@@ -1744,6 +1753,48 @@ mod test {
             device.get_color_temperature_range(),
             Some(DEFAULT_COLOR_TEMP_RANGE)
         );
+    }
+
+    /// wez/govee2mqtt#567
+    #[test]
+    fn known_segment_count_replaces_the_reported_one() {
+        let info = |sku: &str| -> HttpDeviceInfo {
+            serde_json::from_value(serde_json::json!({
+                "sku": sku,
+                "device": "AA:BB:CC:DD:EE:FF:42:2A",
+                "deviceName": "Strip",
+                "type": "devices.types.light",
+                "capabilities": [{
+                    "type": "devices.capabilities.segment_color_setting",
+                    "instance": "segmentedColorRgb",
+                    "parameters": {
+                        "dataType": "STRUCT",
+                        "fields": [{
+                            "fieldName": "segment",
+                            "dataType": "Array",
+                            "elementType": "INTEGER",
+                            "size": {"min": 1, "max": 15},
+                            "elementRange": {"min": 0, "max": 14},
+                            "required": true
+                        }]
+                    }
+                }]
+            }))
+            .unwrap()
+        };
+
+        let mut strip = Device::new("H61E5", "AA:BB:CC:DD:EE:FF:42:2A");
+        strip.http_device_info = Some(info("H61E5"));
+        assert_eq!(strip.known_segments(), Some(0..12));
+
+        // Other models keep Govee's count
+        let mut other = Device::new("H9999", "AA:BB:CC:DD:EE:FF:42:2A");
+        other.http_device_info = Some(info("H9999"));
+        assert_eq!(other.known_segments(), Some(0..15));
+
+        // A strip with no segment support gains none
+        let bare = Device::new("H61E5", "AA:BB:CC:DD:EE:FF:42:2A");
+        assert_eq!(bare.known_segments(), None);
     }
 
     #[test]
