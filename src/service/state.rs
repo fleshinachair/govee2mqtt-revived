@@ -785,9 +785,12 @@ impl State {
     /// Turn one light element (main/halo on H1270, or ambient/wall-wash/desk
     /// zones on H2800) on or off.
     ///
-    /// When a `SetElementToggle` packet codec is registered for `device.sku`,
-    /// prefer local LAN `ptReal`, then AWS IoT `ptReal`, and finally fall back
-    /// to the Platform API.
+    /// The Platform API exposes `mainLightToggle` and `backgroundLightToggle`,
+    /// but at least on the H1270 those report success without changing
+    /// anything. Therefore only SKUs with a verified LAN/Platform toggle quirk
+    /// (such as H2800) skip a disconnected IoT client to fall back to the
+    /// Platform API; other SKUs keep using `get_iot_client()` so an IoT outage
+    /// surfaces as an error instead of a false Platform success.
     pub async fn device_set_element_toggle(
         self: &Arc<Self>,
         device: &Device,
@@ -820,7 +823,12 @@ impl State {
                     }
                 }
 
-                if let Some(iot) = self.iot_for_command(device).await {
+                let iot = if device.supports_lan_element_toggle() {
+                    self.iot_for_command(device).await
+                } else {
+                    self.get_iot_client().await
+                };
+                if let Some(iot) = iot {
                     if let Some(info) = &device.undoc_device_info {
                         if iot.is_device_compatible(&info.entry) {
                             log::info!("Using IoT API to set {device} {instance} to {on}");
@@ -849,8 +857,9 @@ impl State {
     /// Turn gradient blending (`gradientToggle`) on or off.
     ///
     /// When a `SetGradientToggle` codec is registered for `device.sku` (e.g.
-    /// H2800 `33 a3 <on>`), prefer LAN `ptReal`, then AWS IoT `ptReal`, before
-    /// falling back to the Platform API.
+    /// H2800 `33 a3 <on>`), prefer LAN `ptReal` (when the SKU quirk enables
+    /// LAN element toggles), then AWS IoT `ptReal`, before falling back to the
+    /// Platform API.
     pub async fn device_set_gradient_toggle(
         self: &Arc<Self>,
         device: &Device,
@@ -859,13 +868,15 @@ impl State {
         if let Ok(command) =
             Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetGradientToggle { on })
         {
-            if let Some(lan_dev) = &device.lan_device {
-                log::info!("Using LAN API to set {device} gradientToggle to {on}");
-                lan_dev.send_real(command.base64()).await?;
-                self.device_mut(&device.sku, &device.id)
-                    .await
-                    .set_gradient_state(on);
-                return Ok(());
+            if device.supports_lan_element_toggle() {
+                if let Some(lan_dev) = &device.lan_device {
+                    log::info!("Using LAN API to set {device} gradientToggle to {on}");
+                    lan_dev.send_real(command.base64()).await?;
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .set_gradient_state(on);
+                    return Ok(());
+                }
             }
 
             if let Some(iot) = self.iot_for_command(device).await {
@@ -899,10 +910,12 @@ impl State {
         commands: Vec<String>,
         label: &str,
     ) -> anyhow::Result<()> {
-        if let Some(lan_dev) = &device.lan_device {
-            log::info!("Using LAN API to {label} for {device}");
-            lan_dev.send_real(commands).await?;
-            return Ok(());
+        if device.supports_h2800_hardware_settings() {
+            if let Some(lan_dev) = &device.lan_device {
+                log::info!("Using LAN API to {label} for {device}");
+                lan_dev.send_real(commands).await?;
+                return Ok(());
+            }
         }
 
         if let Some((iot, entry)) = self.iot_device(device).await {
@@ -1070,6 +1083,7 @@ impl State {
         self: &Arc<Self>,
         device: &Device,
         label: &str,
+        sets_enabled: bool,
         apply: F,
     ) -> anyhow::Result<()> {
         let existing = self
@@ -1110,6 +1124,15 @@ impl State {
                         }
                     }
                 }
+                // Without AWS IoT there is no readback path. Only the Motion
+                // Mode switch explicitly states `enabled`; distance and timeout
+                // edits must refuse until Motion Mode has been set so they
+                // cannot silently turn radar sensing off via `default_schedule()`.
+                anyhow::ensure!(
+                    sets_enabled,
+                    "H2800 motion settings of {device} are unknown without AWS IoT; \
+                     switch Motion Mode on or off first"
+                );
                 log::warn!(
                     "H2800 motion settings for {device} have not been read (AWS IoT unavailable); \
                      applying default 24/7 schedule"
@@ -1138,9 +1161,12 @@ impl State {
         device: &Device,
         on: bool,
     ) -> anyhow::Result<()> {
-        self.device_update_h2800_radar_config(device, &format!("set motion mode to {on}"), |cfg| {
-            cfg.enabled = on
-        })
+        self.device_update_h2800_radar_config(
+            device,
+            &format!("set motion mode to {on}"),
+            true,
+            |cfg| cfg.enabled = on,
+        )
         .await
     }
 
@@ -1160,6 +1186,7 @@ impl State {
         self.device_update_h2800_radar_config(
             device,
             &format!("set motion distance code to {distance_code}"),
+            false,
             |cfg| cfg.distance_code = distance_code,
         )
         .await
@@ -1177,6 +1204,7 @@ impl State {
         self.device_update_h2800_radar_config(
             device,
             &format!("set motion timeout to {clamped}s"),
+            false,
             |cfg| cfg.delay_seconds = clamped,
         )
         .await
@@ -2943,11 +2971,11 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
-    /// Regression test for Fix #1:
+    /// Verifies H2800 radar schedule protection when AWS IoT is configured:
     /// - `h2800_settings_poll_due` is initially true and resets after stamping.
-    /// - When AWS IoT is configured for an H2800 whose `aa 47 01` radar config
-    ///   has not been read back yet, updating motion settings refuses to write
-    ///   `default_schedule()` over LAN so the user's app schedule is not wiped.
+    /// - Before `aa 47 01` has been read back, updating motion settings refuses
+    ///   to write `default_schedule()` over LAN so the user's app schedule is
+    ///   not overwritten.
     #[tokio::test]
     async fn h2800_radar_update_refuses_to_overwrite_unread_schedule_when_iot_configured() {
         use std::sync::atomic::Ordering;
@@ -3012,14 +3040,14 @@ mod tests {
         );
     }
 
-    /// Regression test for Fixes #2, #3, #4, and #6:
-    /// - #2: Platform fallback in `device_set_gradient_toggle` does not poison
+    /// Verifies toggle transport fallbacks and cache isolation across SKUs:
+    /// - Platform fallback in `device_set_gradient_toggle` does not poison
     ///   `device.gradient_state` on non-H2800 lights (e.g. H6199).
-    /// - #3: Platform fallback in `device_set_element_toggle` does not poison
+    /// - Platform fallback in `device_set_element_toggle` does not poison
     ///   `device.h2800_zone_state` on Platform-only H2800.
-    /// - #4: H1270 does not send `33 30` over untested LAN UDP.
-    /// - #6: Disconnected AWS IoT falls back to Platform API for both
-    ///   `device_set_element_toggle` and `device_set_gradient_toggle`.
+    /// - H1270 does not send `33 30` over untested LAN UDP.
+    /// - Disconnected AWS IoT falls back to Platform API for H2800 element
+    ///   and gradient toggles.
     #[tokio::test]
     async fn toggle_fallbacks_preserve_platform_state_and_isolate_h1270_from_lan() {
         use std::sync::atomic::Ordering;
@@ -3235,6 +3263,156 @@ mod tests {
             err.to_string()
                 .contains("iot.request_status_update(h2800 recalibration)"),
             "expected IoT recalibration status refresh, got: {err:#}"
+        );
+    }
+
+    /// Without AWS IoT readback, changing Motion Distance or Motion Timeout
+    /// must be refused (so `default_schedule()` with `enabled: false` cannot
+    /// silently turn radar sensing off). Once Motion Mode explicitly sets
+    /// `enabled`, subsequent timeout and distance edits preserve it.
+    #[tokio::test]
+    async fn h2800_without_iot_refuses_distance_or_timeout_until_motion_mode_sets_enabled() {
+        const H2800_ID: &str = "H2:80:00:NO:IO:T0:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: H2800_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        let err = state
+            .device_set_h2800_motion_timeout(&device, 300)
+            .await
+            .expect_err("timeout edit must be refused when radar state is unknown without IoT");
+        assert!(
+            err.to_string()
+                .contains("switch Motion Mode on or off first"),
+            "unexpected error: {err:#}"
+        );
+        let err = state
+            .device_set_h2800_motion_distance(&device, crate::ble::H2800RadarConfig::DISTANCE_150CM)
+            .await
+            .expect_err("distance edit must be refused when radar state is unknown without IoT");
+        assert!(
+            err.to_string()
+                .contains("switch Motion Mode on or off first"),
+            "unexpected error: {err:#}"
+        );
+
+        let mut buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "refused no-IoT radar edits must emit zero LAN UDP packets"
+        );
+
+        // Switching Motion Mode ON initializes the 24/7 default schedule with enabled=true.
+        state
+            .device_set_h2800_motion_mode(&device, true)
+            .await
+            .unwrap();
+        let expected_on = crate::ble::H2800RadarConfig {
+            enabled: true,
+            ..crate::ble::H2800RadarConfig::default_schedule()
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetH2800RadarConfig(expected_on))
+                .unwrap()
+                .base64()
+        );
+
+        // Subsequent timeout edit succeeds and preserves enabled=true.
+        state
+            .device_set_h2800_motion_timeout(&device, 300)
+            .await
+            .unwrap();
+        let expected_timeout = crate::ble::H2800RadarConfig {
+            delay_seconds: 300,
+            ..expected_on
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_timeout)
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_radar_config,
+            Some(expected_timeout)
+        );
+    }
+
+    /// On H1270, the Platform API acknowledges `mainLightToggle` /
+    /// `backgroundLightToggle` without changing the light. When AWS IoT is
+    /// disconnected, `device_set_element_toggle` must surface the IoT error
+    /// rather than falling through to a silent Platform no-op.
+    #[tokio::test]
+    async fn h1270_element_toggle_errors_when_iot_disconnected_instead_of_platform_noop() {
+        use std::sync::atomic::Ordering;
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+
+        let client = mosquitto_rs::Client::with_id("g2m-h1270-iot-down-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(false, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        const H1270_ID: &str = "H1:27:00:IO:TD:OW:N0:01";
+        {
+            let mut d = state.device_mut("H1270", H1270_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H1270", H1270_ID), None);
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H1270".to_string(),
+                device: H1270_ID.to_string(),
+                device_name: "H1270 Fixture".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![platform_toggle_cap("mainLightToggle")],
+            });
+        }
+        let h1270 = state.device_by_id(H1270_ID).await.unwrap();
+
+        assert!(
+            state
+                .device_set_element_toggle(&h1270, "mainLightToggle", true)
+                .await
+                .is_err(),
+            "H1270 must surface the IoT disconnect error rather than falling back to Platform"
+        );
+        assert!(
+            captured.lock().await.is_empty(),
+            "H1270 must not hit the Platform no-op toggle endpoint when IoT is disconnected"
         );
     }
 }
