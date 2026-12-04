@@ -607,29 +607,17 @@ impl LanDevice {
             .await
     }
 
-    pub async fn send_segments_brightness_with_protocol(
+    pub async fn send_segments_brightness(
         &self,
-        protocol: crate::service::quirks::LocalSegmentProtocol,
         segments: &[u32],
         percent: u8,
     ) -> anyhow::Result<()> {
-        let encoded = match protocol {
-            crate::service::quirks::LocalSegmentProtocol::HexaPtReal
-            | crate::service::quirks::LocalSegmentProtocol::H2800PtReal => {
-                crate::ble::encode_hexa_segment_brightness(segments, percent)?.base64()
-            }
-        };
+        let encoded = crate::ble::encode_hexa_segment_brightness(segments, percent)?.base64();
         self.send_real(encoded).await
     }
 
-    pub async fn send_segment_brightness_with_protocol(
-        &self,
-        protocol: crate::service::quirks::LocalSegmentProtocol,
-        segment: u32,
-        percent: u8,
-    ) -> anyhow::Result<()> {
-        self.send_segments_brightness_with_protocol(protocol, &[segment], percent)
-            .await
+    pub async fn send_segment_brightness(&self, segment: u32, percent: u8) -> anyhow::Result<()> {
+        self.send_segments_brightness(&[segment], percent).await
     }
 
     pub async fn send_color_temperature_kelvin(

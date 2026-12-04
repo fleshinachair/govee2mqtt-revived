@@ -128,6 +128,11 @@ impl EntityInstance for CapabilitySwitch {
         self.switch.publish(state, client).await
     }
 
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.switch.base.unique_id)
+    }
+
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         let Some(device) = self.state.device_by_id(&self.device_id).await else {
             log::warn!(
@@ -158,59 +163,11 @@ impl EntityInstance for CapabilitySwitch {
         // buttons so that you can at least send the commands to the device.
         // <https://developer.govee.com/discuss/6596e84c901fb900312d5968>
 
-        // Fixtures with independently switchable elements report both states
-        // over IoT. That is the only place they are available: the platform
-        // API returns an empty string for these two instances.
-        if let Some(elements) = device.element_state {
-            let on = match self.instance_name.as_str() {
-                "mainLightToggle" => Some(elements.main),
-                "backgroundLightToggle" => Some(elements.background),
-                _ => None,
-            };
-            if let Some(on) = on {
-                return client
-                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
-                    .await;
-            }
-        }
-
-        let h2800_zone_on = match self.instance_name.as_str() {
-            "ambientLightToggle" => device.h2800_zone_state.ambient,
-            "wallWashingLightToggle" => device.h2800_zone_state.wall_wash,
-            "deskLightToggle" => device.h2800_zone_state.desk,
-            _ => None,
-        };
-        if let Some(on) = h2800_zone_on {
-            return client
-                .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
-                .await;
-        }
-
-        if self.instance_name == "gradientToggle" {
-            if let Some(on) = device.gradient_state {
-                return client
-                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
-                    .await;
-            }
-        }
-
-        if self.instance_name == "buttonIndicator" {
-            if let Some(on) = device.h2800_button_indicator {
-                return client
-                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
-                    .await;
-            }
-        }
-
-        if self.instance_name == "motionMode" {
-            if let Some(cfg) = device.h2800_radar_config {
-                return client
-                    .publish(
-                        &self.switch.state_topic,
-                        if cfg.enabled { "ON" } else { "OFF" },
-                    )
-                    .await;
-            }
+        // Fixtures with independently switchable elements or ptReal-backed
+        // hardware settings report their live state via IoT/LAN caches rather
+        // than the Platform API (which returns `""` or omits them entirely).
+        if let Some(on) = cached_toggle_state(&device, &self.instance_name) {
+            return client.publish(&self.switch.state_topic, on_off(on)).await;
         }
 
         if let Some(cap) = device.get_state_capability_by_instance(&self.instance_name) {
@@ -238,6 +195,20 @@ impl EntityInstance for CapabilitySwitch {
             instance = self.instance_name
         );
         Ok(())
+    }
+}
+
+fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
+    match instance {
+        "mainLightToggle" => device.element_state.map(|e| e.main),
+        "backgroundLightToggle" => device.element_state.map(|e| e.background),
+        "ambientLightToggle" => device.h2800_zone_state.ambient,
+        "wallWashingLightToggle" => device.h2800_zone_state.wall_wash,
+        "deskLightToggle" => device.h2800_zone_state.desk,
+        "gradientToggle" => device.gradient_state,
+        "buttonIndicator" => device.h2800_button_indicator,
+        "motionMode" => device.h2800_radar_config.map(|cfg| cfg.enabled),
+        _ => None,
     }
 }
 

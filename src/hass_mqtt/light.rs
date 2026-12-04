@@ -72,6 +72,11 @@ impl EntityInstance for DeviceLight {
         self.light.publish(state, client).await
     }
 
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.light.base.unique_id)
+    }
+
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         if self.light.optimistic {
             return Ok(());

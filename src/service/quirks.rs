@@ -57,6 +57,13 @@ pub struct Quirk {
     /// If true, the device applies brightness, colour and effect commands
     /// while staying switched off, so it has to be switched on as well
     pub explicit_power_on: bool,
+    /// If true, `SetElementToggle` is hardware-verified over local LAN `ptReal`.
+    /// Devices without this flag (such as H1270) keep using IoT `ptReal`.
+    pub lan_element_toggle: bool,
+    /// If true, the device exposes the H2800 monitor-bar `ptReal` feature set
+    /// (3-zone `0x36`, gradient `0xa3`, power-off memory `0x41`, ambient
+    /// calibration `0x4b`, button indicator `0x48`, and mmWave radar `0x47`).
+    pub h2800_hardware_settings: bool,
 }
 
 impl Quirk {
@@ -83,6 +90,8 @@ impl Quirk {
             show_as_preset_buttons: None,
             energy_monitoring: false,
             explicit_power_on: false,
+            lan_element_toggle: false,
+            h2800_hardware_settings: false,
         }
     }
 
@@ -186,6 +195,16 @@ impl Quirk {
 
     pub fn with_explicit_power_on(mut self) -> Self {
         self.explicit_power_on = true;
+        self
+    }
+
+    pub fn with_lan_element_toggle(mut self) -> Self {
+        self.lan_element_toggle = true;
+        self
+    }
+
+    pub fn with_h2800_hardware_settings(mut self) -> Self {
+        self.h2800_hardware_settings = true;
         self
     }
 
@@ -388,10 +407,13 @@ fn load_quirks() -> HashMap<String, Quirk> {
             .with_platform_temperature_sensor_units(TemperatureUnits::Fahrenheit)
             .with_show_as_preset_modes(&["Tea", "Coffee", "DIY"]),
         // Govee Smart Monitor Light Bar (H2800): hardware-verified LAN API,
-        // 2700-6500K color temperature range, and 16 RGBIC segments via local ptReal.
+        // 2700-6500K color temperature range, 16 RGBIC segments, LAN zone/gradient
+        // toggles, and hardware settings over local ptReal (FW BLE 1.00.21 / Wi-Fi 1.01.14).
         Quirk::lan_api_capable_light("H2800", DESK)
             .with_color_temp_range(2700, 6500)
-            .with_local_segments(LocalSegmentProtocol::H2800PtReal, 16),
+            .with_local_segments(LocalSegmentProtocol::H2800PtReal, 16)
+            .with_lan_element_toggle()
+            .with_h2800_hardware_settings(),
         // Lights from the list of LAN API enabled devices
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
@@ -627,5 +649,7 @@ mod test {
             Some(LocalSegmentProtocol::H2800PtReal)
         );
         assert_eq!(quirk.default_segment_count, Some(16));
+        assert!(quirk.lan_element_toggle);
+        assert!(quirk.h2800_hardware_settings);
     }
 }

@@ -159,6 +159,7 @@ pub struct Device {
     /// has been restored, see restore_energy_counter
     pub energy_counter_restored: bool,
     pub last_energy_monitoring_poll: Option<DateTime<Utc>>,
+    pub last_h2800_settings_poll: Option<DateTime<Utc>>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -302,6 +303,7 @@ impl EnergyCounterState {
 }
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+const H2800_SETTINGS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
 
 impl std::fmt::Display for Device {
     fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -562,13 +564,30 @@ impl Device {
         self.last_energy_monitoring_poll.replace(Utc::now());
     }
 
+    pub fn set_last_h2800_settings_poll(&mut self) {
+        self.last_h2800_settings_poll.replace(Utc::now());
+    }
+
     pub fn supports_energy_monitoring(&self) -> bool {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.energy_monitoring)
+    }
+
+    pub fn supports_lan_element_toggle(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.lan_element_toggle)
+    }
+
+    pub fn supports_h2800_hardware_settings(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.h2800_hardware_settings)
     }
 
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
+    }
+
+    pub fn h2800_settings_poll_due(&self) -> bool {
+        self.last_h2800_settings_poll
+            .is_none_or(|last| Utc::now() - last >= H2800_SETTINGS_POLL_INTERVAL)
     }
 
     /// Discards the energy monitoring readings once they are too old

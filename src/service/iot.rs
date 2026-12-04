@@ -1277,27 +1277,8 @@ mod h2800_test {
 
         // Sanitized H2800 IoT status push: onOff=1, 60%, 3000K, gradient=ON (with
         // trailing Kelvin bytes 0x0b 0xb8), zones ambient=ON wall_wash=OFF desk=ON.
-        let status_pkt: Packet = from_json(
-            r#"{
-                "sku": "H2800",
-                "device": "AA:BB:CC:DD:EE:FF:11:22",
-                "cmd": "status",
-                "state": {
-                    "onOff": 1,
-                    "brightness": 60,
-                    "color": {"r": 0, "g": 0, "b": 0},
-                    "colorTemInKelvin": 3000,
-                    "mode": 5
-                },
-                "op": {
-                    "command": [
-                        "qgUVAQu4AAAAAAAAAAAAAAAAAAg=",
-                        "qjYBAAEAAAAAAAAAAAAAAAAAAJw="
-                    ]
-                }
-            }"#,
-        )
-        .unwrap();
+        let status_pkt: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-status.json")).unwrap();
 
         merge_iot_packet(&mut device, "H2800", &status_pkt);
 
@@ -1378,23 +1359,8 @@ mod h2800_test {
     fn h2800_iot_decodes_hardware_settings_and_ignores_non_settings_subpages() {
         let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
 
-        let settings_pkt: Packet = from_json(
-            r#"{
-                "sku": "H2800",
-                "device": "AA:BB:CC:DD:EE:FF:11:22",
-                "cmd": "ptReal",
-                "state": {},
-                "op": {
-                    "command": [
-                        "qkECAgAAAAAAAAAAAAAAAAAAAOs=",
-                        "qksBAQIBAAAAAAAAAAAAAAAAAOI=",
-                        "qkgBAAAAAAAAAAAAAAAAAAAAAOM=",
-                        "qkcBAAAAAAABAAAXO/8AAh4AACI="
-                    ]
-                }
-            }"#,
-        )
-        .unwrap();
+        let settings_pkt: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-settings.json")).unwrap();
 
         merge_iot_packet(&mut device, "H2800", &settings_pkt);
 

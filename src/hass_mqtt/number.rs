@@ -394,6 +394,11 @@ impl EntityInstance for H2800BrightnessPrefNumber {
         self.number.publish(state, client).await
     }
 
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.number.base.unique_id)
+    }
+
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         let Some(device) = self.state.device_by_id(&self.device_id).await else {
             log::warn!(
@@ -492,6 +497,11 @@ impl H2800MotionTimeoutNumber {
 impl EntityInstance for H2800MotionTimeoutNumber {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         self.number.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.number.base.unique_id)
     }
 
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
@@ -1484,5 +1494,26 @@ mod test {
             "resolving must happen before device_mut, or an unknown id \
              conjures a device"
         );
+    }
+
+    #[test]
+    fn h2800_number_parsers_clamp_valid_values_and_reject_non_finite_input() {
+        assert_eq!(parse_h2800_brightness_pref("0").unwrap(), 1);
+        assert_eq!(parse_h2800_brightness_pref(" 42.6 ").unwrap(), 43);
+        assert_eq!(parse_h2800_brightness_pref("100").unwrap(), 100);
+        assert_eq!(parse_h2800_brightness_pref("1000").unwrap(), 100);
+        assert!(parse_h2800_brightness_pref("NaN").is_err());
+        assert!(parse_h2800_brightness_pref("inf").is_err());
+        assert!(parse_h2800_brightness_pref("-inf").is_err());
+        assert!(parse_h2800_brightness_pref("abc").is_err());
+
+        assert_eq!(parse_h2800_motion_timeout("0").unwrap(), 30);
+        assert_eq!(parse_h2800_motion_timeout("30").unwrap(), 30);
+        assert_eq!(parse_h2800_motion_timeout(" 120.4 ").unwrap(), 120);
+        assert_eq!(parse_h2800_motion_timeout("1000").unwrap(), 900);
+        assert!(parse_h2800_motion_timeout("NaN").is_err());
+        assert!(parse_h2800_motion_timeout("inf").is_err());
+        assert!(parse_h2800_motion_timeout("-inf").is_err());
+        assert!(parse_h2800_motion_timeout("").is_err());
     }
 }

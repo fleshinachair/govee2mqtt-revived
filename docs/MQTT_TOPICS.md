@@ -81,3 +81,14 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/notify-motion-timeout` | The H2800 mmWave radar delayed shut-off in seconds (`30` to `900`) |
 | `gv2mqtt/<id>/scene-catalog` | The scenes by category, as JSON. Retained |
 | `gv2mqtt/energy/<id>/counter` | The saved energy counter. Retained |
+
+### H2800 hardware settings without AWS IoT
+
+On the H2800, zone toggles, gradient, power-off memory, ambient brightness
+preference, button indicator, and motion settings can all be written over LAN
+`ptReal`, but Govee's LAN protocol has no readback for those registers. Without
+AWS IoT configured, those entities remain `unknown` in Home Assistant until set
+from Home Assistant. For motion settings without IoT, toggle `Motion Mode` first
+(which initializes a 24/7 schedule); `Motion Distance` and `Motion Timeout`
+refuse writes until `Motion Mode` has been set so they cannot turn radar sensing
+off unexpectedly.
