@@ -222,6 +222,11 @@ impl EntityInstance for ButtonConfig {
         // Buttons have no state
         Ok(())
     }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.base.unique_id)
+    }
 }
 
 #[cfg(test)]

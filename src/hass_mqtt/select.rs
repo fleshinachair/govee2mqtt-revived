@@ -257,6 +257,11 @@ impl EntityInstance for H2800PowerMemorySelect {
         self.select.publish(state, client).await
     }
 
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.select.base.unique_id)
+    }
+
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         let Some(device) = self.state.device_by_id(&self.device_id).await else {
             log::warn!(
@@ -359,6 +364,11 @@ impl H2800MotionDistanceSelect {
 impl EntityInstance for H2800MotionDistanceSelect {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         self.select.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.select.base.unique_id)
     }
 
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
@@ -468,5 +478,28 @@ mod test {
             select.select.command_topic.as_str(),
             format!("gv2mqtt/{id}/set-mode-scene")
         );
+    }
+
+    #[test]
+    fn h2800_select_label_maps_round_trip_and_reject_unknown_values() {
+        assert_eq!(h2800_power_memory_label(0), Some("Previous Status"));
+        assert_eq!(h2800_power_memory_label(1), Some("Stay On"));
+        assert_eq!(h2800_power_memory_label(2), Some("Stay Off"));
+        assert_eq!(h2800_power_memory_label(3), None);
+
+        assert_eq!(h2800_power_memory_code("Previous Status").unwrap(), 0);
+        assert_eq!(h2800_power_memory_code(" Stay On ").unwrap(), 1);
+        assert_eq!(h2800_power_memory_code("Stay Off").unwrap(), 2);
+        assert!(h2800_power_memory_code("Unknown").is_err());
+
+        assert_eq!(h2800_motion_distance_label(2), Some("80cm"));
+        assert_eq!(h2800_motion_distance_label(3), Some("1.5m"));
+        assert_eq!(h2800_motion_distance_label(0), None);
+        assert_eq!(h2800_motion_distance_label(4), None);
+
+        assert_eq!(h2800_motion_distance_code("80cm").unwrap(), 2);
+        assert_eq!(h2800_motion_distance_code(" 1.5m ").unwrap(), 3);
+        assert!(h2800_motion_distance_code("2m").is_err());
+        assert!(h2800_motion_distance_code("").is_err());
     }
 }

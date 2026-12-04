@@ -137,7 +137,7 @@ To go back, stop this add-on and start the old one.
 |Light Transitions|LAN|Set `transition` (seconds) on `light.turn_on` together with a brightness. Fades of 2 seconds or more are made of stepped brightness commands; shorter ones apply at once. Any newer command ends a fade|
 |Energy Monitoring|IoT|Power, energy, voltage, current and power factor sensors for the H5086 smart plug|
 |Segment Color|API Key|Find the `Segment 00X` light entities associated with your main light device in Home Assistant|
-|Local Segment Color|LAN|H6061 and H6066 segments work without an API key|
+|Local Segment Color|LAN|H6061, H6066 and H2800 segments work without an API key|
 |Device Events|API Key|Ice maker full, water empty, presence and similar, as event entities|
 
 * `API Key` means that you have [applied for a key from Govee](https://developer.govee.com/reference/apply-you-govee-api-key)

@@ -128,6 +128,11 @@ impl EntityInstance for CapabilitySwitch {
         self.switch.publish(state, client).await
     }
 
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.switch.base.unique_id)
+    }
+
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         let Some(device) = self.state.device_by_id(&self.device_id).await else {
             log::warn!(
