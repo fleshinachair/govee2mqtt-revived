@@ -18,7 +18,8 @@ use crate::service::state::StateHandle;
 use anyhow::Context;
 use axum::extract::{ConnectInfo, Request};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -332,6 +333,16 @@ async fn redirect_to_index() -> Response {
     axum::response::Redirect::to("assets/index.html").into_response()
 }
 
+/// Without this a browser guesses how long to keep the page's files, and can
+/// go on showing the old page after the bridge has been updated. With it the
+/// browser asks each time, and an unchanged file is not sent again
+async fn check_for_newer(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
 fn build_router(state: StateHandle) -> Router {
     Router::new()
         .route("/api/devices", get(list_devices))
@@ -359,6 +370,7 @@ fn build_router(state: StateHandle) -> Router {
         .route("/api/oneclick/activate/{scene}", get(activate_one_click))
         .route("/", get(redirect_to_index))
         .nest_service("/assets", ServeDir::new("assets"))
+        .layer(middleware::map_response(check_for_newer))
         .with_state(state)
 }
 
@@ -463,6 +475,21 @@ mod ingress_test {
         ] {
             let response = reqwest::get(format!("{base}{path}")).await?;
             assert_eq!(response.status().as_u16(), 403, "{path}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn browsers_are_told_to_check_for_a_newer_page() -> anyhow::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let state = std::sync::Arc::new(crate::service::state::State::new());
+        tokio::spawn(async move { axum::serve(listener, build_router(state)).await });
+
+        for path in ["/assets/index.html", "/assets/components/devices.js"] {
+            let response = reqwest::get(format!("{base}{path}")).await?;
+            assert_eq!(response.status().as_u16(), 200, "{path}");
+            assert_eq!(response.headers()["cache-control"], "no-cache", "{path}");
         }
         Ok(())
     }
