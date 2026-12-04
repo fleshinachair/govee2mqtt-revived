@@ -15,14 +15,19 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: eighteenth pre-release
+## Status: nineteenth pre-release
 
-On 2026-12-04: the web page has a brightness slider and an effect picker, using
-the same effect list as Home Assistant. Tests pass; the controls were tried in a
-browser with stand-in data only.
+On 2026-12-04: choosing a color on the web page did nothing through Home
+Assistant ingress; fixed, with effect names sent in the query, and web files are
+now revalidated by the browser. Tests pass. On the eighteenth, on/off and the
+effect picker were reported working on an H6062; the color fix has not been
+tried on an installation.
 
 Open:
 
+* On one setup an H6062 stopped answering on the LAN for under two hours, around
+  the time a brightness change was sent from the web page, and returned without
+  a restart of the add-on. An H607C there also drops out. Cause not established.
 * Fork #7 (erikpendragon, H706A/B/C local control and a cloud power fix) is a
   draft. The review points are addressed in `5d367ba`; reviewed by reading only.
 * H60B0 section control (wez#441): Paulo confirmed the LAN frames on their lamp
@@ -33,6 +38,13 @@ Open:
   accepted.
 * Offered to the user, not accepted: show a lamp the bridge has not found as
   unavailable.
+
+---
+
+## Earlier status: eighteenth pre-release
+
+On 2026-12-04: the web page has a brightness slider and an effect picker, using
+the same effect list as Home Assistant.
 
 ---
 

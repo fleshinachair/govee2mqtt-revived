@@ -1,5 +1,14 @@
 # Changelog
 
+## Nineteenth pre-release
+
+- Picking a color on the web page works when opened through Home Assistant
+- Effect names holding "#", "?" or "/" are sent whole
+- The page no longer stays on the previous version after an update
+  (this once, reload with Ctrl+F5 if it looks the same)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighteenth pre-release
 
 - The web page has a brightness slider and an effect picker

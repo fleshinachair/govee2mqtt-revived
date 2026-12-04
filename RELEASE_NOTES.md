@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighteenth pre-release
+# Govee to MQTT (Revived): nineteenth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -6,7 +6,8 @@ Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb6
 has been tried for real: earlier pre-releases ran on one setup with three lights
 on the LAN, and one contributor has since signed in to a real Govee account with
 two-step verification. Reported back on recent builds: effects work on an H607C
-over the LAN; the web page matches the Home Assistant theme; Rhythm and Stippling
+over the LAN; on/off and the effect picker on the web page work with an H6062;
+the web page matches the Home Assistant theme; Rhythm and Stippling
 palettes work on an H60B2; **Unavailable When Offline** marked offline H601C
 lights unavailable (the way back is untested); moving from wez's add-on kept all
 121 entities on one setup (on the tenth pre-release); and on a Raspberry Pi it
@@ -22,6 +23,21 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighteenth pre-release
+
+* **Picking a color on the web page now works through Home Assistant.** Opened
+  from Home Assistant, the color box did nothing, because the request lost
+  everything from the "#" on the way. Effects with "#", "?" or "/" in their name
+  were cut short the same way.
+* **The color box** now follows the device, and returns to the reported color if
+  the command is refused.
+* **The page updates with the add-on:** a browser could keep running the previous
+  version's page. It now checks each time. This once, if the page looks or
+  behaves as before, reload it with Ctrl+F5 (Cmd+Shift+R on a Mac).
+
+The color fix was tried in a browser against a stand-in that treats requests as
+Home Assistant does, not yet on an installation.
 
 ## New since the seventeenth pre-release
 

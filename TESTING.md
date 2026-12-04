@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the nineteenth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A color light | Open the web page from Home Assistant and pick a strong color (reload with Ctrl+F5 first) | Whether the light and Home Assistant follow |
+
 New in the eighteenth pre-release:
 
 | You have | Try | Tell us |
