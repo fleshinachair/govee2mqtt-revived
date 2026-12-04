@@ -1,5 +1,13 @@
 # Changelog
 
+## Eighteenth pre-release
+
+- The web page has a brightness slider and an effect picker
+- Its controls no longer jump back before the bridge reports the change
+- Home Assistant hears at once about an effect chosen on that page
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Seventeenth pre-release
 
 - The web page shows an icon, on or off, brightness and effect for each device

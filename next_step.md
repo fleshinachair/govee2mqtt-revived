@@ -15,22 +15,31 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: seventeenth pre-release
+## Status: eighteenth pre-release
 
-On 2026-12-03: the web page's device list has icons, a state line and status in
-words. Tests pass; checked in a browser with stand-in data only.
+On 2026-12-04: the web page has a brightness slider and an effect picker, using
+the same effect list as Home Assistant. Tests pass; the controls were tried in a
+browser with stand-in data only.
 
 Open:
 
 * Fork #7 (erikpendragon, H706A/B/C local control and a cloud power fix) is a
-  draft awaiting its author. Reviewed by reading only; its CI run passed.
+  draft. The review points are addressed in `5d367ba`; reviewed by reading only.
 * H60B0 section control (wez#441): Paulo confirmed the LAN frames on their lamp
   and offered to test. Not started. See fork #5.
-* Web page: a scene picker and brightness slider were suggested to the user. Not
-  started. A card layout and reading Home Assistant's names and areas were
-  turned down.
+* Upstream pull requests worth a look, not requested: wez#755 (confirm LAN
+  commands in the background), wez#754 (prefer LAN scenes).
+* The web page loads its scripts from unpkg.com. Bundling them was offered, not
+  accepted.
 * Offered to the user, not accepted: show a lamp the bridge has not found as
   unavailable.
+
+---
+
+## Earlier status: seventeenth pre-release
+
+On 2026-12-03: the web page's device list has icons, a state line and status in
+words. Tests pass; checked in a browser with stand-in data only.
 
 ---
 

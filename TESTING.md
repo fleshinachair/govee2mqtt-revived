@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighteenth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light | Drag the brightness slider on the web page, once with the light on and once with it off | Whether the light and Home Assistant follow |
+| A light with effects | Choose an effect on the web page | Whether it starts, and whether Home Assistant shows it |
+
 New in the seventeenth pre-release:
 
 | You have | Try | Tell us |

@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): seventeenth pre-release
+# Govee to MQTT (Revived): eighteenth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -22,6 +22,23 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the seventeenth pre-release
+
+* **Brightness slider and effect picker on the web page:** each light has a
+  slider, and devices with effects have a list to choose from. It is the same
+  list Home Assistant offers, so **Disable Effects** and **Allowed Effects**
+  apply to it too.
+* **Controls on that page** keep what you chose until the bridge reports it,
+  instead of jumping back at the next refresh, and return to the reported value
+  if the command is refused.
+* **Home Assistant** is now told straight away when an effect is chosen on the
+  web page.
+* The list is wider, so on a narrow screen or a phone you scroll the table
+  sideways.
+
+The new controls were tried in a browser with stand-in data, not on a real
+device.
 
 ## New since the sixteenth pre-release
 
