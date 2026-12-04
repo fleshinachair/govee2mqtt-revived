@@ -263,7 +263,7 @@ let you trim or disable the published effect list. They are environment-only
 |*(none)*|`GOVEE_ALLOWED_EFFECTS=Aurora,Rainbow`|`allowed_effects`|*(all)*|Comma-separated allowlist; only effects matching these names are published. Keeps some effects while shrinking the payload.|
 
 `disable_effects` wins: if it is set, no effects are published regardless of
-`allowed_effects`.
+`allowed_effects`. Both also apply to the effect lists on the web page.
 
 ## Music Mode
 

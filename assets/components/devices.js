@@ -54,6 +54,11 @@ export class DeviceList extends LitElement {
     value: { type: String },
   };
 
+  // Effect names by device id, asked for once each
+  _effects = new Map();
+  // Choices made here that the bridge does not report yet
+  _held = new Map();
+
   constructor() {
     super();
     this.value = "";
@@ -65,7 +70,11 @@ export class DeviceList extends LitElement {
       if (!response.ok) {
         throw new Error(response.status);
       }
-      return response.json();
+      const devices = await response.json();
+      for (const item of devices) {
+        this._load_effects(item);
+      }
+      return devices;
     },
     args: () => []
   });
@@ -115,10 +124,88 @@ export class DeviceList extends LitElement {
     this.ensureTimerStarted();
   }
 
+  async _load_effects(item) {
+    if (NO_COLOR.has(item.device_type)) {
+      return;
+    }
+    const known = this._effects.get(item.id) ?? { names: [], tries: 0 };
+    // The list can be empty while the bridge is still starting, so ask a few
+    // times, but not for ever: it can cost a request to Govee
+    if (known.loading || known.names.length > 0 || known.tries >= 3) {
+      return;
+    }
+    this._effects.set(item.id, { ...known, loading: true });
+    let names = [];
+    try {
+      const response = await fetch(`../api/device/${item.id}/effects`);
+      if (response.ok) {
+        names = await response.json();
+      }
+    } catch (err) {
+      console.log(`unable to list effects for ${item.id}: ${err}`);
+    }
+    this._effects.set(item.id, { names, tries: known.tries + 1 });
+    this.requestUpdate();
+  }
+
+  // What a control should show: a fresh choice until the bridge reports it,
+  // so that the next refresh does not put the old value back
+  _shown(id, kind, reported) {
+    const key = `${id} ${kind}`;
+    const held = this._held.get(key);
+    if (held === undefined) {
+      return reported;
+    }
+    if (held.value === reported || Date.now() > held.until) {
+      this._held.delete(key);
+      return reported;
+    }
+    return held.value;
+  }
+
+  _hold(id, kind, value, seconds = 8) {
+    this._held.set(`${id} ${kind}`, { value, until: Date.now() + seconds * 1000 });
+    this.requestUpdate();
+  }
+
+  // Send a command, and go back to the reported value if it is refused
+  async _send(id, kind, path) {
+    let ok = false;
+    try {
+      ok = (await fetch(`../api/device/${id}/${path}`)).ok;
+    } catch (err) {
+      console.log(`unable to send ${path} to ${id}: ${err}`);
+    }
+    if (!ok) {
+      this._held.delete(`${id} ${kind}`);
+      this.requestUpdate();
+    }
+  }
+
   _set_power_on(e) {
     const device_id = e.target.dataset.id;
-    const power = e.target.checked ? 'on' : 'off';
-    fetch(`../api/device/${device_id}/power/${power}`);
+    const on = e.target.checked;
+    this._hold(device_id, 'power', on);
+    this._send(device_id, 'power', `power/${on ? 'on' : 'off'}`);
+  }
+
+  // While the slider is being moved, a refresh must leave it alone
+  _drag_brightness(e) {
+    this._hold(e.target.dataset.id, 'brightness', Number(e.target.value), 30);
+  }
+
+  _set_brightness(e) {
+    const device_id = e.target.dataset.id;
+    const level = Number(e.target.value);
+    this._hold(device_id, 'brightness', level);
+    this._send(device_id, 'brightness', `brightness/${level}`);
+  }
+
+  _set_effect(e) {
+    const device_id = e.target.dataset.id;
+    const name = e.target.value;
+    this._hold(device_id, 'effect', name);
+    this._send(device_id, 'effect', `scene/${encodeURIComponent(name)}`);
   }
 
   _set_color(e) {
@@ -216,6 +303,27 @@ export class DeviceList extends LitElement {
         : nothing}`;
   }
 
+  _render_effects(item) {
+    const names = this._effects.get(item.id)?.names ?? [];
+    if (names.length === 0) {
+      return nothing;
+    }
+    const current = this._shown(item.id, 'effect', item.state?.scene ?? '');
+    // Something set elsewhere, or ruled out by the settings, is still shown
+    const options = current && !names.includes(current) ? [current, ...names] : names;
+
+    return html`
+      <select
+        class="form-select form-select-sm device-effect"
+        data-id=${item.id}
+        aria-label="Effect for ${item.name}"
+        @change=${this._set_effect}>
+        <option value="" disabled .selected=${live(!current)}>Choose…</option>
+        ${repeat(options, (name) => name, (name) => html`
+          <option value=${name} .selected=${live(name === current)}>${name}</option>`)}
+      </select>`;
+  }
+
   _render_item = (item) => {
     const color_value = (item.state?.color.r << 16) | (item.state?.color.g << 8) | (item.state?.color.b);
     const rgb_hex = `#${color_value.toString(16).padStart(6, '0')}`;
@@ -231,7 +339,7 @@ export class DeviceList extends LitElement {
         role="switch"
         aria-label="Power for ${item.name}"
         @click=${this._set_power_on}
-        .checked=${live(Boolean(item.state?.on))}
+        .checked=${live(this._shown(item.id, 'power', Boolean(item.state?.on)))}
       ></span>`;
 
     const color_picker = NO_COLOR.has(item.device_type) ? nothing : html`
@@ -242,6 +350,20 @@ export class DeviceList extends LitElement {
         @change=${this._set_color}
         type="color"
         value=${rgb_hex}>`;
+
+    const brightness = item.device_type !== 'devices.types.light' ? nothing : html`
+      <input
+        class="form-range device-brightness"
+        type="range"
+        min="1"
+        max="100"
+        data-id=${item.id}
+        aria-label="Brightness for ${item.name}"
+        title="${this._shown(item.id, 'brightness', item.state?.brightness ?? 0)}%"
+        ?disabled=${!item.state}
+        @input=${this._drag_brightness}
+        @change=${this._set_brightness}
+        .value=${live(String(this._shown(item.id, 'brightness', item.state?.brightness ?? 0)))}>`;
 
     return html`
       <tr class="device-row ${item.state ? '' : 'table-warning'}">
@@ -258,6 +380,8 @@ export class DeviceList extends LitElement {
         <td>${item.sku}</td>
         <td>${power_switch}</td>
         <td>${color_picker}</td>
+        <td>${brightness}</td>
+        <td>${this._render_effects(item)}</td>
         <td><tt>${item.id}</tt></td>
         <td style="width: 10em">${updated}</td>
         <td>${this._render_status(item)}</td>
@@ -283,6 +407,8 @@ export class DeviceList extends LitElement {
                   <th scope="col">SKU</th>
                   <th scope="col">Power</th>
                   <th scope="col">Color</th>
+                  <th scope="col">Brightness</th>
+                  <th scope="col">Effect</th>
                   <th scope="col">ID</th>
                   <th scope="col">Last Updated</th>
                   <th scope="col">Status</th>

@@ -46,7 +46,15 @@ body {
 }
 
 .device-room-section table {
-  min-width: 860px;
+  min-width: 1150px;
+}
+
+.device-brightness {
+  width: 8rem;
+}
+
+.device-effect {
+  width: 11rem;
 }
 
 /* Bootstrap keeps this row pale yellow in dark mode */
