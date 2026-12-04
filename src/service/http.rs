@@ -17,13 +17,13 @@ use crate::service::diagnostics;
 use crate::service::state::StateHandle;
 use anyhow::Context;
 use axum::extract::{ConnectInfo, Request};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpListener;
@@ -206,10 +206,30 @@ async fn device_set_scene(
     State(state): State<StateHandle>,
     Path((id, scene)): Path<(String, String)>,
 ) -> Result<Response, Response> {
-    let device = resolve_device_for_control(&state, &id).await?;
+    activate_scene(&state, &id, &scene).await
+}
+
+#[derive(Deserialize)]
+struct SceneByName {
+    name: String,
+}
+
+/// The same, with the name in the query. Home Assistant's ingress hands a path
+/// on without escaping it again, so a name holding "#", "?" or "/" would not
+/// arrive whole in the path
+async fn device_set_scene_by_name(
+    State(state): State<StateHandle>,
+    Path(id): Path<String>,
+    Query(scene): Query<SceneByName>,
+) -> Result<Response, Response> {
+    activate_scene(&state, &id, &scene.name).await
+}
+
+async fn activate_scene(state: &StateHandle, id: &str, scene: &str) -> Result<Response, Response> {
+    let device = resolve_device_for_control(state, id).await?;
 
     state
-        .device_set_scene(&device, &scene)
+        .device_set_scene(&device, scene)
         .await
         .map_err(generic)?;
 
@@ -328,6 +348,7 @@ fn build_router(state: StateHandle) -> Router {
         )
         .route("/api/device/{id}/color/{color}", get(device_set_color))
         .route("/api/device/{id}/scene/{scene}", get(device_set_scene))
+        .route("/api/device/{id}/scene", get(device_set_scene_by_name))
         .route("/api/device/{id}/scenes", get(device_list_scenes))
         .route("/api/device/{id}/effects", get(device_list_effects))
         .route(
@@ -444,6 +465,22 @@ mod ingress_test {
             assert_eq!(response.status().as_u16(), 403, "{path}");
         }
         Ok(())
+    }
+
+    /// The page sends a colour without its "#", which ingress would drop
+    #[test]
+    fn a_colour_is_understood_without_its_hash() {
+        let color = csscolorparser::parse("ff8000").unwrap();
+        assert_eq!(color.to_rgba8(), [255, 128, 0, 255]);
+    }
+
+    #[test]
+    fn a_scene_name_arrives_whole_in_the_query() {
+        let uri = "/api/device/x/scene?name=A%23B%3FC%2FD%26E%25%20F"
+            .parse()
+            .unwrap();
+        let Query(scene) = Query::<SceneByName>::try_from_uri(&uri).unwrap();
+        assert_eq!(scene.name, "A#B?C/D&E% F");
     }
 
     /// Ingress serves the page below a path of its own, where a link that

@@ -205,14 +205,22 @@ export class DeviceList extends LitElement {
     const device_id = e.target.dataset.id;
     const name = e.target.value;
     this._hold(device_id, 'effect', name);
-    this._send(device_id, 'effect', `scene/${encodeURIComponent(name)}`);
+    // In the query, because Home Assistant's ingress hands a path on unescaped:
+    // a name with "#", "?" or "/" in it would arrive cut short
+    this._send(device_id, 'effect', `scene?name=${encodeURIComponent(name)}`);
+  }
+
+  // While a colour is being picked, a refresh must leave it alone
+  _drag_color(e) {
+    this._hold(e.target.dataset.id, 'color', e.target.value, 300);
   }
 
   _set_color(e) {
     const device_id = e.target.dataset.id;
-    const color = encodeURIComponent(e.target.value);
-    console.log(`color will change to ${color}`);
-    fetch(`../api/device/${device_id}/color/${color}`);
+    const color = e.target.value;
+    this._hold(device_id, 'color', color);
+    // Without the "#": ingress drops it and everything after it
+    this._send(device_id, 'color', `color/${color.slice(1)}`);
   }
 
   _render_summary(devices) {
@@ -347,9 +355,10 @@ export class DeviceList extends LitElement {
         class="form-control form-control-color"
         data-id=${item.id}
         aria-label="Color for ${item.name}"
+        @input=${this._drag_color}
         @change=${this._set_color}
         type="color"
-        value=${rgb_hex}>`;
+        .value=${live(this._shown(item.id, 'color', rgb_hex))}>`;
 
     const brightness = item.device_type !== 'devices.types.light' ? nothing : html`
       <input
