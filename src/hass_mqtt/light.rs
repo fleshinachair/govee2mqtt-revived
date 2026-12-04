@@ -53,6 +53,34 @@ pub struct LightConfig {
     pub payload_available: String,
 }
 
+/// The effects offered for a device, to Home Assistant and on the web page:
+/// its scenes, less what `GOVEE_DISABLE_EFFECTS` and `GOVEE_ALLOWED_EFFECTS`
+/// rule out
+pub async fn effect_list(
+    state: &StateHandle,
+    device: &ServiceDevice,
+) -> anyhow::Result<Vec<String>> {
+    if std::env::var("GOVEE_DISABLE_EFFECTS").is_ok_and(|v| v == "true") {
+        return Ok(vec![]);
+    }
+    let scenes = state.device_list_scenes(device).await?;
+    let allowed = std::env::var("GOVEE_ALLOWED_EFFECTS").ok();
+    Ok(allowed_effects(scenes, allowed.as_deref()))
+}
+
+/// `allowed` is a comma separated list of names, matched without regard to case
+fn allowed_effects(mut scenes: Vec<String>, allowed: Option<&str>) -> Vec<String> {
+    scenes.retain(|s| !s.is_empty());
+    if let Some(allowed) = allowed {
+        let allowed: Vec<String> = allowed
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .collect();
+        scenes.retain(|s| allowed.contains(&s.to_lowercase()));
+    }
+    scenes
+}
+
 impl LightConfig {
     pub async fn publish(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         publish_entity_config("light", state, client, &self.base, self).await
@@ -173,34 +201,10 @@ impl DeviceLight {
         let effect_list = if segment.is_some() {
             vec![]
         } else {
-            let disable_effects = std::env::var("GOVEE_DISABLE_EFFECTS")
-                .map(|v| v == "true")
-                .unwrap_or(false);
-
-            if disable_effects {
+            effect_list(state, device).await.unwrap_or_else(|err| {
+                log::error!("Unable to list scenes for {device}: {err:#}");
                 vec![]
-            } else {
-                let mut scenes = match state.device_list_scenes(device).await {
-                    Ok(scenes) => scenes,
-                    Err(err) => {
-                        log::error!("Unable to list scenes for {device}: {err:#}");
-                        vec![]
-                    }
-                };
-
-                if let Ok(allowed) = std::env::var("GOVEE_ALLOWED_EFFECTS") {
-                    let allowed_list: Vec<String> = allowed
-                        .split(',')
-                        .map(|s| s.trim().to_lowercase())
-                        .collect();
-
-                    scenes.retain(|s| !s.is_empty() && allowed_list.contains(&s.to_lowercase()));
-                } else {
-                    scenes.retain(|s| !s.is_empty());
-                }
-
-                scenes
-            }
+            })
         };
 
         let effect = !effect_list.is_empty();
@@ -283,6 +287,25 @@ impl DeviceLight {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn only_allowed_effects_are_offered() {
+        let scenes = || {
+            ["Aurora", "", "Sunset", "Rainbow"]
+                .map(String::from)
+                .to_vec()
+        };
+
+        assert_eq!(
+            super::allowed_effects(scenes(), None),
+            ["Aurora", "Sunset", "Rainbow"]
+        );
+        assert_eq!(
+            super::allowed_effects(scenes(), Some(" sunset , AURORA,Missing")),
+            ["Aurora", "Sunset"]
+        );
+        assert!(super::allowed_effects(scenes(), Some("")).is_empty());
+    }
+
     /// An appliance's light is its NIGHT light, not the appliance. Left unnamed
     /// it inherits the bare device name and renders with the same friendly name
     /// as the entity that actually IS the appliance. The H7124 purifier is

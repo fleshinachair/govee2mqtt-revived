@@ -9,6 +9,7 @@
 // 1.94 to 1.98; the code it flags is unchanged and predates that.
 #![allow(clippy::result_large_err)]
 
+use crate::hass_mqtt::light::effect_list;
 use crate::platform_api::DeviceType;
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device, DeviceState};
@@ -212,7 +213,25 @@ async fn device_set_scene(
         .await
         .map_err(generic)?;
 
+    // A LAN scene change is not read back, so tell Home Assistant now rather
+    // than at the next poll
+    if let Err(err) = state.notify_of_state_change(&device.id).await {
+        log::warn!("Unable to report the new scene of {device}: {err:#}");
+    }
+
     Ok(response_with_code(StatusCode::OK, "ok"))
+}
+
+/// Returns a JSON array of the effects Home Assistant offers for a device
+async fn device_list_effects(
+    State(state): State<StateHandle>,
+    Path(id): Path<String>,
+) -> Result<Response, Response> {
+    let device = resolve_device_read_only(&state, &id).await?;
+
+    let effects = effect_list(&state, &device).await.map_err(generic)?;
+
+    Ok(Json(effects).into_response())
 }
 
 /// Returns a JSON array of the available scenes with category structure preserved
@@ -310,6 +329,7 @@ fn build_router(state: StateHandle) -> Router {
         .route("/api/device/{id}/color/{color}", get(device_set_color))
         .route("/api/device/{id}/scene/{scene}", get(device_set_scene))
         .route("/api/device/{id}/scenes", get(device_list_scenes))
+        .route("/api/device/{id}/effects", get(device_list_effects))
         .route(
             "/api/device/{id}/scene-catalog",
             get(device_list_scenes_categorized),
