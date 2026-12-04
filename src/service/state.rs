@@ -396,12 +396,13 @@ impl State {
         }
     }
 
-    /// Query H2800 hardware settings registers (`aa 48` button indicator and
-    /// `aa 47 01` mmWave radar schedule) over AWS IoT `ptReal`.
+    /// Hydrate H2800 hardware state and settings over AWS IoT MQTT.
     ///
     /// Runs independently of `poll_iot_api` so LAN-enabled H2800 units still
-    /// hydrate their live button indicator and radar schedule (neither is
-    /// included in LAN `devStatus` or unsolicited IoT `status` pushes).
+    /// hydrate both their `status` op frames (3 zone toggles `aa 36`, gradient
+    /// `aa 05 15`, power-off memory `aa 41`, ambient brightness preference
+    /// `aa 4b`) and the `ptReal`-only settings registers (`aa 48` button
+    /// indicator and `aa 47 01` mmWave radar schedule).
     pub async fn poll_h2800_settings(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
         if !device.supports_h2800_hardware_settings() || !device.h2800_settings_poll_due() {
             return Ok(());
@@ -414,6 +415,15 @@ impl State {
         self.device_mut(&device.sku, &device.id)
             .await
             .set_last_h2800_settings_poll();
+        // When LAN is active, `poll_single_device` skips `poll_iot_api`, so ask
+        // for an IoT `status` snapshot here to populate zones, gradient,
+        // power-off memory, and ambient brightness preference on startup.
+        // IoT-only devices already call `poll_iot_api` right after this.
+        if device.lan_device.is_some() {
+            iot.request_status_update(entry)
+                .await
+                .context("iot.request_status_update(h2800 settings)")?;
+        }
         let mut queries = crate::ble::query_h2800_button_indicator().base64();
         queries.extend(crate::ble::query_h2800_radar_config().base64());
         iot.send_real(entry, queries)
@@ -3049,6 +3059,72 @@ mod tests {
                 .await
                 .is_err(),
             "H1270 must emit zero LAN UDP packets for element toggles"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_h2800_settings_requests_iot_status_only_when_lan_is_active() {
+        use std::sync::atomic::Ordering;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let client = mosquitto_rs::Client::with_id("g2m-h2800-status-hydrate-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        // Combined (LAN + IoT): requests an IoT status snapshot first (so zones,
+        // gradient, power-off memory, and brightness pref hydrate despite LAN
+        // skipping `poll_iot_api`), then queries 0x48 / 0x47 01.
+        const LAN_IOT_ID: &str = "H2:80:00:ST:AT:US:00:01";
+        {
+            let mut d = state.device_mut("H2800", LAN_IOT_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: LAN_IOT_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_undoc_device_info(test_undoc_entry("H2800", LAN_IOT_ID), None);
+        }
+        let lan_iot_dev = state.device_by_id(LAN_IOT_ID).await.unwrap();
+        let err = state
+            .poll_h2800_settings(&lan_iot_dev)
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string()
+                .contains("iot.request_status_update(h2800 settings)"),
+            "LAN+IoT H2800 must request an IoT status snapshot first, got: {err:#}"
+        );
+        assert!(
+            !state
+                .device_by_id(LAN_IOT_ID)
+                .await
+                .unwrap()
+                .h2800_settings_poll_due(),
+            "poll timestamp must be stamped to avoid tight retry loops"
+        );
+
+        // IoT-only (no LAN): `poll_iot_api` already calls `request_status_update`,
+        // so `poll_h2800_settings` goes straight to `send_real` for 0x48 / 0x47 01.
+        const IOT_ONLY_ID: &str = "H2:80:00:ST:AT:US:00:02";
+        {
+            let mut d = state.device_mut("H2800", IOT_ONLY_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H2800", IOT_ONLY_ID), None);
+        }
+        let iot_only_dev = state.device_by_id(IOT_ONLY_ID).await.unwrap();
+        let err = state
+            .poll_h2800_settings(&iot_only_dev)
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string().contains("iot.send_real(h2800 settings)"),
+            "IoT-only H2800 should skip duplicate request_status_update, got: {err:#}"
         );
     }
 }
