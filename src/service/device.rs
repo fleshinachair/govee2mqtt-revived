@@ -1,6 +1,7 @@
 use crate::ble::{
-    NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
-    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm,
+    H2800RadarConfig, NotifyElementState, NotifyEnergyMonitoring, NotifyH2800ZoneState,
+    NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
+    NotifyKettleKeepWarm,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -80,6 +81,18 @@ fn with_segment_count(
     }
 }
 
+/// Per-zone on/off state for the H2800 Smart Monitor Light Bar.
+///
+/// Each zone is tracked independently as `Option<bool>` so an optimistic LAN
+/// toggle of one zone does not fabricate states for the other two zones when
+/// AWS IoT is not connected.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct H2800ZoneState {
+    pub ambient: Option<bool>,
+    pub wall_wash: Option<bool>,
+    pub desk: Option<bool>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Device {
     pub sku: String,
@@ -117,6 +130,18 @@ pub struct Device {
     /// Last reported main-panel / halo-ring state, for fixtures that
     /// have independently switchable elements
     pub element_state: Option<NotifyElementState>,
+    /// Last reported or optimistically toggled zone states for H2800
+    pub h2800_zone_state: H2800ZoneState,
+    /// Last reported or optimistically toggled gradient state (e.g. H2800 `aa 05 15`)
+    pub gradient_state: Option<bool>,
+    /// Last reported or written H2800 Power-Off Memory mode (0=previous, 1=stay on, 2=stay off)
+    pub h2800_power_memory: Option<u8>,
+    /// Last reported or written H2800 Ambient Brightness Preference (1..=100)
+    pub h2800_brightness_pref: Option<u8>,
+    /// Last reported or written H2800 Button Indicator LED state (`aa 48` / `33 48`)
+    pub h2800_button_indicator: Option<bool>,
+    /// Last reported or written H2800 Motion Mode / mmWave radar config (`aa 47 01` / `33 47 01`)
+    pub h2800_radar_config: Option<H2800RadarConfig>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -134,6 +159,7 @@ pub struct Device {
     /// has been restored, see restore_energy_counter
     pub energy_counter_restored: bool,
     pub last_energy_monitoring_poll: Option<DateTime<Utc>>,
+    pub last_h2800_settings_poll: Option<DateTime<Utc>>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -277,6 +303,7 @@ impl EnergyCounterState {
 }
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+const H2800_SETTINGS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
 
 impl std::fmt::Display for Device {
     fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -434,6 +461,43 @@ impl Device {
         self.element_state.replace(params);
     }
 
+    pub fn set_h2800_zone_state(&mut self, zones: NotifyH2800ZoneState) {
+        self.h2800_zone_state = H2800ZoneState {
+            ambient: Some(zones.ambient),
+            wall_wash: Some(zones.wall_wash),
+            desk: Some(zones.desk),
+        };
+    }
+
+    pub fn set_h2800_zone_toggle(&mut self, instance: &str, on: bool) {
+        match instance {
+            "ambientLightToggle" => self.h2800_zone_state.ambient = Some(on),
+            "wallWashingLightToggle" => self.h2800_zone_state.wall_wash = Some(on),
+            "deskLightToggle" => self.h2800_zone_state.desk = Some(on),
+            _ => {}
+        }
+    }
+
+    pub fn set_gradient_state(&mut self, on: bool) {
+        self.gradient_state.replace(on);
+    }
+
+    pub fn set_h2800_power_memory(&mut self, mode: u8) {
+        self.h2800_power_memory.replace(mode);
+    }
+
+    pub fn set_h2800_brightness_pref(&mut self, pref: u8) {
+        self.h2800_brightness_pref.replace(pref);
+    }
+
+    pub fn set_h2800_button_indicator(&mut self, on: bool) {
+        self.h2800_button_indicator.replace(on);
+    }
+
+    pub fn set_h2800_radar_config(&mut self, cfg: H2800RadarConfig) {
+        self.h2800_radar_config.replace(cfg);
+    }
+
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {
         self.nightlight_state.replace(params);
     }
@@ -500,13 +564,30 @@ impl Device {
         self.last_energy_monitoring_poll.replace(Utc::now());
     }
 
+    pub fn set_last_h2800_settings_poll(&mut self) {
+        self.last_h2800_settings_poll.replace(Utc::now());
+    }
+
     pub fn supports_energy_monitoring(&self) -> bool {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.energy_monitoring)
+    }
+
+    pub fn supports_lan_element_toggle(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.lan_element_toggle)
+    }
+
+    pub fn supports_h2800_hardware_settings(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.h2800_hardware_settings)
     }
 
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
+    }
+
+    pub fn h2800_settings_poll_due(&self) -> bool {
+        self.last_h2800_settings_poll
+            .is_none_or(|last| Utc::now() - last >= H2800_SETTINGS_POLL_INTERVAL)
     }
 
     /// Discards the energy monitoring readings once they are too old

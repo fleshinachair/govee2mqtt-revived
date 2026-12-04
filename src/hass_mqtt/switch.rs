@@ -90,12 +90,47 @@ impl CapabilitySwitch {
         )
         .await
     }
+
+    pub async fn h2800_button_indicator(
+        device: &ServiceDevice,
+        state: &StateHandle,
+    ) -> anyhow::Result<Self> {
+        let mut switch = Self::new(
+            device,
+            state,
+            &DeviceCapability::synthetic_toggle("buttonIndicator"),
+        )
+        .await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:led-on".to_string());
+        Ok(switch)
+    }
+
+    pub async fn h2800_motion_mode(
+        device: &ServiceDevice,
+        state: &StateHandle,
+    ) -> anyhow::Result<Self> {
+        let mut switch = Self::new(
+            device,
+            state,
+            &DeviceCapability::synthetic_toggle("motionMode"),
+        )
+        .await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:motion-sensor".to_string());
+        Ok(switch)
+    }
 }
 
 #[async_trait]
 impl EntityInstance for CapabilitySwitch {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         self.switch.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.switch.base.unique_id)
     }
 
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
@@ -128,20 +163,11 @@ impl EntityInstance for CapabilitySwitch {
         // buttons so that you can at least send the commands to the device.
         // <https://developer.govee.com/discuss/6596e84c901fb900312d5968>
 
-        // Fixtures with independently switchable elements report both states
-        // over IoT. That is the only place they are available: the platform
-        // API returns an empty string for these two instances.
-        if let Some(elements) = device.element_state {
-            let on = match self.instance_name.as_str() {
-                "mainLightToggle" => Some(elements.main),
-                "backgroundLightToggle" => Some(elements.background),
-                _ => None,
-            };
-            if let Some(on) = on {
-                return client
-                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
-                    .await;
-            }
+        // Fixtures with independently switchable elements or ptReal-backed
+        // hardware settings report their live state via IoT/LAN caches rather
+        // than the Platform API (which returns `""` or omits them entirely).
+        if let Some(on) = cached_toggle_state(&device, &self.instance_name) {
+            return client.publish(&self.switch.state_topic, on_off(on)).await;
         }
 
         if let Some(cap) = device.get_state_capability_by_instance(&self.instance_name) {
@@ -169,6 +195,20 @@ impl EntityInstance for CapabilitySwitch {
             instance = self.instance_name
         );
         Ok(())
+    }
+}
+
+fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
+    match instance {
+        "mainLightToggle" => device.element_state.map(|e| e.main),
+        "backgroundLightToggle" => device.element_state.map(|e| e.background),
+        "ambientLightToggle" => device.h2800_zone_state.ambient,
+        "wallWashingLightToggle" => device.h2800_zone_state.wall_wash,
+        "deskLightToggle" => device.h2800_zone_state.desk,
+        "gradientToggle" => device.gradient_state,
+        "buttonIndicator" => device.h2800_button_indicator,
+        "motionMode" => device.h2800_radar_config.map(|cfg| cfg.enabled),
+        _ => None,
     }
 }
 

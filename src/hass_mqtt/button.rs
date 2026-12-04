@@ -1,7 +1,8 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, CommandTopic, MUSIC_SENSITIVITY_CLEAR_ROUTE, NUMBER_COMMAND_ROUTE,
-    REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SWITCH_COMMAND_ROUTE,
+    ONETAP_ADJUST_ROUTE, REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE,
+    SWITCH_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::platform_api::DeviceCapability;
@@ -189,6 +190,26 @@ impl ButtonConfig {
             payload_press: None,
         })
     }
+
+    pub fn h2800_onetap_adjust_for_device(device: &ServiceDevice) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let unique_id = format!("gv2mqtt-{id}-onetap-adjust");
+        let command_topic = instantiate_route(ONETAP_ADJUST_ROUTE, &[("id", &id)])?;
+        Ok(Self {
+            base: EntityConfig {
+                availability_topic: availability_topic(),
+                name: Some("One-Tap Adjust".to_string()),
+                entity_category: Some("config".to_string()),
+                origin: Origin::default(),
+                device: Device::for_device(device),
+                unique_id,
+                device_class: None,
+                icon: Some("mdi:auto-fix".to_string()),
+            },
+            command_topic,
+            payload_press: None,
+        })
+    }
 }
 
 #[async_trait]
@@ -200,6 +221,11 @@ impl EntityInstance for ButtonConfig {
     async fn notify_state(&self, _client: &HassClient) -> anyhow::Result<()> {
         // Buttons have no state
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> Option<&str> {
+        Some(&self.base.unique_id)
     }
 }
 

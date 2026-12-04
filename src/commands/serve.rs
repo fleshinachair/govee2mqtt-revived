@@ -70,6 +70,12 @@ async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Res
         }
     }
 
+    if device.supports_h2800_hardware_settings() {
+        if let Err(err) = state.poll_h2800_settings(device).await {
+            log::error!("while polling H2800 settings for {device}: {err:#}");
+        }
+    }
+
     let poll_interval = device.preferred_poll_interval();
 
     let can_update = match &device.last_polled {

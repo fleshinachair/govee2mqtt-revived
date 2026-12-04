@@ -35,6 +35,11 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/set-work-mode` | A work mode name |
 | `gv2mqtt/<id>/set-temperature/<instance>/<units>` | A temperature. `<units>` is the scale it is in, as advertised in discovery |
 | `gv2mqtt/<id>/set-auto-stop` | `ON` or `OFF`. Retain it, so that it survives a restart |
+| `gv2mqtt/<id>/set-power-memory` | `Previous Status`, `Stay On`, or `Stay Off` (H2800) |
+| `gv2mqtt/<id>/set-brightness-pref` | `1` to `100` (H2800 ambient light brightness preference) |
+| `gv2mqtt/<id>/onetap-adjust` | Anything (triggers H2800 ambient light calibration) |
+| `gv2mqtt/<id>/set-motion-distance` | `80cm` or `1.5m` (H2800 mmWave radar sensing range) |
+| `gv2mqtt/<id>/set-motion-timeout` | `30` to `900` seconds (H2800 mmWave radar delayed shut-off) |
 | `gv2mqtt/<id>/set-mode-scene` | A scene name |
 | `gv2mqtt/<id>/scene-next` | Anything |
 | `gv2mqtt/<id>/scene-prev` | Anything |
@@ -70,5 +75,20 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/notify-work-mode` | The current work mode |
 | `gv2mqtt/<id>/notify-mode-scene` | The current scene of a device that is not a light |
 | `gv2mqtt/<id>/notify-music-sensitivity` | The stored sensitivity, or `None` |
+| `gv2mqtt/<id>/notify-power-memory` | The H2800 power-off memory mode |
+| `gv2mqtt/<id>/notify-brightness-pref` | The H2800 ambient light brightness preference (`1` to `100`) |
+| `gv2mqtt/<id>/notify-motion-distance` | The H2800 mmWave radar sensing distance (`80cm` or `1.5m`) |
+| `gv2mqtt/<id>/notify-motion-timeout` | The H2800 mmWave radar delayed shut-off in seconds (`30` to `900`) |
 | `gv2mqtt/<id>/scene-catalog` | The scenes by category, as JSON. Retained |
 | `gv2mqtt/energy/<id>/counter` | The saved energy counter. Retained |
+
+### H2800 hardware settings without AWS IoT
+
+On the H2800, zone toggles, gradient, power-off memory, ambient brightness
+preference, button indicator, and motion settings can all be written over LAN
+`ptReal`, but Govee's LAN protocol has no readback for those registers. Without
+AWS IoT configured, those entities remain `unknown` in Home Assistant until set
+from Home Assistant. For motion settings without IoT, toggle `Motion Mode` first
+(which initializes a 24/7 schedule); `Motion Distance` and `Motion Timeout`
+refuse writes until `Motion Mode` has been set so they cannot turn radar sensing
+off unexpectedly.

@@ -653,6 +653,24 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifyElementState(params) => {
                     device.set_element_state(params);
                 }
+                GoveeBlePacket::NotifyH2800ZoneState(zones) => {
+                    device.set_h2800_zone_state(zones);
+                }
+                GoveeBlePacket::NotifyGradientState(grad) => {
+                    device.set_gradient_state(grad.on);
+                }
+                GoveeBlePacket::NotifyH2800PowerMemory(mem) => {
+                    device.set_h2800_power_memory(mem.mode);
+                }
+                GoveeBlePacket::NotifyH2800BrightnessPref(pref) => {
+                    device.set_h2800_brightness_pref(pref.pref);
+                }
+                GoveeBlePacket::NotifyH2800ButtonIndicator(ind) => {
+                    device.set_h2800_button_indicator(ind.on);
+                }
+                GoveeBlePacket::NotifyH2800RadarConfig(cfg) => {
+                    device.set_h2800_radar_config(cfg.0);
+                }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);
                 }
@@ -684,6 +702,12 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 }
                 GoveeBlePacket::SetHumidifierMode(_)
                 | GoveeBlePacket::SetElementToggle(_)
+                | GoveeBlePacket::SetGradientToggle(_)
+                | GoveeBlePacket::SetH2800PowerMemory(_)
+                | GoveeBlePacket::SetH2800BrightnessPref(_)
+                | GoveeBlePacket::TriggerH2800OneTapAdjust(_)
+                | GoveeBlePacket::SetH2800ButtonIndicator(_)
+                | GoveeBlePacket::SetH2800RadarConfig(_)
                 | GoveeBlePacket::SetHumidifierNightlight(_) => {
                     // Ignore packets that are essentially echoing
                     // commands sent to the device
@@ -1239,5 +1263,144 @@ mod energy_test {
         .unwrap();
         assert!(packet.state.answers_other_client());
         assert_eq!(packet.state.uptime_seconds(), Some(325070));
+    }
+}
+
+#[cfg(test)]
+mod h2800_test {
+    use super::*;
+    use crate::service::device::H2800ZoneState;
+
+    #[test]
+    fn h2800_iot_status_decodes_zones_and_gradient() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+
+        // Sanitized H2800 IoT status push: onOff=1, 60%, 3000K, gradient=ON (with
+        // trailing Kelvin bytes 0x0b 0xb8), zones ambient=ON wall_wash=OFF desk=ON.
+        let status_pkt: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-status.json")).unwrap();
+
+        merge_iot_packet(&mut device, "H2800", &status_pkt);
+
+        let status = device
+            .iot_device_status
+            .as_ref()
+            .expect("iot status must be populated");
+        assert!(status.on);
+        assert_eq!(status.brightness, 60);
+        assert_eq!(status.color_temperature_kelvin, 3000);
+        assert_eq!(
+            device.h2800_zone_state,
+            H2800ZoneState {
+                ambient: Some(true),
+                wall_wash: Some(false),
+                desk: Some(true),
+            }
+        );
+        assert_eq!(device.gradient_state, Some(true));
+
+        // Echoed ptReal ACK packets (33 36 / 33 a3) must not clobber cached state.
+        let echo_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "ptReal",
+                "state": {},
+                "op": {
+                    "command": [
+                        "MzYAAAAAAAAAAAAAAAAAAAAAAAU=",
+                        "M6MBAAAAAAAAAAAAAAAAAAAAAJM="
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &echo_pkt);
+        assert_eq!(
+            device.h2800_zone_state,
+            H2800ZoneState {
+                ambient: Some(true),
+                wall_wash: Some(false),
+                desk: Some(true),
+            }
+        );
+        assert_eq!(device.gradient_state, Some(true));
+
+        // Subsequent status push flipping gradient OFF and all zones OFF.
+        let off_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "status",
+                "state": {"onOff": 0, "brightness": 60, "colorTemInKelvin": 0},
+                "op": {
+                    "command": [
+                        "qgUVAAAAAAAAAAAAAAAAAAAAALo=",
+                        "qjYAAAAAAAAAAAAAAAAAAAAAAJw="
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &off_pkt);
+        assert!(!device.iot_device_status.unwrap().on);
+        assert_eq!(
+            device.h2800_zone_state,
+            H2800ZoneState {
+                ambient: Some(false),
+                wall_wash: Some(false),
+                desk: Some(false),
+            }
+        );
+        assert_eq!(device.gradient_state, Some(false));
+    }
+
+    #[test]
+    fn h2800_iot_decodes_hardware_settings_and_ignores_non_settings_subpages() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+
+        let settings_pkt: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-settings.json")).unwrap();
+
+        merge_iot_packet(&mut device, "H2800", &settings_pkt);
+
+        assert_eq!(device.h2800_power_memory, Some(2));
+        assert_eq!(device.h2800_brightness_pref, Some(1));
+        assert_eq!(device.h2800_button_indicator, Some(true));
+        assert_eq!(
+            device.h2800_radar_config,
+            Some(crate::ble::H2800RadarConfig {
+                enabled: true,
+                start_hour: 0,
+                start_minute: 0,
+                duration_hours: 23,
+                duration_minutes: 59,
+                days_mask: 0xff,
+                distance_code: crate::ble::H2800RadarConfig::DISTANCE_80CM,
+                delay_seconds: 30,
+            })
+        );
+
+        // Non-settings sub-registers (`aa 4b 01 01 00 00` and `aa 47 00 ...`)
+        // must not overwrite the previously decoded values.
+        let noise_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "ptReal",
+                "state": {},
+                "op": {
+                    "command": [
+                        "qksBAQAAAAAAAAAAAAAAAAAAAOE=",
+                        "qkcAAAAAAAAAAAAAAAAAAAAAAO0="
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &noise_pkt);
+
+        assert_eq!(device.h2800_brightness_pref, Some(1));
+        assert_eq!(device.h2800_radar_config.unwrap().delay_seconds, 30);
     }
 }

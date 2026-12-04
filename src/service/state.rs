@@ -395,6 +395,41 @@ impl State {
         }
     }
 
+    /// Hydrate H2800 hardware state and settings over AWS IoT MQTT.
+    ///
+    /// Runs independently of `poll_iot_api` so LAN-enabled H2800 units still
+    /// hydrate both their `status` op frames (3 zone toggles `aa 36`, gradient
+    /// `aa 05 15`, power-off memory `aa 41`, ambient brightness preference
+    /// `aa 4b`) and the `ptReal`-only settings registers (`aa 48` button
+    /// indicator and `aa 47 01` mmWave radar schedule).
+    pub async fn poll_h2800_settings(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if !device.supports_h2800_hardware_settings() || !device.h2800_settings_poll_due() {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+
+        log::trace!("requesting H2800 settings readback via IoT MQTT {device}");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_h2800_settings_poll();
+        // When LAN is active, `poll_single_device` skips `poll_iot_api`, so ask
+        // for an IoT `status` snapshot here to populate zones, gradient,
+        // power-off memory, and ambient brightness preference on startup.
+        // IoT-only devices already call `poll_iot_api` right after this.
+        if device.lan_device.is_some() {
+            iot.request_status_update(entry)
+                .await
+                .context("iot.request_status_update(h2800 settings)")?;
+        }
+        let mut queries = crate::ble::query_h2800_button_indicator().base64();
+        queries.extend(crate::ble::query_h2800_radar_config().base64());
+        iot.send_real(entry, queries)
+            .await
+            .context("iot.send_real(h2800 settings)")
+    }
+
     /// Ask an energy monitoring plug for its current readings, which
     /// need a much shorter poll interval than the on/off state.
     /// The replies also carry the on/off state, so while the plug
@@ -746,22 +781,27 @@ impl State {
         anyhow::bail!("Unable to control color temperature for {device}");
     }
 
-    /// Turn one light element (main panel / background halo ring) on or off.
+    /// Turn one light element (main/halo on H1270, or ambient/wall-wash/desk
+    /// zones on H2800) on or off.
     ///
-    /// The Platform API exposes these as the `mainLightToggle` and
-    /// `backgroundLightToggle` instances, but at least on the H1270 those
-    /// report success without changing anything. The IoT path carries the
-    /// packet the vendor app itself uses, so try it first and only fall back
-    /// to the Platform API for devices we have no packet encoding for.
+    /// The Platform API exposes `mainLightToggle` and `backgroundLightToggle`,
+    /// but at least on the H1270 those report success without changing
+    /// anything. Therefore only SKUs with a verified LAN/Platform toggle quirk
+    /// (such as H2800) skip a disconnected IoT client to fall back to the
+    /// Platform API; other SKUs keep using `get_iot_client()` so an IoT outage
+    /// surfaces as an error instead of a false Platform success.
     pub async fn device_set_element_toggle(
         self: &Arc<Self>,
         device: &Device,
         instance: &str,
         on: bool,
     ) -> anyhow::Result<()> {
-        let element = match instance {
-            "mainLightToggle" => Some(0),
-            "backgroundLightToggle" => Some(1),
+        let element = match (device.supports_h2800_hardware_settings(), instance) {
+            (true, "ambientLightToggle") => Some(0),
+            (true, "wallWashingLightToggle") => Some(1),
+            (true, "deskLightToggle") => Some(2),
+            (_, "mainLightToggle") => Some(0),
+            (_, "backgroundLightToggle") => Some(1),
             _ => None,
         };
 
@@ -771,11 +811,32 @@ impl State {
             if let Ok(command) =
                 Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
             {
-                if let Some(iot) = self.get_iot_client().await {
-                    if let Some(info) = &device.undoc_device_info {
-                        log::info!("Using IoT API to set {device} {instance} to {on}");
-                        iot.send_real(&info.entry, command.base64()).await?;
+                if device.supports_lan_element_toggle() {
+                    if let Some(lan_dev) = &device.lan_device {
+                        log::info!("Using LAN API to set {device} {instance} to {on}");
+                        lan_dev.send_real(command.base64()).await?;
+                        self.device_mut(&device.sku, &device.id)
+                            .await
+                            .set_h2800_zone_toggle(instance, on);
                         return Ok(());
+                    }
+                }
+
+                let iot = if device.supports_lan_element_toggle() {
+                    self.iot_for_command(device).await
+                } else {
+                    self.get_iot_client().await
+                };
+                if let Some(iot) = iot {
+                    if let Some(info) = &device.undoc_device_info {
+                        if iot.is_device_compatible(&info.entry) {
+                            log::info!("Using IoT API to set {device} {instance} to {on}");
+                            iot.send_real(&info.entry, command.base64()).await?;
+                            self.device_mut(&device.sku, &device.id)
+                                .await
+                                .set_h2800_zone_toggle(instance, on);
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -790,6 +851,362 @@ impl State {
         }
 
         anyhow::bail!("Unable to set {instance} for {device}");
+    }
+
+    /// Turn gradient blending (`gradientToggle`) on or off.
+    ///
+    /// When a `SetGradientToggle` codec is registered for `device.sku` (e.g.
+    /// H2800 `33 a3 <on>`), prefer LAN `ptReal` (when the SKU quirk enables
+    /// LAN element toggles), then AWS IoT `ptReal`, before falling back to the
+    /// Platform API.
+    pub async fn device_set_gradient_toggle(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        if let Ok(command) =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetGradientToggle { on })
+        {
+            if device.supports_lan_element_toggle() {
+                if let Some(lan_dev) = &device.lan_device {
+                    log::info!("Using LAN API to set {device} gradientToggle to {on}");
+                    lan_dev.send_real(command.base64()).await?;
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .set_gradient_state(on);
+                    return Ok(());
+                }
+            }
+
+            if let Some(iot) = self.iot_for_command(device).await {
+                if let Some(info) = &device.undoc_device_info {
+                    if iot.is_device_compatible(&info.entry) {
+                        log::info!("Using IoT API to set {device} gradientToggle to {on}");
+                        iot.send_real(&info.entry, command.base64()).await?;
+                        self.device_mut(&device.sku, &device.id)
+                            .await
+                            .set_gradient_state(on);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        if let Some(client) = self.get_platform_client().await {
+            if let Some(info) = &device.http_device_info {
+                log::info!("Using Platform API to set {device} gradientToggle to {on}");
+                client.set_toggle_state(info, "gradientToggle", on).await?;
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("Unable to set gradientToggle for {device}");
+    }
+
+    async fn send_pt_real_lan_or_iot(
+        self: &Arc<Self>,
+        device: &Device,
+        commands: Vec<String>,
+        label: &str,
+    ) -> anyhow::Result<()> {
+        if device.supports_h2800_hardware_settings() {
+            if let Some(lan_dev) = &device.lan_device {
+                log::info!("Using LAN API to {label} for {device}");
+                lan_dev.send_real(commands).await?;
+                return Ok(());
+            }
+        }
+
+        if let Some((iot, entry)) = self.iot_device(device).await {
+            log::info!("Using IoT API to {label} for {device}");
+            iot.send_real(entry, commands).await?;
+            return Ok(());
+        }
+
+        anyhow::bail!("Unable to {label} for {device}: no LAN or IoT path available");
+    }
+
+    pub async fn device_set_h2800_power_memory(
+        self: &Arc<Self>,
+        device: &Device,
+        mode: u8,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            mode <= 2,
+            "H2800 power-off memory mode must be 0..=2, got {mode}"
+        );
+        let command =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetH2800PowerMemory { mode })?;
+        self.send_pt_real_lan_or_iot(
+            device,
+            command.base64(),
+            &format!("set power-off memory to {mode}"),
+        )
+        .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_power_memory(mode);
+        Ok(())
+    }
+
+    pub async fn device_set_h2800_brightness_pref(
+        self: &Arc<Self>,
+        device: &Device,
+        pref: u8,
+    ) -> anyhow::Result<()> {
+        let clamped = pref.clamp(1, 100);
+        let previous_brightness = device.device_state().map(|s| s.brightness);
+        let command = Base64HexBytes::encode_for_sku(
+            &device.sku,
+            &crate::ble::SetH2800BrightnessPref { pref: clamped },
+        )?;
+        self.send_pt_real_lan_or_iot(
+            device,
+            command.base64(),
+            &format!("set ambient brightness preference to {clamped}"),
+        )
+        .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_brightness_pref(clamped);
+        self.schedule_h2800_recalibration_refresh(device.id.clone(), previous_brightness);
+        Ok(())
+    }
+
+    pub async fn device_trigger_h2800_onetap_adjust(
+        self: &Arc<Self>,
+        device: &Device,
+    ) -> anyhow::Result<()> {
+        let previous_brightness = device.device_state().map(|s| s.brightness);
+        let command =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::TriggerH2800OneTapAdjust {})?;
+        self.send_pt_real_lan_or_iot(device, command.base64(), "trigger one-tap adjust")
+            .await?;
+        self.schedule_h2800_recalibration_refresh(device.id.clone(), previous_brightness);
+        Ok(())
+    }
+
+    /// Schedule a non-blocking status refresh after an H2800 ambient-sensor
+    /// recalibration (`One-Tap Adjust` or `Ambient Brightness Preference`).
+    /// The lightbar fades down, samples ambient light, and fades to the new
+    /// brightness over ~2–3 seconds, so querying immediately would read the
+    /// stale value.
+    fn schedule_h2800_recalibration_refresh(
+        self: &Arc<Self>,
+        device_id: String,
+        previous_brightness: Option<u8>,
+    ) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(3000)).await;
+            let Some(device) = state.device_by_id(&device_id).await else {
+                return;
+            };
+            match state
+                .refresh_h2800_status_after_recalibration(&device, previous_brightness)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Brightness unchanged on LAN (calibration fade may still
+                    // be settling); re-check once more before giving up.
+                    sleep(Duration::from_millis(1500)).await;
+                    if let Some(device) = state.device_by_id(&device_id).await {
+                        if let Err(err) = state
+                            .refresh_h2800_status_after_recalibration(&device, None)
+                            .await
+                        {
+                            log::debug!(
+                                "Delayed H2800 recalibration status refresh failed for {device}: {err:#}"
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::debug!("H2800 recalibration status refresh failed for {device}: {err:#}");
+                }
+            }
+        });
+    }
+
+    /// Query the latest brightness/power state after an H2800 ambient
+    /// recalibration. Returns `Ok(true)` when refreshed (or no retry is needed)
+    /// and `Ok(false)` when a LAN query returned the exact `previous_brightness`
+    /// and a single follow-up check should be attempted.
+    async fn refresh_h2800_status_after_recalibration(
+        self: &Arc<Self>,
+        device: &Device,
+        previous_brightness: Option<u8>,
+    ) -> anyhow::Result<bool> {
+        if let (Some(lan_dev), Some(client)) = (&device.lan_device, self.get_lan_client().await) {
+            let status = client.query_status(lan_dev).await?;
+            let settled = previous_brightness.is_none_or(|prev| status.brightness != prev);
+            self.device_mut(&lan_dev.sku, &lan_dev.device)
+                .await
+                .set_lan_device_status(status);
+            self.notify_of_state_change(&lan_dev.device).await?;
+            return Ok(settled);
+        }
+
+        if let Some((iot, entry)) = self.iot_device(device).await {
+            iot.request_status_update(entry)
+                .await
+                .context("iot.request_status_update(h2800 recalibration)")?;
+        }
+
+        Ok(true)
+    }
+
+    pub async fn device_set_h2800_button_indicator(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let command = Base64HexBytes::encode_for_sku(
+            &device.sku,
+            &crate::ble::SetH2800ButtonIndicator { on },
+        )?;
+        self.send_pt_real_lan_or_iot(
+            device,
+            command.base64(),
+            &format!("set button indicator to {on}"),
+        )
+        .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_button_indicator(on);
+        Ok(())
+    }
+
+    async fn device_update_h2800_radar_config<F: FnOnce(&mut crate::ble::H2800RadarConfig)>(
+        self: &Arc<Self>,
+        device: &Device,
+        label: &str,
+        sets_enabled: bool,
+        apply: F,
+    ) -> anyhow::Result<()> {
+        let existing = self
+            .device_by_id(&device.id)
+            .await
+            .and_then(|d| d.h2800_radar_config)
+            .or(device.h2800_radar_config);
+
+        let mut cfg = match existing {
+            Some(cfg) => cfg,
+            None => {
+                // When AWS IoT is configured for this device, refuse to write a
+                // fabricated default schedule before `aa 47 01` has been read
+                // back, otherwise the first HA edit would overwrite the user's
+                // Govee app schedule. Trigger an immediate readback if IoT is
+                // currently connected.
+                if let Some(iot) = self.get_iot_client().await {
+                    if let Some(info) = &device.undoc_device_info {
+                        if iot.is_device_compatible(&info.entry) {
+                            if iot.is_connected() {
+                                let _ = iot
+                                    .send_real(
+                                        &info.entry,
+                                        crate::ble::query_h2800_radar_config().base64(),
+                                    )
+                                    .await;
+                                anyhow::bail!(
+                                    "H2800 motion settings have not been read from {device} yet; \
+                                     requested current settings over IoT — retry shortly to avoid \
+                                     overwriting your schedule"
+                                );
+                            }
+                            anyhow::bail!(
+                                "H2800 motion settings have not been read from {device} yet and \
+                                 AWS IoT is not connected; refusing to overwrite your schedule \
+                                 with defaults"
+                            );
+                        }
+                    }
+                }
+                // Without AWS IoT there is no readback path. Only the Motion
+                // Mode switch explicitly states `enabled`; distance and timeout
+                // edits must refuse until Motion Mode has been set so they
+                // cannot silently turn radar sensing off via `default_schedule()`.
+                anyhow::ensure!(
+                    sets_enabled,
+                    "H2800 motion settings of {device} are unknown without AWS IoT; \
+                     switch Motion Mode on or off first"
+                );
+                log::warn!(
+                    "H2800 motion settings for {device} have not been read (AWS IoT unavailable); \
+                     applying default 24/7 schedule"
+                );
+                crate::ble::H2800RadarConfig::default_schedule()
+            }
+        };
+        apply(&mut cfg);
+        cfg.delay_seconds = cfg.delay_seconds.clamp(
+            crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
+            crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
+        );
+
+        let command =
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetH2800RadarConfig(cfg))?;
+        self.send_pt_real_lan_or_iot(device, command.base64(), label)
+            .await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_h2800_radar_config(cfg);
+        Ok(())
+    }
+
+    pub async fn device_set_h2800_motion_mode(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        self.device_update_h2800_radar_config(
+            device,
+            &format!("set motion mode to {on}"),
+            true,
+            |cfg| cfg.enabled = on,
+        )
+        .await
+    }
+
+    pub async fn device_set_h2800_motion_distance(
+        self: &Arc<Self>,
+        device: &Device,
+        distance_code: u8,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(
+                distance_code,
+                crate::ble::H2800RadarConfig::DISTANCE_80CM
+                    | crate::ble::H2800RadarConfig::DISTANCE_150CM
+            ),
+            "H2800 motion distance code must be 2 (80cm) or 3 (1.5m), got {distance_code}"
+        );
+        self.device_update_h2800_radar_config(
+            device,
+            &format!("set motion distance code to {distance_code}"),
+            false,
+            |cfg| cfg.distance_code = distance_code,
+        )
+        .await
+    }
+
+    pub async fn device_set_h2800_motion_timeout(
+        self: &Arc<Self>,
+        device: &Device,
+        delay_seconds: u16,
+    ) -> anyhow::Result<()> {
+        let clamped = delay_seconds.clamp(
+            crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
+            crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
+        );
+        self.device_update_h2800_radar_config(
+            device,
+            &format!("set motion timeout to {clamped}s"),
+            false,
+            |cfg| cfg.delay_seconds = clamped,
+        )
+        .await
     }
 
     // FIXME: this function probably shouldn't exist here
@@ -913,13 +1330,15 @@ impl State {
         b: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
+            if let (Some(protocol), true) = (
                 device.local_segment_protocol(),
                 crate::ble::segment_fits_local_bitmask(segment),
             ) {
                 let color = crate::lan_api::DeviceColor { r, g, b };
                 log::info!("Using LAN API to set {device} segment {segment} color");
-                lan_dev.send_segment_rgb(segment, color).await?;
+                lan_dev
+                    .send_segment_rgb_with_protocol(protocol, segment, color)
+                    .await?;
                 return Ok(());
             }
         }
@@ -942,15 +1361,19 @@ impl State {
         percent: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
+            if let (Some(protocol), true) = (
                 device.local_segment_protocol(),
                 crate::ble::segment_fits_local_bitmask(segment),
             ) {
                 if percent == 0 {
-                    // On H6061, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the panel off.
+                    // On H6061 and H2800, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the segment off.
                     log::info!("Using LAN API to turn {device} segment {segment} off");
                     lan_dev
-                        .send_segment_rgb(segment, crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 })
+                        .send_segment_rgb_with_protocol(
+                            protocol,
+                            segment,
+                            crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 },
+                        )
                         .await?;
                 } else {
                     log::info!(
@@ -2140,6 +2563,853 @@ mod tests {
         assert_eq!(
             sent[before]["payload"]["capability"]["value"]["sensitivity"], 7,
             "the fallback must use the caller's snapshot"
+        );
+    }
+
+    async fn recv_lan_pt_real(sock: &tokio::net::UdpSocket) -> Vec<String> {
+        let mut buf = [0u8; 1024];
+        let (len, _) = tokio::time::timeout(Duration::from_secs(2), sock.recv_from(&mut buf))
+            .await
+            .expect("timed out waiting for LAN UDP packet")
+            .expect("recv_from failed");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&buf[..len]).expect("valid JSON LAN payload");
+        assert_eq!(parsed["msg"]["cmd"], "ptReal");
+        parsed["msg"]["data"]["command"]
+            .as_array()
+            .expect("command array")
+            .iter()
+            .map(|v| v.as_str().expect("base64 string").to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn h2800_lan_routes_segments_zones_and_gradient_over_udp() {
+        const H2800_ID: &str = "H2:80:00:LA:NR:OU:TE:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        let lan_dev = crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: H2800_ID.to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        };
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(lan_dev);
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        // Segment RGB (seg 0, #123456) -> H2800 bitmask at bytes 12..=13
+        state
+            .device_set_segment_rgb(&device, 0, 0x12, 0x34, 0x56)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_h2800_segment_rgb(&[0], 0x12, 0x34, 0x56)
+                .unwrap()
+                .base64()
+        );
+
+        // Segment brightness 42% (seg 0)
+        state
+            .device_set_segment_brightness(&device, 0, 42)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_hexa_segment_brightness(&[0], 42)
+                .unwrap()
+                .base64()
+        );
+
+        // Segment brightness 0% -> H2800 RGB (0,0,0) with bitmask at bytes 12..=13
+        state
+            .device_set_segment_brightness(&device, 8, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_h2800_segment_rgb(&[8], 0, 0, 0)
+                .unwrap()
+                .base64()
+        );
+
+        // Zone toggle: deskLightToggle ON -> 33 36 02 01, leaving other zones None
+        state
+            .device_set_element_toggle(&device, "deskLightToggle", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &SetElementToggle {
+                    element: 2,
+                    on: true,
+                }
+            )
+            .unwrap()
+            .base64()
+        );
+        let updated = state.device_by_id(H2800_ID).await.unwrap();
+        assert_eq!(updated.h2800_zone_state.desk, Some(true));
+        assert_eq!(updated.h2800_zone_state.ambient, None);
+        assert_eq!(updated.h2800_zone_state.wall_wash, None);
+
+        // Gradient toggle ON -> 33 a3 01
+        state
+            .device_set_gradient_toggle(&device, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetGradientToggle { on: true })
+                .unwrap()
+                .base64()
+        );
+        assert_eq!(
+            state.device_by_id(H2800_ID).await.unwrap().gradient_state,
+            Some(true)
+        );
+
+        // Without LAN, IoT, or Platform API, commands fail cleanly.
+        let offline = Device::new("H2800", "H2:80:00:OF:FL:IN:E0:01");
+        assert!(state
+            .device_set_segment_rgb(&offline, 0, 255, 0, 0)
+            .await
+            .is_err());
+        assert!(state
+            .device_set_element_toggle(&offline, "ambientLightToggle", true)
+            .await
+            .is_err());
+        assert!(state
+            .device_set_gradient_toggle(&offline, false)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn h2800_hardware_settings_route_over_lan_and_preserve_radar_schedule() {
+        const H2800_ID: &str = "H2:80:00:SE:TT:IN:GS:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        let custom_schedule = crate::ble::H2800RadarConfig {
+            enabled: false,
+            start_hour: 8,
+            start_minute: 30,
+            duration_hours: 10,
+            duration_minutes: 15,
+            days_mask: 0x9f,
+            distance_code: crate::ble::H2800RadarConfig::DISTANCE_80CM,
+            delay_seconds: 120,
+        };
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: H2800_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_h2800_radar_config(custom_schedule);
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        // Power-Off Memory -> Stay Off (2)
+        state
+            .device_set_h2800_power_memory(&device, 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetH2800PowerMemory { mode: 2 })
+                .unwrap()
+                .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_power_memory,
+            Some(2)
+        );
+        assert!(state
+            .device_set_h2800_power_memory(&device, 3)
+            .await
+            .is_err());
+
+        // Ambient Brightness Preference -> 65
+        state
+            .device_set_h2800_brightness_pref(&device, 65)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800BrightnessPref { pref: 65 }
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_brightness_pref,
+            Some(65)
+        );
+
+        // One-Tap Adjust -> 33 4b 03 01
+        state
+            .device_trigger_h2800_onetap_adjust(&device)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::TriggerH2800OneTapAdjust {})
+                .unwrap()
+                .base64()
+        );
+
+        // Button Indicator -> OFF
+        state
+            .device_set_h2800_button_indicator(&device, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800ButtonIndicator { on: false }
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_button_indicator,
+            Some(false)
+        );
+
+        // Motion Mode ON -> preserves custom schedule/days/distance/delay!
+        state
+            .device_set_h2800_motion_mode(&device, true)
+            .await
+            .unwrap();
+        let expected_after_on = crate::ble::H2800RadarConfig {
+            enabled: true,
+            ..custom_schedule
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_after_on)
+            )
+            .unwrap()
+            .base64()
+        );
+
+        // Motion Distance -> 1.5m (code 3), preserving enabled=true and custom schedule
+        state
+            .device_set_h2800_motion_distance(&device, crate::ble::H2800RadarConfig::DISTANCE_150CM)
+            .await
+            .unwrap();
+        let expected_after_dist = crate::ble::H2800RadarConfig {
+            distance_code: crate::ble::H2800RadarConfig::DISTANCE_150CM,
+            ..expected_after_on
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_after_dist)
+            )
+            .unwrap()
+            .base64()
+        );
+
+        // Motion Timeout -> 10s clamps to firmware minimum 30s, preserving all other fields
+        state
+            .device_set_h2800_motion_timeout(&device, 10)
+            .await
+            .unwrap();
+        let expected_after_timeout = crate::ble::H2800RadarConfig {
+            delay_seconds: 30,
+            ..expected_after_dist
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_after_timeout)
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_radar_config,
+            Some(expected_after_timeout)
+        );
+    }
+
+    fn platform_toggle_cap(instance: &str) -> crate::platform_api::DeviceCapability {
+        crate::platform_api::from_json(format!(
+            r#"{{
+                "type": "devices.capabilities.toggle",
+                "instance": "{instance}",
+                "parameters": {{
+                    "dataType": "ENUM",
+                    "options": [
+                        {{"name": "on", "value": 1}},
+                        {{"name": "off", "value": 0}}
+                    ]
+                }}
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    fn test_undoc_entry(sku: &str, id: &str) -> crate::undoc_api::DeviceEntry {
+        crate::platform_api::from_json(format!(
+            r#"{{
+                "attributesId": 0,
+                "device": "{id}",
+                "deviceExt": {{
+                    "deviceSettings": "{{\"topic\":\"GA/test-{sku}\"}}",
+                    "extResources": "{{}}",
+                    "lastDeviceData": "{{}}"
+                }},
+                "deviceName": "Test {sku}",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "{sku}",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "1.0",
+                "versionSoft": "1.0"
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    async fn spawn_platform_control_mock(
+    ) -> (String, Arc<tokio::sync::Mutex<Vec<serde_json::Value>>>) {
+        use axum::{extract::State as AxumState, routing::post, Json, Router};
+
+        type Captured = Arc<tokio::sync::Mutex<Vec<serde_json::Value>>>;
+
+        async fn control(
+            AxumState(captured): AxumState<Captured>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            let cap_type = body["payload"]["capability"]["type"]
+                .as_str()
+                .unwrap_or("devices.capabilities.toggle")
+                .to_string();
+            let instance = body["payload"]["capability"]["instance"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string();
+            let value = body["payload"]["capability"]["value"].clone();
+            captured.lock().await.push(body);
+            Json(serde_json::json!({
+                "requestId": "test",
+                "code": 200,
+                "msg": "success",
+                "capability": {
+                    "type": cap_type,
+                    "instance": instance,
+                    "value": value,
+                    "state": {},
+                },
+            }))
+        }
+
+        let captured: Captured = Arc::new(tokio::sync::Mutex::new(vec![]));
+        let app = Router::new()
+            .route("/router/api/v1/device/control", post(control))
+            .with_state(captured.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock platform control server");
+        let addr = listener.local_addr().expect("mock local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Verifies H2800 radar schedule protection when AWS IoT is configured:
+    /// - `h2800_settings_poll_due` is initially true and resets after stamping.
+    /// - Before `aa 47 01` has been read back, updating motion settings refuses
+    ///   to write `default_schedule()` over LAN so the user's app schedule is
+    ///   not overwritten.
+    #[tokio::test]
+    async fn h2800_radar_update_refuses_to_overwrite_unread_schedule_when_iot_configured() {
+        use std::sync::atomic::Ordering;
+
+        const H2800_ID: &str = "H2:80:00:WI:PE:GD:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let client = mosquitto_rs::Client::with_id("g2m-h2800-wipe-guard-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        state.set_iot_client(iot).await;
+
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            assert!(d.h2800_settings_poll_due());
+            d.set_last_h2800_settings_poll();
+            assert!(!d.h2800_settings_poll_due());
+
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: H2800_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_undoc_device_info(test_undoc_entry("H2800", H2800_ID), None);
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        // While IoT is disconnected and radar config is unread, refuse to write.
+        connected.store(false, Ordering::Relaxed);
+        let err = state
+            .device_set_h2800_motion_timeout(&device, 120)
+            .await
+            .expect_err("must not overwrite unread radar schedule while IoT is offline");
+        assert!(err.to_string().contains("schedule"), "unexpected: {err:#}");
+
+        // While IoT is connected and radar config is still unread, also refuse
+        // to send a default schedule over LAN.
+        connected.store(true, Ordering::Relaxed);
+        let err = state
+            .device_set_h2800_motion_mode(&device, true)
+            .await
+            .expect_err("must not overwrite unread radar schedule before aa 47 01 arrives");
+        assert!(err.to_string().contains("schedule"), "unexpected: {err:#}");
+
+        // Confirm zero LAN UDP packets were emitted by either rejected command.
+        let mut buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "rejected radar update must not emit any LAN UDP packet"
+        );
+    }
+
+    /// Verifies toggle transport fallbacks and cache isolation across SKUs:
+    /// - Platform fallback in `device_set_gradient_toggle` does not poison
+    ///   `device.gradient_state` on non-H2800 lights (e.g. H6199).
+    /// - Platform fallback in `device_set_element_toggle` does not poison
+    ///   `device.h2800_zone_state` on Platform-only H2800.
+    /// - H1270 does not send `33 30` over untested LAN UDP.
+    /// - Disconnected AWS IoT falls back to Platform API for H2800 element
+    ///   and gradient toggles.
+    #[tokio::test]
+    async fn toggle_fallbacks_preserve_platform_state_and_isolate_h1270_from_lan() {
+        use std::sync::atomic::Ordering;
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+
+        // #2: Non-H2800 (H6199) gradient toggle over Platform must NOT set `gradient_state`.
+        const H6199_ID: &str = "H6:19:90:00:00:00:00:01";
+        {
+            let mut d = state.device_mut("H6199", H6199_ID).await;
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H6199".to_string(),
+                device: H6199_ID.to_string(),
+                device_name: "RGBIC Strip".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![platform_toggle_cap("gradientToggle")],
+            });
+        }
+        let h6199 = state.device_by_id(H6199_ID).await.unwrap();
+        state
+            .device_set_gradient_toggle(&h6199, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.device_by_id(H6199_ID).await.unwrap().gradient_state,
+            None,
+            "Platform fallback must not cache gradient_state on non-H2800 devices"
+        );
+
+        // #3 & #6: H2800 with disconnected IoT and Platform info (no LAN) must
+        // fall back cleanly to Platform API without poisoning zone/gradient caches.
+        let client = mosquitto_rs::Client::with_id("g2m-toggle-fallback-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(false, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        const H2800_PLAT_ID: &str = "H2:80:00:PL:AT:00:00:01";
+        {
+            let mut d = state.device_mut("H2800", H2800_PLAT_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H2800", H2800_PLAT_ID), None);
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H2800".to_string(),
+                device: H2800_PLAT_ID.to_string(),
+                device_name: "Monitor Light Bar".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![
+                    platform_toggle_cap("deskLightToggle"),
+                    platform_toggle_cap("gradientToggle"),
+                ],
+            });
+        }
+        let h2800 = state.device_by_id(H2800_PLAT_ID).await.unwrap();
+        state
+            .device_set_element_toggle(&h2800, "deskLightToggle", false)
+            .await
+            .unwrap();
+        state
+            .device_set_gradient_toggle(&h2800, true)
+            .await
+            .unwrap();
+
+        let h2800_after = state.device_by_id(H2800_PLAT_ID).await.unwrap();
+        assert_eq!(
+            h2800_after.h2800_zone_state.desk, None,
+            "Platform fallback must not cache h2800_zone_state"
+        );
+        assert_eq!(
+            h2800_after.gradient_state, None,
+            "Platform fallback must not cache gradient_state"
+        );
+        assert_eq!(
+            captured.lock().await.len(),
+            3,
+            "H6199 gradient + H2800 desk + H2800 gradient should all reach Platform API"
+        );
+
+        // #4: H1270 with a LAN device (and no IoT/Platform info) must NOT send
+        // `33 30` over LAN UDP.
+        const H1270_ID: &str = "H1:27:00:00:00:00:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket for H1270");
+        crate::lan_api::set_test_cmd_port(H1270_ID, sock.local_addr().unwrap().port());
+        let mut h1270 = Device::new("H1270", H1270_ID);
+        h1270.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: H1270_ID.to_string(),
+            sku: "H1270".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        assert!(
+            state
+                .device_set_element_toggle(&h1270, "mainLightToggle", true)
+                .await
+                .is_err(),
+            "H1270 without IoT or Platform info must not fall back to LAN ptReal"
+        );
+        let mut buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "H1270 must emit zero LAN UDP packets for element toggles"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_h2800_settings_requests_iot_status_only_when_lan_is_active() {
+        use std::sync::atomic::Ordering;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let client = mosquitto_rs::Client::with_id("g2m-h2800-status-hydrate-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        // Combined (LAN + IoT): requests an IoT status snapshot first (so zones,
+        // gradient, power-off memory, and brightness pref hydrate despite LAN
+        // skipping `poll_iot_api`), then queries 0x48 / 0x47 01.
+        const LAN_IOT_ID: &str = "H2:80:00:ST:AT:US:00:01";
+        {
+            let mut d = state.device_mut("H2800", LAN_IOT_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: LAN_IOT_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_undoc_device_info(test_undoc_entry("H2800", LAN_IOT_ID), None);
+        }
+        let lan_iot_dev = state.device_by_id(LAN_IOT_ID).await.unwrap();
+        let err = state
+            .poll_h2800_settings(&lan_iot_dev)
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string()
+                .contains("iot.request_status_update(h2800 settings)"),
+            "LAN+IoT H2800 must request an IoT status snapshot first, got: {err:#}"
+        );
+        assert!(
+            !state
+                .device_by_id(LAN_IOT_ID)
+                .await
+                .unwrap()
+                .h2800_settings_poll_due(),
+            "poll timestamp must be stamped to avoid tight retry loops"
+        );
+
+        // IoT-only (no LAN): `poll_iot_api` already calls `request_status_update`,
+        // so `poll_h2800_settings` goes straight to `send_real` for 0x48 / 0x47 01.
+        const IOT_ONLY_ID: &str = "H2:80:00:ST:AT:US:00:02";
+        {
+            let mut d = state.device_mut("H2800", IOT_ONLY_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H2800", IOT_ONLY_ID), None);
+        }
+        let iot_only_dev = state.device_by_id(IOT_ONLY_ID).await.unwrap();
+        let err = state
+            .poll_h2800_settings(&iot_only_dev)
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string().contains("iot.send_real(h2800 settings)"),
+            "IoT-only H2800 should skip duplicate request_status_update, got: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn h2800_recalibration_refresh_requests_iot_status_without_lan_client() {
+        use std::sync::atomic::Ordering;
+
+        const H2800_ID: &str = "H2:80:00:RE:CA:L0:00:01";
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let mut device = Device::new("H2800", H2800_ID);
+        device.set_undoc_device_info(test_undoc_entry("H2800", H2800_ID), None);
+
+        // With neither LAN client nor IoT client, refresh is a clean no-op.
+        assert!(state
+            .refresh_h2800_status_after_recalibration(&device, Some(50))
+            .await
+            .unwrap());
+
+        // With a connected IoT client and no LAN client, refresh requests an
+        // IoT status update so HA receives the recalibrated brightness.
+        let client = mosquitto_rs::Client::with_id("g2m-h2800-recal-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        let err = state
+            .refresh_h2800_status_after_recalibration(&device, Some(50))
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string()
+                .contains("iot.request_status_update(h2800 recalibration)"),
+            "expected IoT recalibration status refresh, got: {err:#}"
+        );
+    }
+
+    /// Without AWS IoT readback, changing Motion Distance or Motion Timeout
+    /// must be refused (so `default_schedule()` with `enabled: false` cannot
+    /// silently turn radar sensing off). Once Motion Mode explicitly sets
+    /// `enabled`, subsequent timeout and distance edits preserve it.
+    #[tokio::test]
+    async fn h2800_without_iot_refuses_distance_or_timeout_until_motion_mode_sets_enabled() {
+        const H2800_ID: &str = "H2:80:00:NO:IO:T0:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: H2800_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        let err = state
+            .device_set_h2800_motion_timeout(&device, 300)
+            .await
+            .expect_err("timeout edit must be refused when radar state is unknown without IoT");
+        assert!(
+            err.to_string()
+                .contains("switch Motion Mode on or off first"),
+            "unexpected error: {err:#}"
+        );
+        let err = state
+            .device_set_h2800_motion_distance(&device, crate::ble::H2800RadarConfig::DISTANCE_150CM)
+            .await
+            .expect_err("distance edit must be refused when radar state is unknown without IoT");
+        assert!(
+            err.to_string()
+                .contains("switch Motion Mode on or off first"),
+            "unexpected error: {err:#}"
+        );
+
+        let mut buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "refused no-IoT radar edits must emit zero LAN UDP packets"
+        );
+
+        // Switching Motion Mode ON initializes the 24/7 default schedule with enabled=true.
+        state
+            .device_set_h2800_motion_mode(&device, true)
+            .await
+            .unwrap();
+        let expected_on = crate::ble::H2800RadarConfig {
+            enabled: true,
+            ..crate::ble::H2800RadarConfig::default_schedule()
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetH2800RadarConfig(expected_on))
+                .unwrap()
+                .base64()
+        );
+
+        // Subsequent timeout edit succeeds and preserves enabled=true.
+        state
+            .device_set_h2800_motion_timeout(&device, 300)
+            .await
+            .unwrap();
+        let expected_timeout = crate::ble::H2800RadarConfig {
+            delay_seconds: 300,
+            ..expected_on
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(expected_timeout)
+            )
+            .unwrap()
+            .base64()
+        );
+        assert_eq!(
+            state
+                .device_by_id(H2800_ID)
+                .await
+                .unwrap()
+                .h2800_radar_config,
+            Some(expected_timeout)
+        );
+    }
+
+    /// On H1270, the Platform API acknowledges `mainLightToggle` /
+    /// `backgroundLightToggle` without changing the light. When AWS IoT is
+    /// disconnected, `device_set_element_toggle` must surface the IoT error
+    /// rather than falling through to a silent Platform no-op.
+    #[tokio::test]
+    async fn h1270_element_toggle_errors_when_iot_disconnected_instead_of_platform_noop() {
+        use std::sync::atomic::Ordering;
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+
+        let client = mosquitto_rs::Client::with_id("g2m-h1270-iot-down-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(false, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        const H1270_ID: &str = "H1:27:00:IO:TD:OW:N0:01";
+        {
+            let mut d = state.device_mut("H1270", H1270_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H1270", H1270_ID), None);
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H1270".to_string(),
+                device: H1270_ID.to_string(),
+                device_name: "H1270 Fixture".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![platform_toggle_cap("mainLightToggle")],
+            });
+        }
+        let h1270 = state.device_by_id(H1270_ID).await.unwrap();
+
+        assert!(
+            state
+                .device_set_element_toggle(&h1270, "mainLightToggle", true)
+                .await
+                .is_err(),
+            "H1270 must surface the IoT disconnect error rather than falling back to Platform"
+        );
+        assert!(
+            captured.lock().await.is_empty(),
+            "H1270 must not hit the Platform no-op toggle endpoint when IoT is disconnected"
         );
     }
 }

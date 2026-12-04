@@ -320,6 +320,188 @@ impl PacketManager {
             background,
         ));
 
+        // The H2800 Smart Monitor Light Bar has 3 independently switchable zones
+        // (0=ambient, 1=wall_wash, 2=desk) plus a gradient toggle, all verified
+        // over local LAN ptReal and AWS IoT.
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetElementToggle,
+            SetElementToggle,
+            0x33,
+            0x36,
+            element,
+            on,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            NotifyH2800ZoneState,
+            NotifyH2800ZoneState,
+            0xaa,
+            0x36,
+            ambient,
+            wall_wash,
+            desk,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetGradientToggle,
+            SetGradientToggle,
+            0x33,
+            0xa3,
+            on,
+        ));
+
+        // H2800 reports gradient in `aa 05 15 <on: 0|1> <kelvin_hi> <kelvin_lo> 00*13 <xor>`
+        // (status pushes, where bytes 4..=5 carry the active Kelvin value or 0 in RGB mode)
+        // and in `aa a3 <on: 0|1> 00*16 <xor>` (direct gradient readback).
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |value: &NotifyGradientState| Ok(finish(vec![0xaa, 0x05, 0x15, btoi(value.on)])),
+            |data| {
+                let Ok(frame): Result<&[u8; 20], _> = data.try_into() else {
+                    anyhow::bail!("unexpected frame length for H2800 NotifyGradientState");
+                };
+                let on = match frame {
+                    [0xaa, 0x05, 0x15, on @ (0 | 1), _, _, tail @ .., _xor]
+                        if tail.iter().all(|&b| b == 0) =>
+                    {
+                        *on == 1
+                    }
+                    [0xaa, 0xa3, on @ (0 | 1), tail @ .., _xor] if tail.iter().all(|&b| b == 0) => {
+                        *on == 1
+                    }
+                    _ => anyhow::bail!("unexpected bytes for H2800 NotifyGradientState"),
+                };
+                Ok(GoveeBlePacket::NotifyGradientState(NotifyGradientState {
+                    on,
+                }))
+            },
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetH2800PowerMemory,
+            SetH2800PowerMemory,
+            0x33,
+            0x41,
+            0x02,
+            mode,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            NotifyH2800PowerMemory,
+            NotifyH2800PowerMemory,
+            0xaa,
+            0x41,
+            0x02,
+            mode,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetH2800BrightnessPref,
+            SetH2800BrightnessPref,
+            0x33,
+            0x4b,
+            0x02,
+            pref,
+        ));
+
+        // H2800 reports ambient brightness preference in both the auto-pushed
+        // status form (`aa 4b 01 01 02 <pref>`) and the sub-register readback
+        // (`aa 4b 02 <pref>`). Reject `aa 4b 01 01 00 00` and out-of-range
+        // values outside `1..=100` so an unrelated 0x4b reply never corrupts
+        // the preference.
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |value: &NotifyH2800BrightnessPref| Ok(finish(vec![0xaa, 0x4b, 0x02, value.pref])),
+            |data| {
+                let Ok(frame): Result<&[u8; 20], _> = data.try_into() else {
+                    anyhow::bail!("unexpected frame length for H2800 NotifyH2800BrightnessPref");
+                };
+                let pref = match frame {
+                    [0xaa, 0x4b, 0x01, 0x01, 0x02, pref, tail @ .., _xor]
+                        if tail.iter().all(|&b| b == 0) =>
+                    {
+                        *pref
+                    }
+                    [0xaa, 0x4b, 0x02, pref, tail @ .., _xor] if tail.iter().all(|&b| b == 0) => {
+                        *pref
+                    }
+                    _ => anyhow::bail!("unsupported 0x4b sub-register"),
+                };
+                anyhow::ensure!(
+                    (1..=100).contains(&pref),
+                    "H2800 brightness preference {pref} out of range"
+                );
+                Ok(GoveeBlePacket::NotifyH2800BrightnessPref(
+                    NotifyH2800BrightnessPref { pref },
+                ))
+            },
+        ));
+
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |_value: &TriggerH2800OneTapAdjust| Ok(finish(vec![0x33, 0x4b, 0x03, 0x01])),
+            |data| {
+                let body = data.get(..data.len().saturating_sub(1)).unwrap_or_default();
+                let Some(head) = body.get(..4) else {
+                    anyhow::bail!("EOF");
+                };
+                anyhow::ensure!(
+                    head == [0x33, 0x4b, 0x03, 0x01]
+                        && body.get(4..).unwrap_or_default().iter().all(|&b| b == 0),
+                    "unexpected bytes for TriggerH2800OneTapAdjust"
+                );
+                Ok(GoveeBlePacket::TriggerH2800OneTapAdjust(
+                    TriggerH2800OneTapAdjust {},
+                ))
+            },
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetH2800ButtonIndicator,
+            SetH2800ButtonIndicator,
+            0x33,
+            0x48,
+            on,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            NotifyH2800ButtonIndicator,
+            NotifyH2800ButtonIndicator,
+            0xaa,
+            0x48,
+            on,
+        ));
+
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |value: &SetH2800RadarConfig| Ok(value.0.encode_frame(0x33)),
+            |data| {
+                let cfg = H2800RadarConfig::decode_frame(data, 0x33)?;
+                Ok(GoveeBlePacket::SetH2800RadarConfig(SetH2800RadarConfig(
+                    cfg,
+                )))
+            },
+        ));
+
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |value: &NotifyH2800RadarConfig| Ok(value.0.encode_frame(0xaa)),
+            |data| {
+                let cfg = H2800RadarConfig::decode_frame(data, 0xaa)?;
+                Ok(GoveeBlePacket::NotifyH2800RadarConfig(
+                    NotifyH2800RadarConfig(cfg),
+                ))
+            },
+        ));
+
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
             all_codecs: all_codecs.into_iter().map(Arc::new).collect(),
@@ -1017,6 +1199,193 @@ pub struct NotifyElementState {
     pub background: bool,
 }
 
+/// Reported by the H2800 Smart Monitor Light Bar in `aa 36 <ambient> <wall_wash> <desk>`.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800ZoneState {
+    pub ambient: bool,
+    pub wall_wash: bool,
+    pub desk: bool,
+}
+
+/// Toggles color gradient blending (`33 a3 <on>` on H2800).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetGradientToggle {
+    pub on: bool,
+}
+
+/// Reported gradient state (`aa 05 15 <on> ...` on H2800).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyGradientState {
+    pub on: bool,
+}
+
+/// Sets H2800 Power-Off Memory behavior (`33 41 02 <0|1|2>`):
+/// 0 = previous status, 1 = stay on, 2 = stay off.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetH2800PowerMemory {
+    pub mode: u8,
+}
+
+/// Reported H2800 Power-Off Memory (`aa 41 02 <0|1|2>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800PowerMemory {
+    pub mode: u8,
+}
+
+/// Sets H2800 Ambient Light Brightness Preference (`33 4b 02 <1..=100>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetH2800BrightnessPref {
+    pub pref: u8,
+}
+
+/// Reported H2800 Ambient Light Brightness Preference (`aa 4b 01 01 02 <pref>`
+/// or `aa 4b 02 <pref>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800BrightnessPref {
+    pub pref: u8,
+}
+
+/// Triggers the H2800 One-Tap Adjust ambient calibration fade (`33 4b 03 01`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct TriggerH2800OneTapAdjust {}
+
+/// Toggles the H2800 physical button indicator LED (`33 48 <0|1>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetH2800ButtonIndicator {
+    pub on: bool,
+}
+
+/// Reported H2800 button indicator LED state (`aa 48 <0|1>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800ButtonIndicator {
+    pub on: bool,
+}
+
+/// Motion Mode / mmWave radar configuration on the H2800 (`33 47 01 ...` write,
+/// `aa 47 01 ...` readback).
+///
+/// Layout (hardware-verified on H2800 FW BLE 1.00.21 / Wi-Fi 1.01.14):
+/// - byte 2: `0x01` sub-page (`0x00` always reads back zeros)
+/// - bytes 3..=7: `0x00`
+/// - byte 8: `enabled` (`0` = off, `1` = on)
+/// - bytes 9..=10: `start_hour` (`0..=23`), `start_minute` (`0..=59`)
+/// - bytes 11..=12: `duration_hours`, `duration_minutes` (`end - start`, not end clock time)
+/// - byte 13: weekday repeat bitmask `0x80 | (Mon<<0 .. Sun<<6)` (`0xff` = all days)
+/// - byte 14: `0x00`
+/// - byte 15: `distance_code` (`2` = 80cm, `3` = 1.5m)
+/// - bytes 16..=17: `delay_seconds` (u16 LE; firmware accepts `30..=900` s)
+///
+/// Note on presence sensing: hardware probing confirmed no raw occupied or
+/// countdown MCU register exists. For dark local-LAN presence sensing, keeping
+/// `ambientLightToggle=ON` with all 16 RGBIC segments at `(0,0,0)` and
+/// `wallWashingLightToggle=OFF`, `deskLightToggle=OFF` lets the radar drive
+/// `onOff` `ON`/`OFF` while keeping the bar visually dark. Separately, the
+/// H2800 broadcasts BLE manufacturer ID `0xef88` strictly on radar wake-up
+/// (never on button presses or LAN commands), which can be observed externally
+/// via an ESPHome Bluetooth Proxy or HA Passive BLE monitor.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct H2800RadarConfig {
+    pub enabled: bool,
+    pub start_hour: u8,
+    pub start_minute: u8,
+    pub duration_hours: u8,
+    pub duration_minutes: u8,
+    pub days_mask: u8,
+    pub distance_code: u8,
+    pub delay_seconds: u16,
+}
+
+impl H2800RadarConfig {
+    pub const DISTANCE_80CM: u8 = 2;
+    pub const DISTANCE_150CM: u8 = 3;
+    pub const MIN_DELAY_SECONDS: u16 = 30;
+    pub const MAX_DELAY_SECONDS: u16 = 900;
+
+    /// Sensible 24/7 default used only when modifying a radar field in LAN-only
+    /// mode before any `aa 47 01` readback has arrived from AWS IoT.
+    pub fn default_schedule() -> Self {
+        Self {
+            enabled: false,
+            start_hour: 0,
+            start_minute: 0,
+            duration_hours: 23,
+            duration_minutes: 59,
+            days_mask: 0xff,
+            distance_code: Self::DISTANCE_80CM,
+            delay_seconds: 60,
+        }
+    }
+
+    fn encode_frame(&self, head: u8) -> Vec<u8> {
+        let [dlo, dhi] = self.delay_seconds.to_le_bytes();
+        finish(vec![
+            head,
+            0x47,
+            0x01,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            btoi(self.enabled),
+            self.start_hour,
+            self.start_minute,
+            self.duration_hours,
+            self.duration_minutes,
+            self.days_mask,
+            0x00,
+            self.distance_code,
+            dlo,
+            dhi,
+        ])
+    }
+
+    fn decode_frame(data: &[u8], expected_head: u8) -> anyhow::Result<Self> {
+        let Some(body) = data.get(..19) else {
+            anyhow::bail!("EOF");
+        };
+        anyhow::ensure!(
+            body[0] == expected_head
+                && body[1] == 0x47
+                && body[2] == 0x01
+                && body[3] == 0x00
+                && body[4] == 0x00
+                && body[5] == 0x00
+                && body[6] == 0x00
+                && body[7] == 0x00
+                && body[14] == 0x00
+                && body[18] == 0x00,
+            "unexpected layout for H2800 radar config frame"
+        );
+        Ok(Self {
+            enabled: itob(&body[8]),
+            start_hour: body[9],
+            start_minute: body[10],
+            duration_hours: body[11],
+            duration_minutes: body[12],
+            days_mask: body[13],
+            distance_code: body[15],
+            delay_seconds: u16::from_le_bytes([body[16], body[17]]),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetH2800RadarConfig(pub H2800RadarConfig);
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyH2800RadarConfig(pub H2800RadarConfig);
+
+/// Query frame for H2800 button indicator LED state (`aa 48`).
+pub fn query_h2800_button_indicator() -> Base64HexBytes {
+    Base64HexBytes::with_bytes(vec![0xaa, 0x48])
+}
+
+/// Query frame for H2800 Motion Mode / mmWave radar config (`aa 47 01`).
+pub fn query_h2800_radar_config() -> Base64HexBytes {
+    Base64HexBytes::with_bytes(vec![0xaa, 0x47, 0x01])
+}
+
 /// Electrical readings reported by smart plugs with energy monitoring,
 /// such as the H5086, as part of their IoT status.
 /// The plug doesn't always fill in the checksum, but the packet
@@ -1075,6 +1444,18 @@ pub enum GoveeBlePacket {
     SetDevicePower(SetDevicePower),
     SetElementToggle(SetElementToggle),
     NotifyElementState(NotifyElementState),
+    NotifyH2800ZoneState(NotifyH2800ZoneState),
+    SetGradientToggle(SetGradientToggle),
+    NotifyGradientState(NotifyGradientState),
+    SetH2800PowerMemory(SetH2800PowerMemory),
+    NotifyH2800PowerMemory(NotifyH2800PowerMemory),
+    SetH2800BrightnessPref(SetH2800BrightnessPref),
+    NotifyH2800BrightnessPref(NotifyH2800BrightnessPref),
+    TriggerH2800OneTapAdjust(TriggerH2800OneTapAdjust),
+    SetH2800ButtonIndicator(SetH2800ButtonIndicator),
+    NotifyH2800ButtonIndicator(NotifyH2800ButtonIndicator),
+    SetH2800RadarConfig(SetH2800RadarConfig),
+    NotifyH2800RadarConfig(NotifyH2800RadarConfig),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -1193,8 +1574,22 @@ pub fn encode_hexa_segment_rgb(
     ]))
 }
 
-/// Encode a 20-byte `ptReal` segment brightness frame (`0x33 0x05 0x15 0x02`) for Govee Glide Hexa
-/// (H6061/H6066), placing the 2-byte little-endian segment bitmask at bytes 5..=6.
+/// Encode a 20-byte `ptReal` segment RGB frame (`0x33 0x05 0x15 0x01`) for Govee Smart Monitor
+/// Light Bar (H2800), placing the 2-byte little-endian segment bitmask at bytes 12..=13.
+pub fn encode_h2800_segment_rgb(
+    segments: &[u32],
+    r: u8,
+    g: u8,
+    b: u8,
+) -> anyhow::Result<Base64HexBytes> {
+    let [mask_lo, mask_hi] = build_segment_bitmask(segments)?;
+    Ok(Base64HexBytes::with_bytes(vec![
+        0x33, 0x05, 0x15, 0x01, r, g, b, 0x00, 0x00, 0x00, 0x00, 0x00, mask_lo, mask_hi,
+    ]))
+}
+
+/// Encode a 20-byte `ptReal` segment brightness frame (`0x33 0x05 0x15 0x02`) for devices using
+/// a 2-byte little-endian segment bitmask at bytes 5..=6 (Glide Hexa H6061/H6066 and H2800).
 pub fn encode_hexa_segment_brightness(
     segments: &[u32],
     brightness: u8,
@@ -2117,5 +2512,298 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
         assert!(encode_hexa_segment_rgb(&[16], 255, 0, 0).is_err());
         assert!(encode_hexa_segment_brightness(&[], 100).is_err());
         assert!(encode_hexa_segment_brightness(&[16], 100).is_err());
+    }
+
+    #[test]
+    fn h2800_segment_rgb_and_brightness_vectors() {
+        // Hardware-verified H2800 ptReal frames (bitmask at bytes 12..=13 for RGB,
+        // bytes 5..=6 for brightness).
+        let seg0 = encode_h2800_segment_rgb(&[0], 0x12, 0x34, 0x56).unwrap();
+        assert_eq!(
+            seg0.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0x12, 0x34, 0x56, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x53,
+            ]
+        );
+
+        let seg8 = encode_h2800_segment_rgb(&[8], 0xff, 0x00, 0x00).unwrap();
+        assert_eq!(
+            seg8.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0xdc,
+            ]
+        );
+
+        let all_black = encode_h2800_segment_rgb(&(0..16).collect::<Vec<_>>(), 0, 0, 0).unwrap();
+        assert_eq!(
+            all_black.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x22,
+            ]
+        );
+
+        let seg0_bri = encode_hexa_segment_brightness(&[0], 42).unwrap();
+        assert_eq!(
+            seg0_bri.0 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x02, 0x2a, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x0a,
+            ]
+        );
+
+        assert!(encode_h2800_segment_rgb(&[], 255, 0, 0).is_err());
+        assert!(encode_h2800_segment_rgb(&[16], 255, 0, 0).is_err());
+    }
+
+    #[test]
+    fn h2800_zone_and_gradient_packets_match_captures() {
+        // Write zone toggles: 33 36 <0|1|2> <0|1>
+        let encode_zone = |element, on| {
+            Base64HexBytes::encode_for_sku("H2800", &SetElementToggle { element, on })
+                .unwrap()
+                .0
+                 .0
+        };
+        assert_eq!(
+            encode_zone(0, true),
+            vec![0x33, 0x36, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04]
+        );
+        assert_eq!(
+            encode_zone(1, false),
+            vec![0x33, 0x36, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04]
+        );
+        assert_eq!(
+            encode_zone(2, true),
+            vec![0x33, 0x36, 0x02, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x06]
+        );
+
+        // Captured H2800 IoT status frames: aa 36 <ambient> <wall_wash> <desk>
+        assert_eq!(
+            decode_base64("H2800", "qjYBAQEAAAAAAAAAAAAAAAAAAJ0="),
+            GoveeBlePacket::NotifyH2800ZoneState(NotifyH2800ZoneState {
+                ambient: true,
+                wall_wash: true,
+                desk: true,
+            })
+        );
+        assert_eq!(
+            decode_base64("H2800", "qjYBAAEAAAAAAAAAAAAAAAAAAJw="),
+            GoveeBlePacket::NotifyH2800ZoneState(NotifyH2800ZoneState {
+                ambient: true,
+                wall_wash: false,
+                desk: true,
+            })
+        );
+        assert_eq!(
+            decode_base64("H2800", "qjYBAAAAAAAAAAAAAAAAAAAAAJ0="),
+            GoveeBlePacket::NotifyH2800ZoneState(NotifyH2800ZoneState {
+                ambient: true,
+                wall_wash: false,
+                desk: false,
+            })
+        );
+
+        // Write gradient toggle: 33 a3 <0|1>
+        let grad_on = Base64HexBytes::encode_for_sku("H2800", &SetGradientToggle { on: true })
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            grad_on,
+            vec![0x33, 0xa3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x91]
+        );
+
+        // Captured H2800 gradient status with non-zero Kelvin bytes (0x0bb8 = 3000K)
+        assert_eq!(
+            decode_base64("H2800", "qgUVAQu4AAAAAAAAAAAAAAAAAAg="),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: true })
+        );
+        // And with zero Kelvin bytes (RGB mode)
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: false })
+        );
+        // Direct gradient readback `aa a3 <0|1>`
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0xa3, 0x01]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: true })
+        );
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0xa3, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: false })
+        );
+        // Malformed / unrelated `aa 05 15` frames (invalid boolean, non-zero tail
+        // past the Kelvin field, or truncated length) must fall back to Generic.
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x02]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x01, 0x0b, 0xb8, 0x01])
+                .decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes(HexBytes(vec![0xaa, 0x05, 0x15, 0x01])).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+
+        // H1270 remains isolated on 0x30
+        assert_eq!(
+            Base64HexBytes::encode_for_sku(
+                "H1270",
+                &SetElementToggle {
+                    element: 0,
+                    on: true,
+                }
+            )
+            .unwrap()
+            .base64(),
+            vec!["MzAAAQAAAAAAAAAAAAAAAAAAAAI="]
+        );
+    }
+
+    #[test]
+    fn h2800_power_memory_and_ambient_calibration_packets_match_captures() {
+        // Power-Off Memory write & captured status decode (mode 2 = stay off)
+        let mem_write = Base64HexBytes::encode_for_sku("H2800", &SetH2800PowerMemory { mode: 2 })
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            mem_write,
+            vec![0x33, 0x41, 0x02, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72]
+        );
+        assert_eq!(
+            decode_base64("H2800", "qkECAgAAAAAAAAAAAAAAAAAAAOs="),
+            GoveeBlePacket::NotifyH2800PowerMemory(NotifyH2800PowerMemory { mode: 2 })
+        );
+
+        // Ambient Brightness Preference write & both captured status forms
+        let pref_write =
+            Base64HexBytes::encode_for_sku("H2800", &SetH2800BrightnessPref { pref: 50 })
+                .unwrap()
+                .0
+                 .0;
+        assert_eq!(
+            pref_write,
+            vec![0x33, 0x4b, 0x02, 0x32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x48]
+        );
+        assert_eq!(
+            decode_base64("H2800", "qksBAQIBAAAAAAAAAAAAAAAAAOI="),
+            GoveeBlePacket::NotifyH2800BrightnessPref(NotifyH2800BrightnessPref { pref: 1 })
+        );
+        assert_eq!(
+            decode_base64("H2800", "qksCAQAAAAAAAAAAAAAAAAAAAOI="),
+            GoveeBlePacket::NotifyH2800BrightnessPref(NotifyH2800BrightnessPref { pref: 1 })
+        );
+        // Reject wrong byte 3, out-of-range preference (0 or >100), non-zero tail, or truncated slice.
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x4b, 0x01, 0x00, 0x02, 50])
+                .decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x4b, 0x02, 0]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x4b, 0x02, 101]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes(HexBytes(vec![0xaa, 0x4b, 0x02, 50])).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        // Unrelated `aa 4b 01 01 00 00` must remain Generic
+        assert!(matches!(
+            decode_base64("H2800", "qksBAQAAAAAAAAAAAAAAAAAAAOE="),
+            GoveeBlePacket::Generic(_)
+        ));
+
+        // One-Tap Adjust trigger: 33 4b 03 01 ... 7a
+        let onetap = Base64HexBytes::encode_for_sku("H2800", &TriggerH2800OneTapAdjust {})
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            onetap,
+            vec![0x33, 0x4b, 0x03, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7a]
+        );
+    }
+
+    #[test]
+    fn h2800_button_indicator_and_radar_packets_match_captures() {
+        // Button Indicator write & captured IoT status
+        let led_on = Base64HexBytes::encode_for_sku("H2800", &SetH2800ButtonIndicator { on: true })
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            led_on,
+            vec![0x33, 0x48, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7a]
+        );
+        assert_eq!(
+            decode_base64("H2800", "qkgBAAAAAAAAAAAAAAAAAAAAAOM="),
+            GoveeBlePacket::NotifyH2800ButtonIndicator(NotifyH2800ButtonIndicator { on: true })
+        );
+
+        // Captured H2800 radar config readbacks (enabled=1 and enabled=0, 30s delay, 80cm)
+        let expected_on = H2800RadarConfig {
+            enabled: true,
+            start_hour: 0,
+            start_minute: 0,
+            duration_hours: 23,
+            duration_minutes: 59,
+            days_mask: 0xff,
+            distance_code: H2800RadarConfig::DISTANCE_80CM,
+            delay_seconds: 30,
+        };
+        assert_eq!(
+            decode_base64("H2800", "qkcBAAAAAAABAAAXO/8AAh4AACI="),
+            GoveeBlePacket::NotifyH2800RadarConfig(NotifyH2800RadarConfig(expected_on))
+        );
+
+        let expected_off = H2800RadarConfig {
+            enabled: false,
+            ..expected_on
+        };
+        assert_eq!(
+            decode_base64("H2800", "qkcBAAAAAAAAAAAXO/8AAh4AACM="),
+            GoveeBlePacket::NotifyH2800RadarConfig(NotifyH2800RadarConfig(expected_off))
+        );
+
+        // Encode 900s (0x0384 -> LE 0x84, 0x03) and 1.5m (code 3), then round-trip
+        let custom = H2800RadarConfig {
+            enabled: true,
+            start_hour: 8,
+            start_minute: 30,
+            duration_hours: 10,
+            duration_minutes: 15,
+            days_mask: 0x9f,
+            distance_code: H2800RadarConfig::DISTANCE_150CM,
+            delay_seconds: 900,
+        };
+        let encoded =
+            Base64HexBytes::encode_for_sku("H2800", &SetH2800RadarConfig(custom)).unwrap();
+        assert_eq!(encoded.0 .0[0..3], [0x33, 0x47, 0x01]);
+        assert_eq!(encoded.0 .0[15..18], [0x03, 0x84, 0x03]);
+        assert_eq!(
+            encoded.decode_for_sku("H2800"),
+            GoveeBlePacket::SetH2800RadarConfig(SetH2800RadarConfig(custom))
+        );
+
+        // Sub-page 0 (`aa 47 00`) and echoed ACK (`33 47 00`) must remain Generic
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x47, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0x33, 0x47, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
     }
 }

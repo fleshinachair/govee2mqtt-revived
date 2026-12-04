@@ -25,6 +25,33 @@ const SCAN_PORT: u16 = 4001;
 const LISTEN_PORT: u16 = 4002;
 /// The port on which govee devices listen for control requests
 const CMD_PORT: u16 = 4003;
+
+#[cfg(test)]
+static TEST_CMD_PORTS: once_cell::sync::Lazy<StdMutex<HashMap<String, u16>>> =
+    once_cell::sync::Lazy::new(|| StdMutex::new(HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn set_test_cmd_port(device_id: &str, port: u16) {
+    TEST_CMD_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(device_id.to_string(), port);
+}
+
+#[cfg(test)]
+fn cmd_port_for_device(device_id: &str) -> u16 {
+    TEST_CMD_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(device_id)
+        .copied()
+        .unwrap_or(CMD_PORT)
+}
+
+#[cfg(not(test))]
+fn cmd_port_for_device(_device_id: &str) -> u16 {
+    CMD_PORT
+}
 /// The multicast group of which govee LAN-API enabled devices are members
 const MULTICAST: IpAddr = IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250));
 
@@ -518,7 +545,12 @@ impl LanDevice {
         log::trace!("LanDevice::send_request to {:?} {msg:?}", self.ip);
         let client = udp_socket_for_target(self.ip).await?;
         let data = serde_json::to_string(&RequestMessage { msg })?;
-        client.send_to(data.as_bytes(), (self.ip, CMD_PORT)).await?;
+        client
+            .send_to(
+                data.as_bytes(),
+                (self.ip, cmd_port_for_device(&self.device)),
+            )
+            .await?;
 
         Ok(())
     }
@@ -548,18 +580,31 @@ impl LanDevice {
             .await
     }
 
-    pub async fn send_segments_rgb(
+    pub async fn send_segments_rgb_with_protocol(
         &self,
+        protocol: crate::service::quirks::LocalSegmentProtocol,
         segments: &[u32],
         color: DeviceColor,
     ) -> anyhow::Result<()> {
-        let encoded =
-            crate::ble::encode_hexa_segment_rgb(segments, color.r, color.g, color.b)?.base64();
+        let encoded = match protocol {
+            crate::service::quirks::LocalSegmentProtocol::HexaPtReal => {
+                crate::ble::encode_hexa_segment_rgb(segments, color.r, color.g, color.b)?.base64()
+            }
+            crate::service::quirks::LocalSegmentProtocol::H2800PtReal => {
+                crate::ble::encode_h2800_segment_rgb(segments, color.r, color.g, color.b)?.base64()
+            }
+        };
         self.send_real(encoded).await
     }
 
-    pub async fn send_segment_rgb(&self, segment: u32, color: DeviceColor) -> anyhow::Result<()> {
-        self.send_segments_rgb(&[segment], color).await
+    pub async fn send_segment_rgb_with_protocol(
+        &self,
+        protocol: crate::service::quirks::LocalSegmentProtocol,
+        segment: u32,
+        color: DeviceColor,
+    ) -> anyhow::Result<()> {
+        self.send_segments_rgb_with_protocol(protocol, &[segment], color)
+            .await
     }
 
     pub async fn send_segments_brightness(
