@@ -943,6 +943,7 @@ impl State {
         pref: u8,
     ) -> anyhow::Result<()> {
         let clamped = pref.clamp(1, 100);
+        let previous_brightness = device.device_state().map(|s| s.brightness);
         let command = Base64HexBytes::encode_for_sku(
             &device.sku,
             &crate::ble::SetH2800BrightnessPref { pref: clamped },
@@ -956,6 +957,7 @@ impl State {
         self.device_mut(&device.sku, &device.id)
             .await
             .set_h2800_brightness_pref(clamped);
+        self.schedule_h2800_recalibration_refresh(device.id.clone(), previous_brightness);
         Ok(())
     }
 
@@ -963,10 +965,84 @@ impl State {
         self: &Arc<Self>,
         device: &Device,
     ) -> anyhow::Result<()> {
+        let previous_brightness = device.device_state().map(|s| s.brightness);
         let command =
             Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::TriggerH2800OneTapAdjust {})?;
         self.send_pt_real_lan_or_iot(device, command.base64(), "trigger one-tap adjust")
-            .await
+            .await?;
+        self.schedule_h2800_recalibration_refresh(device.id.clone(), previous_brightness);
+        Ok(())
+    }
+
+    /// Schedule a non-blocking status refresh after an H2800 ambient-sensor
+    /// recalibration (`One-Tap Adjust` or `Ambient Brightness Preference`).
+    /// The lightbar fades down, samples ambient light, and fades to the new
+    /// brightness over ~2–3 seconds, so querying immediately would read the
+    /// stale value.
+    fn schedule_h2800_recalibration_refresh(
+        self: &Arc<Self>,
+        device_id: String,
+        previous_brightness: Option<u8>,
+    ) {
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(3000)).await;
+            let Some(device) = state.device_by_id(&device_id).await else {
+                return;
+            };
+            match state
+                .refresh_h2800_status_after_recalibration(&device, previous_brightness)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Brightness unchanged on LAN (calibration fade may still
+                    // be settling); re-check once more before giving up.
+                    sleep(Duration::from_millis(1500)).await;
+                    if let Some(device) = state.device_by_id(&device_id).await {
+                        if let Err(err) = state
+                            .refresh_h2800_status_after_recalibration(&device, None)
+                            .await
+                        {
+                            log::debug!(
+                                "Delayed H2800 recalibration status refresh failed for {device}: {err:#}"
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::debug!("H2800 recalibration status refresh failed for {device}: {err:#}");
+                }
+            }
+        });
+    }
+
+    /// Query the latest brightness/power state after an H2800 ambient
+    /// recalibration. Returns `Ok(true)` when refreshed (or no retry is needed)
+    /// and `Ok(false)` when a LAN query returned the exact `previous_brightness`
+    /// and a single follow-up check should be attempted.
+    async fn refresh_h2800_status_after_recalibration(
+        self: &Arc<Self>,
+        device: &Device,
+        previous_brightness: Option<u8>,
+    ) -> anyhow::Result<bool> {
+        if let (Some(lan_dev), Some(client)) = (&device.lan_device, self.get_lan_client().await) {
+            let status = client.query_status(lan_dev).await?;
+            let settled = previous_brightness.is_none_or(|prev| status.brightness != prev);
+            self.device_mut(&lan_dev.sku, &lan_dev.device)
+                .await
+                .set_lan_device_status(status);
+            self.notify_of_state_change(&lan_dev.device).await?;
+            return Ok(settled);
+        }
+
+        if let Some((iot, entry)) = self.iot_device(device).await {
+            iot.request_status_update(entry)
+                .await
+                .context("iot.request_status_update(h2800 recalibration)")?;
+        }
+
+        Ok(true)
     }
 
     pub async fn device_set_h2800_button_indicator(
@@ -3125,6 +3201,40 @@ mod tests {
         assert!(
             err.to_string().contains("iot.send_real(h2800 settings)"),
             "IoT-only H2800 should skip duplicate request_status_update, got: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn h2800_recalibration_refresh_requests_iot_status_without_lan_client() {
+        use std::sync::atomic::Ordering;
+
+        const H2800_ID: &str = "H2:80:00:RE:CA:L0:00:01";
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let mut device = Device::new("H2800", H2800_ID);
+        device.set_undoc_device_info(test_undoc_entry("H2800", H2800_ID), None);
+
+        // With neither LAN client nor IoT client, refresh is a clean no-op.
+        assert!(state
+            .refresh_h2800_status_after_recalibration(&device, Some(50))
+            .await
+            .unwrap());
+
+        // With a connected IoT client and no LAN client, refresh requests an
+        // IoT status update so HA receives the recalibrated brightness.
+        let client = mosquitto_rs::Client::with_id("g2m-h2800-recal-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        let err = state
+            .refresh_h2800_status_after_recalibration(&device, Some(50))
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string()
+                .contains("iot.request_status_update(h2800 recalibration)"),
+            "expected IoT recalibration status refresh, got: {err:#}"
         );
     }
 }
