@@ -596,10 +596,11 @@ impl Packet {
 ///
 /// Extracted from the subscriber loop so tests can drive it with real
 /// payloads. One subtlety lives here rather than in `set_iot_device_status`:
-/// that setter re-stamps `last_iot_device_status_update` for every packet,
-/// including mode-less ones whose merge merely carries the cached `mode`
-/// forward. The mode observation time is therefore stamped at this merge,
-/// and only when the packet explicitly carries `state.mode`.
+/// that setter re-stamps `last_iot_device_status_update` for every
+/// light-state-bearing packet, including mode-less ones whose merge merely
+/// carries the cached `mode` forward. The mode observation time is therefore
+/// stamped at this merge, and only when the packet explicitly carries
+/// `state.mode`.
 fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     let mut state = match device.iot_device_status.clone() {
         Some(state) => state,
@@ -615,23 +616,28 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         },
     };
 
+    let mut state_updated = false;
     if let Some(v) = packet.state.brightness {
         // Converted here, as the cache can also be seeded from a state that
         // is already a percentage
         state.brightness = reported_brightness_percent(sku, v.into());
         state.on = v != 0;
+        state_updated = true;
     }
     if let Some(v) = packet.state.color {
         state.color = v;
         state.on = true;
+        state_updated = true;
     }
     if let Some(v) = packet.state.color_temperature_kelvin {
         state.color_temperature_kelvin = v;
         state.on = true;
+        state_updated = true;
     }
     if let Some(v) = packet.state.mode {
         state.mode = Some(v);
         device.last_iot_mode_update = Some(Utc::now());
+        state_updated = true;
     }
 
     if let Some(op) = &packet.op {
@@ -677,6 +683,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                         g: nl.g,
                         b: nl.b,
                     };
+                    state_updated = true;
                     device.set_nightlight_state(nl);
                 }
                 GoveeBlePacket::NotifyHumidifierAutoMode(HumidifierAutoMode {
@@ -707,11 +714,17 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     }
 
     // Check on/off last, as we can synthesize "on"
-    // if the other fields are present
+    // if the other fields are present. Skip re-stamping `iot_device_status`
+    // when the packet carried no light-state fields (e.g. `ptReal` settings
+    // replies with `"state": {}`) so stale IoT light state cannot beat fresh
+    // LAN status or clear an active scene.
     if let Some(on_off) = packet.state.on_off {
         state.on = on_off != 0;
+        state_updated = true;
     }
-    device.set_iot_device_status(state);
+    if state_updated {
+        device.set_iot_device_status(state);
+    }
 }
 
 async fn run_iot_subscriber(
@@ -1354,5 +1367,45 @@ mod energy_test {
             }
         );
         assert_eq!(device.gradient_state, Some(false));
+    }
+
+    #[test]
+    fn empty_state_iot_packet_does_not_restamp_iot_device_status() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+        let old_stamp = Utc::now() - chrono::Duration::minutes(10);
+        device.iot_device_status = Some(DeviceStatus {
+            on: false,
+            brightness: 10,
+            ..DeviceStatus::default()
+        });
+        device.last_iot_device_status_update = Some(old_stamp);
+
+        // Fresh LAN status says the light is ON; an IoT `ptReal` reply with
+        // `"state": {}` must not refresh `last_iot_device_status_update` and
+        // let the old IoT "off" status override LAN.
+        device.set_lan_device_status(DeviceStatus {
+            on: true,
+            brightness: 80,
+            ..DeviceStatus::default()
+        });
+
+        let empty_state_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "ptReal",
+                "state": {},
+                "op": {
+                    "command": ["qjYBAQEAAAAAAAAAAAAAAAAAAJ0="]
+                }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &empty_state_pkt);
+
+        assert_eq!(device.last_iot_device_status_update, Some(old_stamp));
+        let effective = device.device_state().expect("device state");
+        assert!(effective.on, "stale IoT off status must not override LAN");
+        assert_eq!(effective.brightness, 80);
     }
 }

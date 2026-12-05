@@ -197,8 +197,8 @@ pub struct Device {
     pub last_iot_device_status_update: Option<DateTime<Utc>>,
 
     /// When an IoT packet last carried an explicit `state.mode`.
-    /// `last_iot_device_status_update` is re-stamped by every IoT packet,
-    /// including mode-less ones whose merge carries the cached mode
+    /// `last_iot_device_status_update` is re-stamped by every light-state-bearing
+    /// IoT packet, including mode-less ones whose merge carries the cached mode
     /// forward, so it cannot serve as the mode observation time.
     /// Stamped by the IoT subscriber merge (see service/iot.rs).
     pub last_iot_mode_update: Option<DateTime<Utc>>,
