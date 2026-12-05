@@ -1197,6 +1197,13 @@ impl Device {
             .is_ok_and(|list| is_listed_device(&list, &self.sku, &self.id))
     }
 
+    /// The `ptReal` frames that set this colour, for models that ignore the
+    /// usual AWS IoT colour command as well as the Platform API's
+    pub fn iot_color_frames(&self, r: u8, g: u8, b: u8) -> Option<Vec<String>> {
+        // fleshinachair/govee2mqtt-revived#13
+        (self.sku == "H6104").then(|| crate::ble::power_on_and_mode_color_frames(r, g, b))
+    }
+
     /// Whether to send colour and colour temperature over AWS IoT
     pub fn iot_color_supported(&self) -> bool {
         self.iot_api_supported() || (color_needs_iot(&self.sku) && !self.declines_iot_control())
@@ -1372,6 +1379,30 @@ mod test {
 
         let unknown = Device::new("H9999", "AA:BB:CC:DD:EE:FF:99:99");
         assert!(!unknown.iot_color_supported());
+    }
+
+    /// fleshinachair/govee2mqtt-revived#13: the reporter set red on the strip
+    /// with this frame over Bluetooth and read the colour back
+    #[test]
+    fn h6104_color_is_sent_as_its_own_frames() {
+        let frame = |head: &[u8], checksum: u8| {
+            let mut bytes = head.to_vec();
+            bytes.resize(19, 0);
+            bytes.push(checksum);
+            data_encoding::BASE64.encode(&bytes)
+        };
+
+        let strip = Device::new("H6104", "AA:BB:CC:DD:EE:FF:61:04");
+        assert_eq!(
+            strip.iot_color_frames(255, 0, 0),
+            Some(vec![
+                frame(&[0x33, 0x01, 0x01], 0x33),
+                frame(&[0x33, 0x05, 0x02, 0xff], 0xcb),
+            ])
+        );
+
+        let other = Device::new("H6072", "AA:BB:CC:DD:EE:FF:60:72");
+        assert_eq!(other.iot_color_frames(255, 0, 0), None);
     }
 
     /// wez/govee2mqtt#756, with the reporter's readings

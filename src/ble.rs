@@ -1245,6 +1245,16 @@ impl Base64HexBytes {
     }
 }
 
+/// Frames that switch a strip such as the H6104 on and set one colour, for
+/// `ptReal`. It takes colour as a mode, `33 05 02 <r> <g> <b> <tint>`, where a
+/// tint of zero means a colour rather than white. A colour mode on its own may
+/// leave a strip that is off dark, so the power frame goes first.
+pub fn power_on_and_mode_color_frames(r: u8, g: u8, b: u8) -> Vec<String> {
+    let mut frames = Base64HexBytes::with_bytes(vec![0x33, 0x01, 0x01]).base64();
+    frames.extend(Base64HexBytes::with_bytes(vec![0x33, 0x05, 0x02, r, g, b, 0x00]).base64());
+    frames
+}
+
 /// Raw frame that switches an Envisual/DreamView TV backlight (e.g. H6098) into
 /// camera "video" / screen-sync mode. Govee's Platform API never advertises this
 /// as a toggle capability, so it cannot be discovered or sent via the normal

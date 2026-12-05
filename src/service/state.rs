@@ -1044,8 +1044,16 @@ impl State {
         if device.iot_color_supported() {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
-                    log::info!("Using IoT API to set {device} color");
-                    iot.set_color_rgb(&info.entry, r, g, b).await?;
+                    match device.iot_color_frames(r, g, b) {
+                        Some(frames) => {
+                            log::info!("Using IoT API ptReal to set {device} color");
+                            iot.send_real(&info.entry, frames).await?;
+                        }
+                        None => {
+                            log::info!("Using IoT API to set {device} color");
+                            iot.set_color_rgb(&info.entry, r, g, b).await?;
+                        }
+                    }
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
