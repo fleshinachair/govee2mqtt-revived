@@ -72,6 +72,13 @@ For those who want the full picture:
   suspended. See
   [Configuration → Polling behavior on congested networks](CONFIG.md#polling-behavior-on-congested-networks)
   for tuning.
+- **Unacknowledged `ptReal` writes (e.g. H2800 zone and gradient toggles):**
+  Govee's LAN protocol has no acknowledgement or readback for `ptReal` toggle
+  registers. When toggled over LAN, the bridge records the new value
+  optimistically, so if the light bar has no power, Home Assistant will show
+  the new state anyway until the next AWS IoT status push arrives. Without
+  AWS IoT configured, those entities remain `unknown` in Home Assistant until
+  toggled from Home Assistant.
 
 See [Configuration → LAN API Control](CONFIG.md#lan-api-control) for all
 available settings.

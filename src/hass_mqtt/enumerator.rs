@@ -380,7 +380,7 @@ mod test {
     /// Enumerates against a state that already holds an (empty) scene catalog
     /// for the device, so the light entity's effect list is served from cache
     /// and no test ever reaches out to the Govee API.
-    async fn entity_count(device: &ServiceDevice) -> usize {
+    async fn enumerate_for_device(device: &ServiceDevice) -> EntityList {
         let state: StateHandle = Arc::new(State::new());
         {
             let mut canonical = state.device_mut(&device.sku, &device.id).await;
@@ -394,7 +394,11 @@ mod test {
         enumerate_entities_for_device(device, &state, &mut entities)
             .await
             .expect("enumeration must not fail");
-        entities.len()
+        entities
+    }
+
+    async fn entity_count(device: &ServiceDevice) -> usize {
+        enumerate_for_device(device).await.len()
     }
 
     /// The H7124 purifier this feature was built for, with its `device_type`
@@ -742,5 +746,143 @@ mod test {
              device must contribute none (no partial entity set): got {} entities",
             entities.len()
         );
+    }
+
+    #[tokio::test]
+    async fn h2800_enumerates_16_segments_and_toggles_without_duplicates() {
+        let mut lan_only = ServiceDevice::new("H2800", DEVICE_ID);
+        lan_only.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: DEVICE_ID.to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+
+        assert_eq!(lan_only.supports_segmented_rgb(), Some(0..16));
+        assert_eq!(lan_only.get_color_temperature_range(), Some((2700, 6500)));
+
+        let id = crate::service::hass::topic_safe_id(&lan_only);
+        let zone_and_gradient_ids: Vec<String> = crate::ble::ZoneToggle::ALL
+            .iter()
+            .map(|zone| zone.instance())
+            .chain(std::iter::once(crate::ble::GRADIENT_TOGGLE_INSTANCE))
+            .map(|suffix| format!("gv2mqtt-{id}-{suffix}"))
+            .collect();
+
+        let lan_entities = enumerate_for_device(&lan_only).await;
+        // 1 status + 1 request-platform-data + 3 scene (next/prev/info) + 1 main light
+        // + 4 synthetic switches (ambient/wall_wash/desk/gradient)
+        // + 16 segment lights = 26
+        assert_eq!(lan_entities.len(), 26);
+        let lan_ids: std::collections::BTreeSet<&str> =
+            lan_entities.unique_ids().into_iter().collect();
+        assert_eq!(lan_ids.len(), lan_entities.len());
+        assert!(lan_ids.contains(format!("gv2mqtt-{id}").as_str()));
+        for seg in 0..16 {
+            assert!(
+                lan_ids.contains(format!("gv2mqtt-{id}-{seg}").as_str()),
+                "missing segment {seg} unique_id"
+            );
+        }
+        for uid in &zone_and_gradient_ids {
+            assert!(lan_ids.contains(uid.as_str()), "missing LAN entity {uid}");
+        }
+
+        // When Platform API also advertises the same 4 toggles plus powerSwitch,
+        // only powerSwitch is added — the 4 zone/gradient toggles must not be duplicated.
+        let mut with_platform = device_with_capabilities(
+            "H2800",
+            vec![
+                DeviceCapability::synthetic_toggle("powerSwitch"),
+                DeviceCapability::synthetic_toggle("ambientLightToggle"),
+                DeviceCapability::synthetic_toggle("wallWashingLightToggle"),
+                DeviceCapability::synthetic_toggle("deskLightToggle"),
+                DeviceCapability::synthetic_toggle("gradientToggle"),
+            ],
+        );
+        with_platform.lan_device = lan_only.lan_device.clone();
+
+        let with_platform_entities = enumerate_for_device(&with_platform).await;
+        assert_eq!(with_platform_entities.len(), lan_entities.len() + 1);
+        let with_platform_ids = with_platform_entities.unique_ids();
+        let unique_count = with_platform_ids
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        assert_eq!(
+            unique_count,
+            with_platform_ids.len(),
+            "combined LAN+Platform enumeration must not emit duplicate unique_ids"
+        );
+        assert!(with_platform_ids.contains(&format!("gv2mqtt-{id}-powerSwitch").as_str()));
+
+        // Platform-only H2800 (no LAN device and no IoT topic) uses only
+        // Platform-advertised toggles:
+        // 1 status + 1 request-platform-data + 3 scene + 1 main light + 5 toggles = 11.
+        let platform_only = device_with_capabilities(
+            "H2800",
+            vec![
+                DeviceCapability::synthetic_toggle("powerSwitch"),
+                DeviceCapability::synthetic_toggle("ambientLightToggle"),
+                DeviceCapability::synthetic_toggle("wallWashingLightToggle"),
+                DeviceCapability::synthetic_toggle("deskLightToggle"),
+                DeviceCapability::synthetic_toggle("gradientToggle"),
+            ],
+        );
+        let platform_only_entities = enumerate_for_device(&platform_only).await;
+        assert_eq!(
+            platform_only_entities.len(),
+            11,
+            "Platform-only H2800 should advertise only Platform capabilities"
+        );
+
+        // IoT-only H2800 (no LAN device, but valid undoc IoT topic) exposes
+        // the 4 synthetic toggles:
+        // 1 status + 1 request-platform-data + 3 scene + 1 main light
+        // + 4 synthetic switches = 10.
+        let mut iot_only = ServiceDevice::new("H2800", DEVICE_ID);
+        let undoc_entry: crate::undoc_api::DeviceEntry = crate::platform_api::from_json(
+            r#"{
+                "attributesId": 0,
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "deviceExt": {
+                    "deviceSettings": "{\"topic\":\"GA/test-h2800\"}",
+                    "extResources": "{}",
+                    "lastDeviceData": "{}"
+                },
+                "deviceName": "Monitor Light Bar",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "H2800",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "1.0",
+                "versionSoft": "1.0"
+            }"#,
+        )
+        .unwrap();
+        iot_only.set_undoc_device_info(undoc_entry, None);
+        let iot_only_entities = enumerate_for_device(&iot_only).await;
+        assert_eq!(
+            iot_only_entities.len(),
+            10,
+            "IoT-only H2800 should advertise the 4 synthetic zone/gradient toggles"
+        );
+        let iot_only_ids: std::collections::BTreeSet<&str> =
+            iot_only_entities.unique_ids().into_iter().collect();
+        for uid in &zone_and_gradient_ids {
+            assert!(
+                iot_only_ids.contains(uid.as_str()),
+                "IoT-only H2800 should advertise {uid}"
+            );
+        }
+
+        // An unrelated LAN light must not receive any zone/gradient entities.
+        let other = device_with_capabilities("H9999", vec![]);
+        assert_eq!(entity_count(&other).await, 2);
     }
 }
