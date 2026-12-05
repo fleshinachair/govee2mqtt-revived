@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-sixth pre-release
+# Govee to MQTT (Revived): twenty-seventh pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -25,6 +25,17 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-sixth pre-release
+
+* **A second trial for H6104 colour.** The colour is now sent over AWS IoT in
+  the strip's own command format, which its owner showed working over
+  Bluetooth, with a power-on in front of it. **It is not known whether the strip
+  accepts this over AWS IoT.** Colour temperature is unchanged and still does
+  nothing. Home Assistant may go on showing black. It needs your Govee account
+  login; to go back, add `H6104` to **No AWS IoT Control**
+  (`GOVEE_NO_IOT_CONTROL`). Worked out by the strip's owner, Pissbirne
+  (fork #13).
 
 ## New since the twenty-fifth pre-release
 

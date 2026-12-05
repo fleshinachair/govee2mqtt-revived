@@ -1,5 +1,11 @@
 # Changelog
 
+## Twenty-seventh pre-release
+
+- Second trial for H6104 colour, sent in the strip's own command format
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-sixth pre-release
 
 - Trial: H1250 main light and ring switches are sent over AWS IoT, as the lamp

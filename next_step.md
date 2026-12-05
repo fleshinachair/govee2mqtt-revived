@@ -15,7 +15,16 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-sixth pre-release
+## Status: twenty-seventh pre-release
+
+On 2026-12-05: H6104 color is sent as the strip's own `33 05 02` frame over AWS
+IoT `ptReal`, after a power frame, as a trial; waiting for the reporter (fork
+#13). Color temperature still goes as `colorwc`, which the strip ignores. If
+color works, the next step could be reading it back from `aa 05 02`.
+
+---
+
+## Earlier status: twenty-sixth pre-release
 
 On 2026-12-05: H1250 main light and ring switches are sent over AWS IoT, as a
 trial; waiting for the reporter (fork #16). The H6104 reporter found over BLE
