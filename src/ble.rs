@@ -301,8 +301,10 @@ impl PacketManager {
         // panel and halo ring. Its mainLightToggle/backgroundLightToggle
         // instances in the Platform API return success but do nothing, so this
         // packet, sent over IoT ptReal, is the only way to control them.
+        // The H1250 Ceiling Light Pro behaves the same and reports the same
+        // `aa 30` status (fleshinachair/govee2mqtt-revived#16).
         all_codecs.push(packet!(
-            &["H1270"],
+            &["H1270", "H1250"],
             SetElementToggle,
             SetElementToggle,
             0x33,
@@ -312,7 +314,7 @@ impl PacketManager {
         ));
 
         all_codecs.push(packet!(
-            &["H1270"],
+            &["H1270", "H1250"],
             NotifyElementState,
             NotifyElementState,
             0xaa,
@@ -1671,6 +1673,36 @@ mod test {
                 background: false,
             })
         );
+    }
+
+    /// fleshinachair/govee2mqtt-revived#16: the status frames are the ones an
+    /// H1250 reported while its ring was switched in the Govee app
+    #[test]
+    fn h1250_uses_the_h1270_element_packets() {
+        for element in [0, 1] {
+            for on in [false, true] {
+                let command = SetElementToggle { element, on };
+                assert_eq!(
+                    Base64HexBytes::encode_for_sku("H1250", &command)
+                        .unwrap()
+                        .base64(),
+                    Base64HexBytes::encode_for_sku("H1270", &command)
+                        .unwrap()
+                        .base64()
+                );
+            }
+        }
+
+        for background in [false, true] {
+            assert_eq!(
+                Base64HexBytes::with_bytes(vec![0xaa, 0x30, 0x01, u8::from(background)])
+                    .decode_for_sku("H1250"),
+                GoveeBlePacket::NotifyElementState(NotifyElementState {
+                    main: true,
+                    background,
+                })
+            );
+        }
     }
 
     #[test]
