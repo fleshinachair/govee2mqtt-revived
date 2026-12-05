@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-second pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H6104 with account login | Change the brightness in the Govee app or by voice | Whether Home Assistant shows the same value, at once and 15 minutes later |
+
 New in the twenty-first pre-release:
 
 | You have | Try | Tell us |

@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-first pre-release
+# Govee to MQTT (Revived): twenty-second pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -10,8 +10,9 @@ over the LAN; on/off and the effect picker on the web page work with an H6062;
 the web page matches the Home Assistant theme; Rhythm and Stippling
 palettes work on an H60B2; **Unavailable When Offline** marked offline H601C
 lights unavailable (the way back is untested); moving from wez's add-on kept all
-121 entities on one setup (on the tenth pre-release); and on a Raspberry Pi it
-runs and every Tap-to-Run shortcut works, with a real Govee account.
+121 entities on one setup (on the tenth pre-release); on a Raspberry Pi it
+runs and every Tap-to-Run shortcut works, with a real Govee account; and on an
+H6104, brightness set from Home Assistant reads back correctly.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -23,6 +24,17 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-first pre-release
+
+* **H6104 brightness is also right after a change made outside Home
+  Assistant.** A change from Alexa or the Govee app arrives over AWS IoT on the
+  same 20 to 254 scale, and showed as full brightness until the next Platform
+  API check, up to 15 minutes later
+  ([issue 13](https://github.com/fleshinachair/govee2mqtt-revived/issues/13)).
+  Found and measured by Pissbirne, who also confirmed that the previous fix
+  works on their strip. This one passes tests with their reading, but has not
+  yet been tried on an H6104.
 
 ## New since the twentieth pre-release
 

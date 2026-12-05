@@ -15,7 +15,18 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-first pre-release
+## Status: twenty-second pre-release
+
+On 2026-12-05: H6104 brightness that arrives over AWS IoT is converted too
+(fork #13). The reporter confirmed the twenty-first pre-release's Platform API
+fix; the AWS IoT one is untried on the device. The same reporter says the H6104
+ignores color and color temperature even when sent straight to Govee (wez#756;
+they are testing why), and that it came back at its own brightness after a power
+cycle (asked for a test).
+
+---
+
+## Earlier status: twenty-first pre-release
 
 On 2026-12-05: H6104 brightness reported by the Platform API (20 to 254) is read
 back as a percentage (wez#756). Tests pass; not tried on an H6104. The open

@@ -1,5 +1,12 @@
 # Changelog
 
+## Twenty-second pre-release
+
+- H6104 brightness is also shown correctly after a change from Alexa or the
+  Govee app
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-first pre-release
 
 - H6104 brightness is read correctly, so the light no longer looks stuck at
