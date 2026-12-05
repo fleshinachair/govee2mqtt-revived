@@ -1,5 +1,12 @@
 # Changelog
 
+## Twenty-fourth pre-release
+
+- Trial: H6104 colour and colour temperature are sent over AWS IoT, as the
+  strip ignores them from the Platform API
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-third pre-release
 
 - A lamp added to your Govee account while the bridge runs gets its name and

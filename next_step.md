@@ -15,7 +15,15 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-third pre-release
+## Status: twenty-fourth pre-release
+
+On 2026-12-05: H6104 color and color temperature are sent over AWS IoT, as a
+trial; waiting for the reporter (fork #13). Their other results: power-on
+brightness works, and AWS IoT reports the strip's color as zero.
+
+---
+
+## Earlier status: twenty-third pre-release
 
 Published as 2026.12.05.1406. Afterwards the H6104 reporter confirmed the
 twenty-second's AWS IoT fix on the device (fork #13, closed); say so in the next

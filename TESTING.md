@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-fourth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H6104 with account login | Set red, then green, then a warm white; also pick a color while the strip is off | What the strip does each time |
+
 New in the twenty-third pre-release:
 
 | You have | Try | Tell us |

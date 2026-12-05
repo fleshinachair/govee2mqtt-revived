@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-third pre-release
+# Govee to MQTT (Revived): twenty-fourth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -12,7 +12,8 @@ palettes work on an H60B2; **Unavailable When Offline** marked offline H601C
 lights unavailable (the way back is untested); moving from wez's add-on kept all
 121 entities on one setup (on the tenth pre-release); on a Raspberry Pi it
 runs and every Tap-to-Run shortcut works, with a real Govee account; and on an
-H6104, brightness set from Home Assistant reads back correctly.
+H6104, brightness reads back correctly, whether set from Home Assistant, the
+Govee app or Alexa.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -24,6 +25,17 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-third pre-release
+
+* **A trial for H6104 colour.** The strip ignores colour and colour temperature
+  sent through Govee's Platform API, so they are now sent over AWS IoT, which
+  needs your Govee account login. **It is not known whether the strip will
+  accept them.** Home Assistant may go on showing black, because Govee reports
+  no colour back for this strip. Power and brightness are unchanged. To go back,
+  add `H6104` to **No AWS IoT Control** (`GOVEE_NO_IOT_CONTROL`).
+* **Confirmed on an H6104:** the brightness fix in the twenty-second
+  pre-release, for changes made outside Home Assistant.
 
 ## New since the twenty-second pre-release
 
