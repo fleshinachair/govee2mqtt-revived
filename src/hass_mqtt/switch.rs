@@ -1,7 +1,8 @@
+use crate::ble::{ZoneToggle, GRADIENT_TOGGLE_INSTANCE};
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{instantiate_route, AUTO_STOP_ROUTE, SWITCH_COMMAND_ROUTE};
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
-use crate::platform_api::DeviceCapability;
+use crate::platform_api::{DeviceCapability, DeviceCapabilityKind};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{
     availability_topic, camel_case_to_space_separated, switch_instance_state_topic, topic_safe_id,
@@ -90,12 +91,48 @@ impl CapabilitySwitch {
         )
         .await
     }
+
+    /// Synthetic zone and gradient switches for fixtures whose LAN/IoT `ptReal`
+    /// controls are available without Platform API discovery. Skips any
+    /// instance already advertised in `device.http_device_info` so combined
+    /// LAN+Platform setups never emit duplicate entities.
+    pub async fn unadvertised_zone_and_gradient_toggles(
+        device: &ServiceDevice,
+        state: &StateHandle,
+    ) -> anyhow::Result<Vec<Self>> {
+        let mut switches = Vec::new();
+        for instance in ZoneToggle::ALL
+            .iter()
+            .map(|zone| zone.instance())
+            .chain(std::iter::once(GRADIENT_TOGGLE_INSTANCE))
+        {
+            let advertised = device.http_device_info.as_ref().is_some_and(|info| {
+                info.capabilities.iter().any(|cap| {
+                    matches!(
+                        cap.kind,
+                        DeviceCapabilityKind::Toggle | DeviceCapabilityKind::OnOff
+                    ) && cap.instance == instance
+                })
+            });
+            if !advertised {
+                switches.push(
+                    Self::new(device, state, &DeviceCapability::synthetic_toggle(instance)).await?,
+                );
+            }
+        }
+        Ok(switches)
+    }
 }
 
 #[async_trait]
 impl EntityInstance for CapabilitySwitch {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         self.switch.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.switch.base.unique_id
     }
 
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
@@ -128,20 +165,13 @@ impl EntityInstance for CapabilitySwitch {
         // buttons so that you can at least send the commands to the device.
         // <https://developer.govee.com/discuss/6596e84c901fb900312d5968>
 
-        // Fixtures with independently switchable elements report both states
-        // over IoT. That is the only place they are available: the platform
-        // API returns an empty string for these two instances.
-        if let Some(elements) = device.element_state {
-            let on = match self.instance_name.as_str() {
-                "mainLightToggle" => Some(elements.main),
-                "backgroundLightToggle" => Some(elements.background),
-                _ => None,
-            };
-            if let Some(on) = on {
-                return client
-                    .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
-                    .await;
-            }
+        // Fixtures with independently switchable elements or ptReal-backed
+        // zone/gradient toggles report their live state via IoT/LAN caches
+        // rather than the Platform API (which returns `""` or omits them).
+        if let Some(on) = cached_toggle_state(&device, &self.instance_name) {
+            return client
+                .publish(&self.switch.state_topic, if on { "ON" } else { "OFF" })
+                .await;
         }
 
         if let Some(cap) = device.get_state_capability_by_instance(&self.instance_name) {
@@ -169,6 +199,18 @@ impl EntityInstance for CapabilitySwitch {
             instance = self.instance_name
         );
         Ok(())
+    }
+}
+
+fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
+    if let Some(zone) = ZoneToggle::from_instance(instance) {
+        return device.zone_state.get(zone);
+    }
+    match instance {
+        "mainLightToggle" => device.element_state.map(|e| e.main),
+        "backgroundLightToggle" => device.element_state.map(|e| e.background),
+        GRADIENT_TOGGLE_INSTANCE => device.gradient_state,
+        _ => None,
     }
 }
 
@@ -231,6 +273,11 @@ impl AutoStopSwitch {
 impl EntityInstance for AutoStopSwitch {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         publish_entity_config("switch", state, client, &self.switch.base, &self.switch).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.switch.base.unique_id
     }
 
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {

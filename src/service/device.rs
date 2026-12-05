@@ -1,6 +1,7 @@
 use crate::ble::{
     NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
-    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm,
+    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifyZoneState,
+    ZoneToggle,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -117,6 +118,48 @@ pub struct PendingPlatformControl {
 /// (wez/govee2mqtt#695).
 const PENDING_CONTROL_WINDOW_SECS: i64 = 25;
 
+/// Per-zone on/off state for 3-zone fixtures such as the H2800.
+///
+/// Each zone is tracked independently as `Option<bool>` so an optimistic LAN
+/// toggle of one zone does not fabricate states for the other two zones when
+/// AWS IoT is not connected.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ZoneState {
+    pub ambient: Option<bool>,
+    pub wall_wash: Option<bool>,
+    pub desk: Option<bool>,
+}
+
+impl ZoneState {
+    pub fn get(&self, zone: ZoneToggle) -> Option<bool> {
+        match zone {
+            ZoneToggle::Ambient => self.ambient,
+            ZoneToggle::WallWash => self.wall_wash,
+            ZoneToggle::Desk => self.desk,
+        }
+    }
+
+    pub fn set(&mut self, zone: ZoneToggle, on: bool) {
+        match zone {
+            ZoneToggle::Ambient => self.ambient = Some(on),
+            ZoneToggle::WallWash => self.wall_wash = Some(on),
+            ZoneToggle::Desk => self.desk = Some(on),
+        }
+    }
+
+    pub fn clear(&mut self, zone: ZoneToggle) {
+        match zone {
+            ZoneToggle::Ambient => self.ambient = None,
+            ZoneToggle::WallWash => self.wall_wash = None,
+            ZoneToggle::Desk => self.desk = None,
+        }
+    }
+
+    pub fn is_incomplete(&self) -> bool {
+        self.ambient.is_none() || self.wall_wash.is_none() || self.desk.is_none()
+    }
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Device {
     pub sku: String,
@@ -158,6 +201,10 @@ pub struct Device {
     /// Last reported main-panel / halo-ring state, for fixtures that
     /// have independently switchable elements
     pub element_state: Option<NotifyElementState>,
+    /// Last reported or optimistically toggled 3-zone states (`aa 36`)
+    pub zone_state: ZoneState,
+    /// Last reported or optimistically toggled gradient state (`aa 05 15` / `aa a3`)
+    pub gradient_state: Option<bool>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -175,6 +222,7 @@ pub struct Device {
     /// has been restored, see restore_energy_counter
     pub energy_counter_restored: bool,
     pub last_energy_monitoring_poll: Option<DateTime<Utc>>,
+    pub last_zone_status_poll: Option<DateTime<Utc>>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -318,6 +366,7 @@ impl EnergyCounterState {
 }
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+const ZONE_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
 
 /// How long a LAN device may go without answering before it counts as gone.
 /// It is asked about every 30 seconds, so one lost reply is not enough.
@@ -479,6 +528,30 @@ impl Device {
         self.element_state.replace(params);
     }
 
+    pub fn set_zone_state(&mut self, zones: NotifyZoneState) {
+        self.zone_state = ZoneState {
+            ambient: Some(zones.ambient),
+            wall_wash: Some(zones.wall_wash),
+            desk: Some(zones.desk),
+        };
+    }
+
+    pub fn set_zone_toggle(&mut self, zone: ZoneToggle, on: bool) {
+        self.zone_state.set(zone, on);
+    }
+
+    pub fn clear_zone_toggle(&mut self, zone: ZoneToggle) {
+        self.zone_state.clear(zone);
+    }
+
+    pub fn set_gradient_state(&mut self, on: bool) {
+        self.gradient_state.replace(on);
+    }
+
+    pub fn clear_gradient_state(&mut self) {
+        self.gradient_state = None;
+    }
+
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {
         self.nightlight_state.replace(params);
     }
@@ -545,13 +618,30 @@ impl Device {
         self.last_energy_monitoring_poll.replace(Utc::now());
     }
 
+    pub fn set_last_zone_status_poll(&mut self) {
+        self.last_zone_status_poll.replace(Utc::now());
+    }
+
     pub fn supports_energy_monitoring(&self) -> bool {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.energy_monitoring)
+    }
+
+    pub fn supports_zone_toggles(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.zone_toggles)
     }
 
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
+    }
+
+    pub fn zone_status_hydration_needed(&self) -> bool {
+        self.zone_state.is_incomplete() || self.gradient_state.is_none()
+    }
+
+    pub fn zone_status_poll_due(&self) -> bool {
+        self.last_zone_status_poll
+            .is_none_or(|last| Utc::now() - last >= ZONE_STATUS_POLL_INTERVAL)
     }
 
     /// Discards the energy monitoring readings once they are too old
