@@ -17,6 +17,11 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ## Status: twenty-third pre-release
 
+Published as 2026.12.05.1406. Afterwards the H6104 reporter confirmed the
+twenty-second's AWS IoT fix on the device (fork #13, closed); say so in the next
+release notes. Asked them what AWS IoT reports as color (the Govee app can set
+it, the Platform API cannot) and to test brightness at power-on.
+
 On 2026-12-05: a device the Platform API describes only after registration is
 published to Home Assistant again (fork #14). Tests pass; not tried with a real
 lamp. Paulo reported `api_available: false` still after about 25 minutes, which
