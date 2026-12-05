@@ -743,7 +743,7 @@ impl State {
             return Ok(());
         }
 
-        if device.iot_api_supported() {
+        if device.iot_color_supported() {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color temperature");
@@ -901,7 +901,7 @@ impl State {
             return Ok(());
         }
 
-        if device.iot_api_supported() {
+        if device.iot_color_supported() {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color");
