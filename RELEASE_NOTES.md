@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twentieth pre-release
+# Govee to MQTT (Revived): twenty-first pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -23,6 +23,15 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twentieth pre-release
+
+* **H6104 brightness is shown correctly.** The strip takes brightness as 1 to
+  100 but Govee reports it from 20 to 254, so Home Assistant showed full
+  brightness from about 40% up, and the light looked as if it never updated
+  (wez#756). Measured and reported by Pissbirne. The fix passes tests with
+  those readings, but has not been tried on an H6104. Brightness read from the
+  status sensor or the web page is now a percentage for this model too.
 
 ## New since the nineteenth pre-release
 

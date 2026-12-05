@@ -15,7 +15,16 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twentieth pre-release
+## Status: twenty-first pre-release
+
+On 2026-12-05: H6104 brightness reported by the Platform API (20 to 254) is read
+back as a percentage (wez#756). Tests pass; not tried on an H6104. The open
+items under the twentieth still stand, except that wez#756 now has the
+reporter's measurements and this fix.
+
+---
+
+## Earlier status: twentieth pre-release
 
 On 2026-12-05: merged fork #7 (H706A/B/C local control, cloud power fix); ported
 wez#757 (H60A6 white range); added opt-in `lan_offline_unavailable` (fork #12)

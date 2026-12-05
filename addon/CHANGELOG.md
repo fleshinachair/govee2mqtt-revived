@@ -1,5 +1,12 @@
 # Changelog
 
+## Twenty-first pre-release
+
+- H6104 brightness is read correctly, so the light no longer looks stuck at
+  full
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twentieth pre-release
 
 - H706A/B/C outdoor lights: local control per group, and per-light color and

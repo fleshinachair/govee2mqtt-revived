@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-first pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H6104 | Set 1%, 50% and 100% brightness from Home Assistant, and wait a minute after each | Whether Home Assistant shows the value you set |
+
 New in the twentieth pre-release:
 
 | You have | Try | Tell us |
