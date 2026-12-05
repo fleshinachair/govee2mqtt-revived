@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H1250 with account login | Switch the main light and the ring separately, then switch the ring in the Govee app | Whether the lamp does it, and whether Home Assistant follows |
+
 New in the twenty-fifth pre-release:
 
 | You have | Try | Tell us |

@@ -15,7 +15,16 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-fifth pre-release
+## Status: twenty-sixth pre-release
+
+On 2026-12-05: H1250 main light and ring switches are sent over AWS IoT, as a
+trial; waiting for the reporter (fork #16). The H6104 reporter found over BLE
+that the strip takes color as a `33 05 02` frame, and suggests sending it over
+AWS IoT `ptReal` (fork #13); not yet done.
+
+---
+
+## Earlier status: twenty-fifth pre-release
 
 On 2026-12-05: merged fork #15 (H2800 lighting, by wi1k1n). The author tested it
 on their bar. Asked them to have zone and gradient values set over LAN confirmed

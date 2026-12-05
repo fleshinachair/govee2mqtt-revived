@@ -1,5 +1,12 @@
 # Changelog
 
+## Twenty-sixth pre-release
+
+- Trial: H1250 main light and ring switches are sent over AWS IoT, as the lamp
+  ignores them from the Platform API
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-fifth pre-release
 
 - Govee H2800 monitor light bar: local control, segments, and zone and gradient

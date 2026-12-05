@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-fifth pre-release
+# Govee to MQTT (Revived): twenty-sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -25,6 +25,16 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-fifth pre-release
+
+* **A trial for the H1250 main light and ring switches.** Govee's Platform API
+  accepts them but the lamp does nothing, so they are now sent over AWS IoT, as
+  for the H1270, which needs your Govee account login (fork #16). Reported and
+  measured by [SvKohn](https://github.com/SvKohn). **Not yet tried on an
+  H1250:** the lamp reports its state the same way as the H1270, but it is not
+  known whether it obeys the same command. After a restart the two switches may
+  show unknown until the lamp reports.
 
 ## New since the twenty-fourth pre-release
 
