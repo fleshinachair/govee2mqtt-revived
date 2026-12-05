@@ -22,6 +22,29 @@ use std::net::IpAddr;
 /// accept those commands and ignore them.
 const NO_IOT_CONTROL_ENV_VAR: &str = "GOVEE_NO_IOT_CONTROL";
 
+/// Some models take brightness as a percentage but the Platform API reports it
+/// on another scale. Returns what such a model reports at 1% and at 100%.
+fn platform_brightness_report_range(sku: &str) -> Option<(u32, u32)> {
+    match sku {
+        // wez/govee2mqtt#756: 1% reads as 20, 50% as 136, 100% as 254
+        "H6104" => Some((20, 254)),
+        _ => None,
+    }
+}
+
+/// A brightness reported by the Platform API as the percentage that sets it.
+/// Zero stays zero.
+fn platform_brightness_percent(sku: &str, reported: u32) -> u8 {
+    match platform_brightness_report_range(sku) {
+        Some((low, high)) if reported > 0 => {
+            let above = reported.clamp(low, high) - low;
+            let span = high - low;
+            (1 + (above * 99 + span / 2) / span) as u8
+        }
+        _ => reported as u8,
+    }
+}
+
 fn is_listed_device(list: &str, sku: &str, id: &str) -> bool {
     let id = id.replace(':', "");
     list.split(',')
@@ -758,7 +781,7 @@ impl Device {
                         };
                     }
                     "brightness" => {
-                        brightness = value.value as u8;
+                        brightness = platform_brightness_percent(&self.sku, value.value);
                     }
                     "colorTemperatureK" => {
                         kelvin = value.value;
@@ -1230,6 +1253,44 @@ mod test {
             ]
         }))
         .unwrap()
+    }
+
+    /// wez/govee2mqtt#756, with the reporter's readings
+    #[test]
+    fn h6104_brightness_reads_back_as_the_percentage_sent() {
+        let reported = |sku: &str, value: u32| {
+            let state: HttpDeviceState = serde_json::from_value(serde_json::json!({
+                "sku": sku,
+                "device": "AA:BB:CC:DD:EE:FF:61:04",
+                "capabilities": [{
+                    "type": "devices.capabilities.range",
+                    "instance": "brightness",
+                    "state": {"value": value}
+                }]
+            }))
+            .unwrap();
+            let mut device = Device::new(sku, "AA:BB:CC:DD:EE:FF:61:04");
+            device.set_http_device_state(state);
+            device.compute_http_device_state().unwrap().brightness
+        };
+
+        for (value, percent) in [
+            (0, 0),
+            (20, 1),
+            (89, 30),
+            (113, 40),
+            (136, 50),
+            (184, 70),
+            (254, 100),
+            // Outside what was seen: held to the ends
+            (5, 1),
+            (255, 100),
+        ] {
+            assert_eq!(reported("H6104", value), percent, "{value}");
+        }
+
+        // Other models are passed through as before
+        assert_eq!(reported("H605C", 89), 89);
     }
 
     /// wez/govee2mqtt#695
