@@ -15,7 +15,34 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: nineteenth pre-release
+## Status: twentieth pre-release
+
+On 2026-12-05: merged fork #7 (H706A/B/C local control, cloud power fix); ported
+wez#757 (H60A6 white range); added opt-in `lan_offline_unavailable` (fork #12)
+and an add-on message for "Service not enabled" (fork #10, closed). Tests pass.
+Neither the new setting nor H706 has been tried here.
+
+Open:
+
+* Fork #9 (wi1k1n, H2800): not merged. The motion settings readback is rejected
+  on a second unit, and a default schedule can overwrite the app's. Asked to fix
+  and to consider splitting.
+* Fork #11 (Paulo): color lost when a LAN lamp powers on. Accepted their offer
+  to send a pull request.
+* Fork #12: waiting for a try of the new setting.
+* On one setup an H6062 stopped answering on the LAN for under two hours, around
+  the time a brightness change was sent from the web page, and returned without
+  a restart of the add-on. An H607C there also drops out. Cause not established.
+* H60B0 section control (wez#441): not started. See fork #5.
+* wez#756: H6104 brightness above 100; asked for the device's metadata.
+* Upstream pull requests worth a look, not requested: wez#755 (confirm LAN
+  commands in the background), wez#754 (prefer LAN scenes).
+* The web page loads its scripts from unpkg.com. Bundling them was offered, not
+  accepted.
+
+---
+
+## Earlier status: nineteenth pre-release
 
 On 2026-12-04: choosing a color on the web page did nothing through Home
 Assistant ingress; fixed, with effect names sent in the query, and web files are

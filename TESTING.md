@@ -66,6 +66,15 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twentieth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H706A, H706B or H706C with LAN control | Color the first and last segment, then try `set-pixels` and `set-group-white` | Whether the right lights change, and whether the number of segments is right |
+| A cloud-only device | Switch it on and off from Home Assistant | Whether the switch stays where you put it |
+| A LAN light on a wall switch | Turn on **Unavailable When LAN Stops Answering**, cut its power for three minutes, restore it | Whether it shows unavailable, and how long it takes to come back |
+| H60A6 | Set the warmest and coolest white | Whether Home Assistant updates at once |
+
 New in the nineteenth pre-release:
 
 | You have | Try | Tell us |

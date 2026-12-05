@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): nineteenth pre-release
+# Govee to MQTT (Revived): twentieth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -23,6 +23,29 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the nineteenth pre-release
+
+* **H706A, H706B and H706C permanent outdoor lights** are controlled over the
+  LAN, one group at a time, and two new MQTT topics set a color for each light
+  (`set-pixels`) or turn groups to real white (`set-group-white`). See
+  [the topics](docs/MQTT_TOPICS.md). The number of segment lights can change to
+  match what your Govee account reports. From erikpendragon
+  ([pull request 7](https://github.com/fleshinachair/govee2mqtt-revived/pull/7)),
+  who tried it on an H706B; the H706A and H706C are untried.
+* **The power switch of a cloud-only device no longer flips back** just after
+  you change it (wez#695). Also from erikpendragon, who tried it on an H605C.
+* **New setting, Unavailable When LAN Stops Answering**, off unless you turn it
+  on: a LAN device that has not answered for about two minutes, such as one
+  switched off at the wall, shows as unavailable. Home Assistant cannot control
+  it until it answers again. [Details](docs/CONFIG.md#offline-devices). Not yet
+  tried on a real device.
+* **H60A6 white range** is now 2700 K to 6500 K, which the lamp can show. A
+  value outside it took about five seconds to appear in Home Assistant. From
+  logicallyincorrect (wez#757).
+* **"Service not enabled" at startup:** when the add-on gives up waiting for
+  the MQTT broker, it now says to restart the Mosquitto broker. Diagnosed by
+  erikpendragon.
 
 ## New since the eighteenth pre-release
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Twentieth pre-release
+
+- H706A/B/C outdoor lights: local control per group, and per-light color and
+  white over MQTT (the number of segment lights can change)
+- The power switch of a cloud-only device no longer flips back
+- New setting: show a LAN device that stops answering as unavailable
+- H60A6 white range is 2700 K to 6500 K
+- The add-on says what to do when it cannot find the MQTT broker
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Nineteenth pre-release
 
 - Picking a color on the web page works when opened through Home Assistant
