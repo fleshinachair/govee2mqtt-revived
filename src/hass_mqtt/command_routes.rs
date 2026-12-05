@@ -44,6 +44,8 @@ command_routes! {
     FAN_COMMAND_ROUTE = "gv2mqtt/fan/:id/command";
     ENERGY_COUNTER_ROUTE = "gv2mqtt/energy/:id/counter";
     AUTO_STOP_ROUTE = "gv2mqtt/:id/set-auto-stop";
+    SET_PIXELS_ROUTE = "gv2mqtt/:id/set-pixels";
+    SET_GROUP_WHITE_ROUTE = "gv2mqtt/:id/set-group-white";
 }
 
 /// A command topic that was instantiated from a registered route pattern.

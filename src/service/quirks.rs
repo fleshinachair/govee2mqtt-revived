@@ -26,6 +26,12 @@ pub enum LocalSegmentProtocol {
     /// Govee Glide Hexa (H6061/H6066) `ptReal` 20-byte frames:
     /// RGB bitmask at bytes 9..=10, brightness bitmask at bytes 5..=6.
     HexaPtReal,
+    /// Govee permanent outdoor lights (H706A/B/C) `ptReal` frames with a
+    /// little-endian group bitmask: colour `33 05 15 01 RGB .. <4-byte mask>`,
+    /// brightness `33 05 15 02 <pct> <3-byte mask>`, real white
+    /// `33 05 15 01 00 00 00 <K> <white point> <3-byte mask>`. Each group is
+    /// five lights; the group count follows the installed length.
+    GroupMaskPtReal,
 }
 
 #[derive(Clone, Debug)]
@@ -508,7 +514,14 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H7066", SPOTLIGHT),
         Quirk::lan_api_capable_light("H7067", OUTDOOR_LAMP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H7069", OUTDOOR_LAMP).with_color_temp_range(2700, 6500),
-        Quirk::lan_api_capable_light("H706A", OUTDOOR_LAMP),
+        // Permanent Outdoor Lights Pro. Group count follows the installed
+        // length; 18 groups verified on a 90-light H706B.
+        Quirk::lan_api_capable_light("H706A", OUTDOOR_LAMP)
+            .with_local_segments(LocalSegmentProtocol::GroupMaskPtReal, 18),
+        Quirk::lan_api_capable_light("H706B", OUTDOOR_LAMP)
+            .with_local_segments(LocalSegmentProtocol::GroupMaskPtReal, 18),
+        Quirk::lan_api_capable_light("H706C", OUTDOOR_LAMP)
+            .with_local_segments(LocalSegmentProtocol::GroupMaskPtReal, 18),
         Quirk::lan_api_capable_light("H7075", WALL_SCONCE),
         Quirk::lan_api_capable_light("H7087", STRING).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H70B1", STRING),

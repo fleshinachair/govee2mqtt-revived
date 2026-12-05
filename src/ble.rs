@@ -1,4 +1,5 @@
 use anyhow::anyhow;
+use anyhow::Context;
 use once_cell::sync::Lazy;
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use serde::{Deserialize, Deserializer};
@@ -1206,6 +1207,165 @@ pub fn encode_hexa_segment_brightness(
     ]))
 }
 
+/// Largest group count the 3-byte group mask of the H706 family can address.
+pub const GROUP_MASK_MAX_GROUPS: u32 = 24;
+
+/// Build the little-endian group bitmask used by the Govee permanent outdoor
+/// lights (H706A/B/C): bit `n` selects group `n` (0-based). Verified on an
+/// H706B with 18 groups of 5 lights.
+pub fn build_group_mask(groups: &[u32]) -> anyhow::Result<u32> {
+    anyhow::ensure!(!groups.is_empty(), "at least one group index is required");
+    let mut mask = 0u32;
+    for &group in groups {
+        anyhow::ensure!(
+            group < GROUP_MASK_MAX_GROUPS,
+            "group index {group} out of range 0..{GROUP_MASK_MAX_GROUPS}"
+        );
+        mask |= 1 << group;
+    }
+    Ok(mask)
+}
+
+/// Group colour for the H706 family: `33 05 15 01 R G B 00 00 00 00 00 <mask, 4 bytes LE>`.
+pub fn encode_group_rgb(groups: &[u32], r: u8, g: u8, b: u8) -> anyhow::Result<Base64HexBytes> {
+    let mask = build_group_mask(groups)?.to_le_bytes();
+    let mut data = vec![0x33, 0x05, 0x15, 0x01, r, g, b, 0, 0, 0, 0, 0];
+    data.extend_from_slice(&mask);
+    Ok(Base64HexBytes::with_bytes(data))
+}
+
+/// Group brightness for the H706 family: `33 05 15 02 <percent> <mask, 3 bytes LE>`.
+pub fn encode_group_brightness(groups: &[u32], percent: u8) -> anyhow::Result<Base64HexBytes> {
+    let mask = build_group_mask(groups)?.to_le_bytes();
+    Ok(Base64HexBytes::with_bytes(vec![
+        0x33,
+        0x05,
+        0x15,
+        0x02,
+        percent.min(100),
+        mask[0],
+        mask[1],
+        mask[2],
+    ]))
+}
+
+/// RGB white point that the Govee app pairs with a colour temperature.
+/// The two ends are the values the app stores for 2200 K and 6500 K;
+/// values in between are blended linearly.
+pub fn white_point_for_kelvin(kelvin: u32) -> [u8; 3] {
+    const WARM: [u8; 3] = [0xff, 0x98, 0x29];
+    const COOL: [u8; 3] = [0xff, 0xf9, 0xfb];
+    let t = (kelvin.clamp(2200, 6500) - 2200) as f32 / 4300.0;
+    let mut out = [0u8; 3];
+    for i in 0..3 {
+        out[i] = (WARM[i] as f32 + (COOL[i] as f32 - WARM[i] as f32) * t).round() as u8;
+    }
+    out
+}
+
+/// Group colour temperature for the H706 family, using the real white LEDs:
+/// `33 05 15 01 00 00 00 <K hi> <K lo> <white point RGB> <mask, 3 bytes LE>`.
+/// The RGB part must be zero; with `ff ff ff` the strip shows plain RGB white.
+pub fn encode_group_white(groups: &[u32], kelvin: u32) -> anyhow::Result<Base64HexBytes> {
+    let mask = build_group_mask(groups)?.to_le_bytes();
+    let kelvin = kelvin.clamp(2000, 9000) as u16;
+    let [kh, kl] = kelvin.to_be_bytes();
+    let [wr, wg, wb] = white_point_for_kelvin(kelvin as u32);
+    Ok(Base64HexBytes::with_bytes(vec![
+        0x33, 0x05, 0x15, 0x01, 0, 0, 0, kh, kl, wr, wg, wb, mask[0], mask[1], mask[2],
+    ]))
+}
+
+/// A per-light picture ("graffiti" DIY) for strips such as the H706 family.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PixelPicture {
+    /// Number of lights on the strip
+    pub light_count: u16,
+    /// Each colour with the 0-based light indices that show it
+    pub colors: Vec<([u8; 3], Vec<u16>)>,
+    /// Colour shown by every light that is not listed
+    pub background: [u8; 3],
+    /// 0 = still; larger values make the picture run along the strip
+    pub speed: u8,
+    /// Picture brightness, 0-100
+    pub brightness: u8,
+}
+
+/// Encode a [`PixelPicture`] as the frames the Govee app sends:
+/// an `a3` multi-packet of type 3 carrying
+/// `09 <speed> <brightness> <bg R G B> <n colours> (<n> R G B <index>...)...`,
+/// then the activation frame `33 05 0a 52 00 03`.
+///
+/// Every light is listed (unlisted ones as black, which shows the background),
+/// because the strip ignores a picture that fits in one frame.
+pub fn encode_pixel_picture(picture: &PixelPicture) -> anyhow::Result<Base64HexBytes> {
+    anyhow::ensure!(
+        picture.light_count > 0 && picture.light_count <= 256,
+        "light count {} is out of range 1..=256",
+        picture.light_count
+    );
+    let mut used = vec![false; picture.light_count as usize];
+    let mut groups: Vec<([u8; 3], Vec<u8>)> = vec![];
+    for (color, lights) in &picture.colors {
+        let mut indices = vec![];
+        for &light in lights {
+            anyhow::ensure!(
+                light < picture.light_count,
+                "light index {light} is out of range 0..{}",
+                picture.light_count
+            );
+            if !used[light as usize] {
+                used[light as usize] = true;
+                indices.push(light as u8);
+            }
+        }
+        if !indices.is_empty() {
+            groups.push((*color, indices));
+        }
+    }
+    let rest: Vec<u8> = (0..picture.light_count)
+        .filter(|&i| !used[i as usize])
+        .map(|i| i as u8)
+        .collect();
+    if !rest.is_empty() {
+        groups.push(([0, 0, 0], rest));
+    }
+    anyhow::ensure!(groups.len() <= 255, "too many colours in one picture");
+
+    let [br, bg, bb] = picture.background;
+    let mut body = vec![0x09, picture.speed, picture.brightness.min(100), br, bg, bb];
+    body.push(groups.len() as u8);
+    for (color, indices) in &groups {
+        anyhow::ensure!(indices.len() <= 255, "too many lights for one colour");
+        body.push(indices.len() as u8);
+        body.extend_from_slice(color);
+        body.extend_from_slice(indices);
+    }
+
+    // a3 framing: header `a3 00 01 <frame count> 03`, then `a3 <n>`, last `a3 ff`.
+    let mut stream = vec![0xa3, 0x00, 0x01, 0x00, 0x03];
+    let mut frame_index = 0u8;
+    let mut last_index_pos = 1;
+    for byte in body {
+        if stream.len() % 19 == 0 {
+            frame_index = frame_index.checked_add(1).context("picture is too long")?;
+            stream.push(0xa3);
+            last_index_pos = stream.len();
+            stream.push(frame_index);
+        }
+        stream.push(byte);
+    }
+    stream[last_index_pos] = 0xff;
+    stream[3] = frame_index + 1;
+
+    let mut frames = vec![];
+    for chunk in stream.chunks(19) {
+        frames.extend(finish(chunk.to_vec()));
+    }
+    frames.extend(finish(vec![0x33, 0x05, 0x0a, 0x52, 0x00, 0x03]));
+    Ok(Base64HexBytes(HexBytes(frames)))
+}
+
 impl DecodePacketParam for bool {
     fn decode_param<'a>(&mut self, data: &'a [u8]) -> anyhow::Result<&'a [u8]> {
         let mut byte = 0u8;
@@ -1235,6 +1395,75 @@ impl GoveeBlePacket {}
 
 #[cfg(test)]
 mod test {
+    fn hex_of(bytes: &Base64HexBytes) -> String {
+        bytes.0 .0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Frames verified on an H706B on 2026-11-30 (warm and cool group white).
+    #[test]
+    fn h706_group_white_matches_hardware_frames() {
+        assert_eq!(
+            hex_of(&encode_group_white(&[0], 2200).unwrap()),
+            "330515010000000898ff982901000000000000fd"
+        );
+        assert_eq!(
+            hex_of(&encode_group_white(&[1], 6500).unwrap()),
+            "330515010000001964fff9fb02000000000000a0"
+        );
+    }
+
+    #[test]
+    fn h706_group_rgb_matches_hardware_frame() {
+        let groups: Vec<u32> = (0..15).collect();
+        assert_eq!(
+            hex_of(&encode_group_rgb(&groups, 0, 0xff, 0).unwrap()),
+            "3305150100ff000000000000ff7f00000000005d"
+        );
+    }
+
+    #[test]
+    fn h706_group_mask_rejects_out_of_range() {
+        assert!(build_group_mask(&[24]).is_err());
+        assert!(build_group_mask(&[]).is_err());
+        assert_eq!(build_group_mask(&[0, 17]).unwrap(), 0x2_0001);
+    }
+
+    #[test]
+    fn white_point_ends_match_the_app() {
+        assert_eq!(white_point_for_kelvin(2200), [0xff, 0x98, 0x29]);
+        assert_eq!(white_point_for_kelvin(6500), [0xff, 0xf9, 0xfb]);
+        assert_eq!(white_point_for_kelvin(1000), [0xff, 0x98, 0x29]);
+    }
+
+    /// The frames the HA test tool sent on 2026-11-30: lights 0 and 2 purple,
+    /// everything else black, still, full brightness, near-black background.
+    #[test]
+    fn h706_pixel_picture_matches_hardware_frames() {
+        let picture = PixelPicture {
+            light_count: 90,
+            colors: vec![([0xff, 0x00, 0xff], vec![0, 2])],
+            background: [1, 1, 1],
+            speed: 0,
+            brightness: 100,
+        };
+        assert_eq!(
+            hex_of(&encode_pixel_picture(&picture).unwrap()),
+            "a3000107030900640101010202ff00ff00025890a30100000001030405060708090a0b0c0d0e0fa0a302101112131415161718191a1b1c1d1e1f2081a3032122232425262728292a2b2c2d2e2f303181a30432333435363738393a3b3c3d3e3f404142e5a305434445464748494a4b4c4d4e4f50515253e5a3ff54555657585900000000000000000000005d33050a520003000000000000000000000000006d"
+        );
+    }
+
+    #[test]
+    fn pixel_picture_rejects_bad_indices() {
+        let picture = PixelPicture {
+            light_count: 10,
+            colors: vec![([1, 2, 3], vec![10])],
+            background: [0, 0, 0],
+            speed: 0,
+            brightness: 100,
+        };
+        assert!(encode_pixel_picture(&picture).is_err());
+    }
+
     use super::*;
 
     #[test]

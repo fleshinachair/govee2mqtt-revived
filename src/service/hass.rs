@@ -4,8 +4,9 @@ use crate::hass_mqtt::command_routes::{
     FAN_SET_PERCENTAGE_ROUTE, HUMIDIFIER_SET_MODE_ROUTE, HUMIDIFIER_SET_TARGET_ROUTE,
     LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE, MUSIC_SENSITIVITY_CLEAR_ROUTE,
     MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE, ONECLICK_ROUTE, PURGE_CACHES_ROUTE,
-    REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_MODE_SCENE_ROUTE,
-    SET_MUSIC_PALETTE_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
+    REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_GROUP_WHITE_ROUTE,
+    SET_MODE_SCENE_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE, SET_TEMPERATURE_ROUTE,
+    SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -96,6 +97,8 @@ macro_rules! mqtt_routes {
             FAN_COMMAND_ROUTE => crate::hass_mqtt::fan::mqtt_fan_command,
             ENERGY_COUNTER_ROUTE => mqtt_energy_counter,
             AUTO_STOP_ROUTE => crate::hass_mqtt::switch::mqtt_set_auto_stop,
+            SET_PIXELS_ROUTE => mqtt_set_pixels,
+            SET_GROUP_WHITE_ROUTE => mqtt_set_group_white,
         }
     };
 }
@@ -879,6 +882,124 @@ fn music_palette_frames(
 
 fn default_music_sensitivity() -> u8 {
     crate::platform_api::DEFAULT_MUSIC_SENSITIVITY
+}
+
+/// Parse `"1-3,7"` style 1-based ranges into 0-based indices below `limit`.
+fn parse_one_based_ranges(spec: &str, limit: u32) -> anyhow::Result<Vec<u32>> {
+    let mut out = vec![];
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => (part, part),
+        };
+        let a: u32 = a
+            .parse()
+            .with_context(|| format!("bad number in {part:?}"))?;
+        let b: u32 = b
+            .parse()
+            .with_context(|| format!("bad number in {part:?}"))?;
+        anyhow::ensure!(
+            a >= 1 && a <= b && b <= limit,
+            "range {part:?} is outside 1..={limit}"
+        );
+        out.extend((a - 1)..b);
+    }
+    anyhow::ensure!(!out.is_empty(), "no positions given in {spec:?}");
+    Ok(out)
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct SetPixelsCommand {
+    /// `"1-3:ff0000,5:#00ff00"`: 1-based light numbers, like the Govee app
+    leds: String,
+    #[serde(default)]
+    background: Option<String>,
+    #[serde(default)]
+    speed: Option<u8>,
+    #[serde(default)]
+    brightness: Option<u8>,
+}
+
+fn build_pixel_picture(
+    command: &SetPixelsCommand,
+    light_count: u16,
+) -> anyhow::Result<crate::ble::PixelPicture> {
+    let mut colors = vec![];
+    for part in command
+        .leds
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let (range, color) = part
+            .rsplit_once(':')
+            .with_context(|| format!("expected LIGHTS:RRGGBB, got {part:?}"))?;
+        let lights = parse_one_based_ranges(range, light_count as u32)?
+            .into_iter()
+            .map(|i| i as u16)
+            .collect();
+        colors.push((crate::music::parse_hex_color(color.trim())?, lights));
+    }
+    Ok(crate::ble::PixelPicture {
+        light_count,
+        colors,
+        background: match &command.background {
+            Some(text) => crate::music::parse_hex_color(text.trim())?,
+            None => [0, 0, 0],
+        },
+        speed: command.speed.unwrap_or(0),
+        brightness: command.brightness.unwrap_or(100),
+    })
+}
+
+/// `gv2mqtt/<id>/set-pixels` with a JSON payload like
+/// `{"leds": "1-3:ff0000,5:00ff00", "background": "000000", "speed": 0}`.
+///
+/// Sends a per-light picture over LAN to the permanent outdoor lights
+/// (H706A/B/C). Lights not listed show the background colour.
+async fn mqtt_set_pixels(
+    Payload(payload): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let command: SetPixelsCommand = serde_json::from_str(&payload)
+        .with_context(|| format!("parsing set-pixels payload {payload:?}"))?;
+    let device = state.resolve_device_for_control(&id).await?;
+    let light_count = crate::service::state::State::light_count_for(&device)
+        .with_context(|| format!("light count of {device} is unknown"))?;
+    let picture = build_pixel_picture(&command, light_count)?;
+    state.device_set_pixel_picture(&device, &picture).await
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct SetGroupWhiteCommand {
+    /// `"5-8"`: 1-based group numbers
+    groups: String,
+    kelvin: u32,
+}
+
+/// `gv2mqtt/<id>/set-group-white` with a JSON payload like
+/// `{"groups": "5-8", "kelvin": 2700}`.
+///
+/// Turns whole groups to real white (the white LEDs, 2000-9000 K) over LAN
+/// on the permanent outdoor lights (H706A/B/C).
+async fn mqtt_set_group_white(
+    Payload(payload): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let command: SetGroupWhiteCommand = serde_json::from_str(&payload)
+        .with_context(|| format!("parsing set-group-white payload {payload:?}"))?;
+    let device = state.resolve_device_for_control(&id).await?;
+    let group_count = device
+        .supports_segmented_rgb()
+        .map(|range| range.end)
+        .unwrap_or(crate::ble::GROUP_MASK_MAX_GROUPS)
+        .min(crate::ble::GROUP_MASK_MAX_GROUPS);
+    let groups = parse_one_based_ranges(&command.groups, group_count)?;
+    state
+        .device_set_group_white(&device, &groups, command.kelvin)
+        .await
 }
 
 fn music_palette_enabled(value: Option<&str>) -> bool {
@@ -1922,6 +2043,8 @@ mod tests {
             ("gv2mqtt/fan/:id/command", "mqtt_fan_command"),
             ("gv2mqtt/energy/:id/counter", "mqtt_energy_counter"),
             ("gv2mqtt/:id/set-auto-stop", "mqtt_set_auto_stop"),
+            ("gv2mqtt/:id/set-pixels", "mqtt_set_pixels"),
+            ("gv2mqtt/:id/set-group-white", "mqtt_set_group_white"),
         ];
 
         assert_eq!(MQTT_ROUTE_PAIRINGS.len(), EXPECTED.len());
@@ -2947,6 +3070,31 @@ mod broker_tls_test {
 
 #[cfg(test)]
 mod late_device_test {
+    #[test]
+    fn one_based_ranges_parse() {
+        assert_eq!(
+            parse_one_based_ranges("1-3, 5", 10).unwrap(),
+            vec![0, 1, 2, 4]
+        );
+        assert!(parse_one_based_ranges("0-2", 10).is_err());
+        assert!(parse_one_based_ranges("9-11", 10).is_err());
+        assert!(parse_one_based_ranges("", 10).is_err());
+    }
+
+    #[test]
+    fn pixel_command_builds_picture() {
+        let command: SetPixelsCommand = serde_json::from_str(
+            r##"{"leds":"1-3:ff0000,5:#00ff00","background":"010203","speed":0}"##,
+        )
+        .unwrap();
+        let picture = build_pixel_picture(&command, 90).unwrap();
+        assert_eq!(picture.colors[0], ([0xff, 0, 0], vec![0, 1, 2]));
+        assert_eq!(picture.colors[1], ([0, 0xff, 0], vec![4]));
+        assert_eq!(picture.background, [1, 2, 3]);
+        assert_eq!(picture.brightness, 100);
+        assert!(build_pixel_picture(&command, 4).is_err());
+    }
+
     use super::*;
     use crate::lan_api::LanDevice;
     use crate::service::state::{SceneCatalogCache, State as ServiceState};

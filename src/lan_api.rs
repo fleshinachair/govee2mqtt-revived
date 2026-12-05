@@ -575,6 +575,36 @@ impl LanDevice {
         self.send_segments_brightness(&[segment], percent).await
     }
 
+    /// Group colour for the H706 family (group bitmask frame).
+    pub async fn send_groups_rgb(&self, groups: &[u32], color: DeviceColor) -> anyhow::Result<()> {
+        let encoded = crate::ble::encode_group_rgb(groups, color.r, color.g, color.b)?.base64();
+        self.send_real(encoded).await
+    }
+
+    /// Group brightness for the H706 family (group bitmask frame).
+    pub async fn send_groups_brightness(&self, groups: &[u32], percent: u8) -> anyhow::Result<()> {
+        let encoded = crate::ble::encode_group_brightness(groups, percent)?.base64();
+        self.send_real(encoded).await
+    }
+
+    /// Group colour temperature on the real white LEDs of the H706 family.
+    pub async fn send_groups_white(&self, groups: &[u32], kelvin: u32) -> anyhow::Result<()> {
+        let encoded = crate::ble::encode_group_white(groups, kelvin)?.base64();
+        self.send_real(encoded).await
+    }
+
+    /// Per-light picture. The strip ignores the first picture after a colour
+    /// or white change, so the same frames go out twice.
+    pub async fn send_pixel_picture(
+        &self,
+        picture: &crate::ble::PixelPicture,
+    ) -> anyhow::Result<()> {
+        let encoded = crate::ble::encode_pixel_picture(picture)?.base64();
+        self.send_real(encoded.clone()).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        self.send_real(encoded).await
+    }
+
     pub async fn send_color_temperature_kelvin(
         &self,
         color_temperature_kelvin: u32,

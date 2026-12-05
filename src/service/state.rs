@@ -579,7 +579,8 @@ impl State {
         if let Some(client) = self.get_platform_client().await {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} light {instance_name} state");
-                client.set_toggle_state(info, instance_name, on).await?;
+                let result = client.set_toggle_state(info, instance_name, on).await?;
+                self.apply_platform_control_result(device, &result).await;
                 return Ok(());
             }
         }
@@ -612,7 +613,8 @@ impl State {
         if let Some(client) = self.get_platform_client().await {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} power state");
-                client.set_power_state(info, on).await?;
+                let result = client.set_power_state(info, on).await?;
+                self.apply_platform_control_result(device, &result).await;
                 return Ok(());
             }
         }
@@ -922,6 +924,15 @@ impl State {
                 lan_dev.send_segment_rgb(segment, color).await?;
                 return Ok(());
             }
+            if device.local_segment_protocol()
+                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
+                && segment < crate::ble::GROUP_MASK_MAX_GROUPS
+            {
+                let color = crate::lan_api::DeviceColor { r, g, b };
+                log::info!("Using LAN API to set {device} group {segment} color");
+                lan_dev.send_groups_rgb(&[segment], color).await?;
+                return Ok(());
+            }
         }
 
         if let Some(client) = self.get_platform_client().await {
@@ -960,6 +971,16 @@ impl State {
                 }
                 return Ok(());
             }
+            if device.local_segment_protocol()
+                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
+                && segment < crate::ble::GROUP_MASK_MAX_GROUPS
+            {
+                log::info!(
+                    "Using LAN API to set {device} group {segment} brightness to {percent}%"
+                );
+                lan_dev.send_groups_brightness(&[segment], percent).await?;
+                return Ok(());
+            }
         }
 
         if let Some(client) = self.get_platform_client().await {
@@ -973,6 +994,73 @@ impl State {
         }
 
         anyhow::bail!("Unable to control segment {segment} brightness for {device}");
+    }
+
+    /// Real white on whole groups (H706 family), over LAN.
+    pub async fn device_set_group_white(
+        self: &Arc<Self>,
+        device: &Device,
+        groups: &[u32],
+        kelvin: u32,
+    ) -> anyhow::Result<()> {
+        let lan_dev = device
+            .lan_device
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("{device} is not reachable over LAN"))?;
+        anyhow::ensure!(
+            device.local_segment_protocol()
+                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal),
+            "{device} has no known local group protocol"
+        );
+        log::info!("Using LAN API to set {device} groups {groups:?} to {kelvin}K white");
+        lan_dev.send_groups_white(groups, kelvin).await?;
+        // Like a per-segment colour, group white ends any scene.
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_active_scene(None);
+        Ok(())
+    }
+
+    /// A per-light picture (H706 family), over LAN.
+    pub async fn device_set_pixel_picture(
+        self: &Arc<Self>,
+        device: &Device,
+        picture: &crate::ble::PixelPicture,
+    ) -> anyhow::Result<()> {
+        let lan_dev = device
+            .lan_device
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("{device} is not reachable over LAN"))?;
+        anyhow::ensure!(
+            device.local_segment_protocol()
+                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal),
+            "{device} has no known per-light picture protocol"
+        );
+        log::info!(
+            "Using LAN API to send {device} a picture of {} lights",
+            picture.light_count
+        );
+        lan_dev.send_pixel_picture(picture).await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_active_scene(None);
+        Ok(())
+    }
+
+    /// Number of lights, from the account (`ic`), else 5 per group.
+    pub fn light_count_for(device: &Device) -> Option<u16> {
+        if let Some(ic) = device
+            .undoc_device_info
+            .as_ref()
+            .and_then(|info| info.entry.device_ext.device_settings.ic)
+            .filter(|&ic| ic > 0 && ic <= 256)
+        {
+            return Some(ic as u16);
+        }
+        device
+            .supports_segmented_rgb()
+            .map(|range| (range.len() as u16).saturating_mul(5))
+            .filter(|&n| n > 0)
     }
 
     pub async fn poll_after_control(self: &Arc<Self>, id: String) {
@@ -996,11 +1084,44 @@ impl State {
         // by the platform API isn't guaranteed to be
         // coherent with the command we just issued
         // right away :-/
-        sleep(Duration::from_secs(5)).await;
+        // If the state still contradicts a command the Platform API just
+        // accepted, poll again a little later (wez/govee2mqtt#695).
+        for delay in [5u64, 10, 15] {
+            sleep(Duration::from_secs(delay)).await;
+            let Some(device) = self.device_by_id(&id).await else {
+                return;
+            };
+            log::info!("Polling {device} to get latest state after control");
+            if let Err(err) = self.poll_platform_api(&device).await {
+                log::error!("Polling {device} failed: {err:#}");
+                return;
+            }
+            match self.device_by_id(&id).await {
+                Some(device) if device.has_pending_platform_control() => continue,
+                _ => return,
+            }
+        }
+    }
 
-        log::info!("Polling {device} to get latest state after control");
-        if let Err(err) = self.poll_platform_api(&device).await {
-            log::error!("Polling {device} failed: {err:#}");
+    /// When the Platform API reports a control request as successful,
+    /// report the new state to hass at once. Otherwise the hass toggle
+    /// flips back while we wait for the follow-up poll.
+    async fn apply_platform_control_result(
+        self: &Arc<Self>,
+        device: &Device,
+        result: &crate::platform_api::ControlDeviceResponseCapability,
+    ) {
+        if result.state.pointer("/status").and_then(|s| s.as_str()) != Some("success") {
+            return;
+        }
+        let applied = self
+            .device_mut(&device.sku, &device.id)
+            .await
+            .apply_platform_control(&result.instance, result.value.clone());
+        if applied {
+            if let Err(err) = self.notify_of_state_change(&device.id).await {
+                log::error!("Failed to report control result for {device}: {err:#}");
+            }
         }
     }
 

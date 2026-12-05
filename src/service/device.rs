@@ -80,6 +80,19 @@ fn with_segment_count(
     }
 }
 
+/// A control request the Platform API reported as successful
+#[derive(Clone, Debug)]
+pub struct PendingPlatformControl {
+    pub instance: String,
+    pub value: serde_json::Value,
+    pub issued: DateTime<Utc>,
+}
+
+/// How long a successful control request wins over a contradicting poll.
+/// The Platform API state can lag a control request by several seconds
+/// (wez/govee2mqtt#695).
+const PENDING_CONTROL_WINDOW_SECS: i64 = 25;
+
 #[derive(Default, Clone, Debug)]
 pub struct Device {
     pub sku: String,
@@ -98,6 +111,10 @@ pub struct Device {
 
     pub http_device_state: Option<HttpDeviceState>,
     pub last_http_device_state_update: Option<DateTime<Utc>>,
+
+    /// A control request the Platform API accepted that its state endpoint
+    /// may not show yet (see `apply_platform_control`)
+    pub pending_platform_control: Option<PendingPlatformControl>,
 
     pub undoc_device_info: Option<UndocDeviceInfo>,
     pub last_undoc_device_info_update: Option<DateTime<Utc>>,
@@ -567,10 +584,69 @@ impl Device {
         self.last_http_device_update.replace(Utc::now());
     }
 
-    pub fn set_http_device_state(&mut self, state: HttpDeviceState) {
+    pub fn set_http_device_state(&mut self, mut state: HttpDeviceState) {
+        if let Some(pending) = self.pending_platform_control.clone() {
+            let fresh = Utc::now()
+                .signed_duration_since(pending.issued)
+                .num_seconds()
+                < PENDING_CONTROL_WINDOW_SECS;
+            let cap = state
+                .capabilities
+                .iter_mut()
+                .find(|c| c.instance.eq_ignore_ascii_case(&pending.instance));
+            match cap {
+                Some(cap) if fresh && cap.state.pointer("/value") != Some(&pending.value) => {
+                    // Stale: keep showing the value the control request set
+                    log::info!(
+                        "Platform API state for {} {} lags the last command; keeping {}",
+                        self.id,
+                        pending.instance,
+                        pending.value
+                    );
+                    cap.state = serde_json::json!({ "value": pending.value });
+                }
+                _ => {
+                    self.pending_platform_control.take();
+                }
+            }
+        }
         self.http_device_state.replace(state);
         self.last_http_device_state_update.replace(Utc::now());
         self.clear_scene_if_light_powered_off(self.compute_http_device_state());
+    }
+
+    /// Apply a control request that the Platform API reported as
+    /// successful to the cached Platform API state, so the new state is
+    /// reported at once instead of after the follow-up poll. Returns true
+    /// when the cached state changed.
+    pub fn apply_platform_control(&mut self, instance: &str, value: serde_json::Value) -> bool {
+        let Some(state) = self.http_device_state.as_mut() else {
+            return false;
+        };
+        let Some(cap) = state
+            .capabilities
+            .iter_mut()
+            .find(|c| c.instance.eq_ignore_ascii_case(instance))
+        else {
+            return false;
+        };
+        cap.state = serde_json::json!({ "value": value.clone() });
+        self.last_http_device_state_update.replace(Utc::now());
+        self.pending_platform_control
+            .replace(PendingPlatformControl {
+                instance: instance.to_string(),
+                value,
+                issued: Utc::now(),
+            });
+        true
+    }
+
+    /// True while a recent control request still waits for the Platform
+    /// API state to agree with it
+    pub fn has_pending_platform_control(&self) -> bool {
+        self.pending_platform_control.as_ref().is_some_and(|p| {
+            Utc::now().signed_duration_since(p.issued).num_seconds() < PENDING_CONTROL_WINDOW_SECS
+        })
     }
 
     pub fn set_undoc_device_info(
@@ -1100,6 +1176,26 @@ impl Device {
     }
 
     fn reported_segments(&self) -> Option<std::ops::Range<u32>> {
+        // The permanent outdoor lights size their groups by installed length.
+        // The account knows the real count; the Platform API range does not
+        // (it reports 15 or 24 on a 90-light H706B that has 18 groups).
+        // Only the account's count wins here, and only when the strip is
+        // controlled over LAN: the Platform API cannot address more groups
+        // than its own range. Without an account count the normal order
+        // below applies, and `segment_counts` can correct any strip.
+        if self.lan_device.is_some()
+            && self.local_segment_protocol() == Some(LocalSegmentProtocol::GroupMaskPtReal)
+        {
+            if let Some(count) = self
+                .undoc_device_info
+                .as_ref()
+                .and_then(|info| info.entry.device_ext.device_settings.segment_count)
+                .filter(|&count| count > 0 && count <= crate::ble::GROUP_MASK_MAX_GROUPS)
+            {
+                return Some(0..count);
+            }
+        }
+
         if let Some(range) = self
             .http_device_info
             .as_ref()
@@ -1124,6 +1220,48 @@ impl Device {
 
 #[cfg(test)]
 mod test {
+    fn power_state(value: u32) -> HttpDeviceState {
+        serde_json::from_value(serde_json::json!({
+            "sku": "H605C",
+            "device": "AA:BB:CC:DD:EE:FF:42:2A",
+            "capabilities": [
+                {"type": "devices.capabilities.online", "instance": "online", "state": {"value": true}},
+                {"type": "devices.capabilities.on_off", "instance": "powerSwitch", "state": {"value": value}}
+            ]
+        }))
+        .unwrap()
+    }
+
+    /// wez/govee2mqtt#695
+    #[test]
+    fn platform_control_shows_at_once_and_survives_a_stale_poll() {
+        let mut device = Device::new("H605C", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_http_device_state(power_state(0));
+        assert!(!device.compute_http_device_state().unwrap().on);
+
+        assert!(device.apply_platform_control("powerSwitch", serde_json::json!(1)));
+        assert!(device.compute_http_device_state().unwrap().on);
+        assert!(device.has_pending_platform_control());
+
+        // A poll that still reports the old value does not undo the command
+        device.set_http_device_state(power_state(0));
+        assert!(device.compute_http_device_state().unwrap().on);
+        assert!(device.has_pending_platform_control());
+
+        // A poll that agrees clears the pending command
+        device.set_http_device_state(power_state(1));
+        assert!(!device.has_pending_platform_control());
+        device.set_http_device_state(power_state(0));
+        assert!(!device.compute_http_device_state().unwrap().on);
+    }
+
+    #[test]
+    fn platform_control_without_cached_state_is_ignored() {
+        let mut device = Device::new("H605C", "AA:BB:CC:DD:EE:FF:42:2A");
+        assert!(!device.apply_platform_control("powerSwitch", serde_json::json!(1)));
+        assert!(!device.has_pending_platform_control());
+    }
+
     /// wez/govee2mqtt#672
     #[test]
     fn sensor_poll_interval_is_bounded() {
@@ -1747,6 +1885,90 @@ mod test {
         // A new reply brings it back
         device.last_lan_device_status_update = Some(much_later);
         assert!(!device.lan_stopped_answering(much_later));
+    }
+
+    #[test]
+    fn permanent_lights_take_the_account_group_count_only_over_lan() {
+        let platform = || -> HttpDeviceInfo {
+            serde_json::from_value(serde_json::json!({
+                "sku": "H706B",
+                "device": "AA:BB:CC:DD:EE:FF:70:6B",
+                "deviceName": "Strip",
+                "type": "devices.types.light",
+                "capabilities": [{
+                    "type": "devices.capabilities.segment_color_setting",
+                    "instance": "segmentedColorRgb",
+                    "parameters": {
+                        "dataType": "STRUCT",
+                        "fields": [{
+                            "fieldName": "segment",
+                            "dataType": "Array",
+                            "elementType": "INTEGER",
+                            "size": {"min": 1, "max": 15},
+                            "elementRange": {"min": 0, "max": 14},
+                            "required": true
+                        }]
+                    }
+                }]
+            }))
+            .unwrap()
+        };
+        let account = |settings: &str| -> crate::undoc_api::DeviceEntry {
+            serde_json::from_value(serde_json::json!({
+                "attributesId": 0,
+                "device": "AA:BB:CC:DD:EE:FF:70:6B",
+                "deviceExt": {
+                    "deviceSettings": settings,
+                    "extResources": "{}",
+                    "lastDeviceData": "{}"
+                },
+                "deviceName": "Strip",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "H706B",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "",
+                "versionSoft": ""
+            }))
+            .unwrap()
+        };
+        let lan = || LanDevice {
+            ip: "192.0.2.10".parse().unwrap(),
+            device: "AA:BB:CC:DD:EE:FF:70:6B".to_string(),
+            sku: "H706B".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        };
+
+        // Cloud only: the Platform API range, even when the account knows more
+        let mut cloud = Device::new("H706B", "AA:BB:CC:DD:EE:FF:70:6B");
+        cloud.http_device_info = Some(platform());
+        cloud.set_undoc_device_info(account(r#"{"segmentCount": 20}"#), None);
+        assert_eq!(cloud.reported_segments(), Some(0..15));
+
+        // LAN with the account count: the account wins
+        let mut local = Device::new("H706B", "AA:BB:CC:DD:EE:FF:70:6B");
+        local.http_device_info = Some(platform());
+        local.set_undoc_device_info(account(r#"{"segmentCount": 20}"#), None);
+        local.set_lan_device(lan());
+        assert_eq!(local.reported_segments(), Some(0..20));
+
+        // LAN with no account count: no fixed count, the Platform API range stays
+        let mut no_count = Device::new("H706B", "AA:BB:CC:DD:EE:FF:70:6B");
+        no_count.http_device_info = Some(platform());
+        no_count.set_undoc_device_info(account("{}"), None);
+        no_count.set_lan_device(lan());
+        assert_eq!(no_count.reported_segments(), Some(0..15));
+
+        // An odd account value is ignored, not fatal
+        let mut odd = Device::new("H706B", "AA:BB:CC:DD:EE:FF:70:6B");
+        odd.http_device_info = Some(platform());
+        odd.set_undoc_device_info(account(r#"{"segmentCount": -1}"#), None);
+        odd.set_lan_device(lan());
+        assert_eq!(odd.reported_segments(), Some(0..15));
     }
 
     #[test]
