@@ -17,7 +17,7 @@ use crate::undoc_api::{DeviceEntry, GoveeUndocumentedApi};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{
@@ -60,9 +60,10 @@ pub struct State {
     iot_client: Mutex<Option<IotClient>>,
     hass_client: Mutex<Option<HassClient>>,
     hass_discovery_prefix: Mutex<String>,
-    /// The devices that Home Assistant has been told about.
+    /// The devices that Home Assistant has been told about, each with whether
+    /// the Platform API had described it by then.
     /// None until the first registration.
-    announced_device_ids: Mutex<Option<HashSet<String>>>,
+    announced_devices: Mutex<Option<HashMap<String, bool>>>,
     temperature_scale: Mutex<TemperatureScale>,
 }
 
@@ -275,18 +276,32 @@ impl State {
         None
     }
 
-    pub async fn note_announced_devices(&self, ids: impl IntoIterator<Item = String>) {
-        self.announced_device_ids
+    pub async fn note_announced_devices(&self, devices: &[Device]) {
+        self.announced_devices
             .lock()
             .await
-            .get_or_insert_with(HashSet::new)
-            .extend(ids);
+            .get_or_insert_with(HashMap::new)
+            .extend(
+                devices
+                    .iter()
+                    .map(|d| (d.id.clone(), d.http_device_info.is_some())),
+            );
     }
 
-    /// Devices that turned up after Home Assistant was told about the others.
+    pub async fn was_announced(&self, id: &str) -> bool {
+        self.announced_devices
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|announced| announced.contains_key(id))
+    }
+
+    /// Devices that Home Assistant needs to hear about: those that turned up
+    /// after it was told about the others, and those the Platform API has only
+    /// described since, such as a light added to the account while running.
     /// Empty before the first registration, which covers all of them.
     pub async fn unannounced_devices(&self) -> Vec<Device> {
-        let announced = self.announced_device_ids.lock().await;
+        let announced = self.announced_devices.lock().await;
         let Some(announced) = announced.as_ref() else {
             return vec![];
         };
@@ -294,7 +309,13 @@ impl State {
             .lock()
             .await
             .values()
-            .filter(|d| d.is_announceable() && !announced.contains(&d.id))
+            .filter(|d| {
+                d.is_announceable()
+                    && match announced.get(&d.id) {
+                        None => true,
+                        Some(described) => !described && d.http_device_info.is_some(),
+                    }
+            })
             .cloned()
             .collect()
     }

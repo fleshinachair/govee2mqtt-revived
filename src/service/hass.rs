@@ -486,41 +486,43 @@ pub struct HassClient {
 impl HassClient {
     async fn register_with_hass(&self, state: &StateHandle) -> anyhow::Result<()> {
         // Taken first: a device that appears while we work is picked up later
-        let known: Vec<String> = state
+        let known: Vec<ServiceDevice> = state
             .devices()
             .await
             .into_iter()
             .filter(|d| d.is_announceable())
-            .map(|d| d.id)
             .collect();
         let entities = enumerate_all_entites(state).await?;
 
         // Register the configs
         log::trace!("register_with_hass: register entities");
         entities.publish_config(state, self).await?;
-        state.note_announced_devices(known).await;
+        state.note_announced_devices(&known).await;
 
         self.finish_registration(state, &entities).await
     }
 
     /// Tells Home Assistant about devices that turned up after registration,
-    /// such as a light that was slow to answer LAN discovery. Only their own
-    /// configs are published, so that this doesn't bring back entities that
-    /// were deleted for other devices.
+    /// such as a light that was slow to answer LAN discovery, or that the
+    /// Platform API has only now described. Only their own configs are
+    /// published, so that this doesn't bring back entities that were deleted
+    /// for other devices.
     async fn register_late_devices(
         &self,
         state: &StateHandle,
         devices: &[ServiceDevice],
     ) -> anyhow::Result<()> {
         for device in devices {
-            log::info!("Found {device} after startup; adding it to Home Assistant");
+            if state.was_announced(&device.id).await {
+                log::info!("Govee now describes {device}; updating it in Home Assistant");
+            } else {
+                log::info!("Found {device} after startup; adding it to Home Assistant");
+            }
         }
         let mut entities = EntityList::new();
         enumerate_entities_for_devices(devices, state, &mut entities).await;
         entities.publish_config(state, self).await?;
-        state
-            .note_announced_devices(devices.iter().map(|d| d.id.clone()))
-            .await;
+        state.note_announced_devices(devices).await;
 
         self.finish_registration(state, &entities).await
     }
@@ -3232,6 +3234,38 @@ mod late_device_test {
         }
         // Availability is not retained, so new entities need to hear it
         assert!(added.contains(&availability_topic()));
+        assert!(state.unannounced_devices().await.is_empty());
+
+        // fleshinachair/govee2mqtt-revived#14: a light added to the account
+        // while running is on the LAN first and described later
+        let info = serde_json::from_value(serde_json::json!({
+            "sku": "H607C",
+            "device": EARLY_ID,
+            "deviceName": "Porch",
+            "type": "devices.types.light",
+            "capabilities": []
+        }))
+        .unwrap();
+        state
+            .device_mut("H607C", EARLY_ID)
+            .await
+            .set_http_device_info(info);
+        let described = state.unannounced_devices().await;
+        assert_eq!(described.len(), 1);
+        assert_eq!(described[0].id, EARLY_ID);
+        assert!(state.was_announced(EARLY_ID).await);
+
+        client
+            .register_late_devices(&state, &described)
+            .await
+            .unwrap();
+        let updated = drain(&client, &topics).await;
+        let updated_configs = configs(&updated);
+        assert!(!updated_configs.is_empty());
+        for topic in updated_configs {
+            assert!(topic.contains("AABBCCDDEEFF0001"), "unexpected {topic}");
+        }
+        // Once only
         assert!(state.unannounced_devices().await.is_empty());
     }
 }
