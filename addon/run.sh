@@ -24,6 +24,7 @@ wait_for_mqtt() {
   done
 
   bashio::log.error "MQTT broker did not become available after ${max_attempts} attempts"
+  bashio::log.error "If Mosquitto broker is running, restart it, then start this app again. Home Assistant can lose the broker's details after a Supervisor restart."
   return 1
 }
 
