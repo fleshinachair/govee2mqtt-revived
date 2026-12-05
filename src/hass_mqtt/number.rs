@@ -144,6 +144,11 @@ impl EntityInstance for WorkModeNumber {
         self.number.publish(state, client).await
     }
 
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.number.base.unique_id
+    }
+
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
         let state_topic = self
             .number
@@ -312,6 +317,11 @@ impl MusicSensitivityNumber {
 impl EntityInstance for MusicSensitivityNumber {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         self.number.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.number.base.unique_id
     }
 
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {

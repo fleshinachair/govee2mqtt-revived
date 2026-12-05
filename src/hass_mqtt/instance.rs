@@ -13,6 +13,9 @@ use std::sync::Arc;
 pub trait EntityInstance: Send + Sync {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()>;
     async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()>;
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str;
 }
 
 pub async fn publish_entity_config<T: Serialize>(
@@ -90,6 +93,11 @@ impl EntityList {
 
     pub fn len(&self) -> usize {
         self.entities.len()
+    }
+
+    #[cfg(test)]
+    pub fn unique_ids(&self) -> Vec<&str> {
+        self.entities.iter().map(|e| e.unique_id()).collect()
     }
 
     pub async fn publish_config(

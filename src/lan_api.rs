@@ -28,6 +28,35 @@ const CMD_PORT: u16 = 4003;
 /// The multicast group of which govee LAN-API enabled devices are members
 const MULTICAST: IpAddr = IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250));
 
+#[cfg(test)]
+static TEST_CMD_PORTS: once_cell::sync::Lazy<StdMutex<HashMap<String, u16>>> =
+    once_cell::sync::Lazy::new(|| StdMutex::new(HashMap::new()));
+
+/// Redirect `LanDevice::send_request` UDP packets for a specific device ID
+/// to an ephemeral local port during tests.
+#[cfg(test)]
+pub(crate) fn set_test_cmd_port(device_id: impl Into<String>, port: u16) {
+    TEST_CMD_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(device_id.into(), port);
+}
+
+#[cfg(test)]
+fn cmd_port_for_device(device_id: &str) -> u16 {
+    TEST_CMD_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(device_id)
+        .copied()
+        .unwrap_or(CMD_PORT)
+}
+
+#[cfg(not(test))]
+fn cmd_port_for_device(_device_id: &str) -> u16 {
+    CMD_PORT
+}
+
 #[derive(clap::Parser, Debug)]
 pub struct LanDiscoArguments {
     /// Prevent the use of the default multicast broadcast address.
@@ -518,7 +547,8 @@ impl LanDevice {
         log::trace!("LanDevice::send_request to {:?} {msg:?}", self.ip);
         let client = udp_socket_for_target(self.ip).await?;
         let data = serde_json::to_string(&RequestMessage { msg })?;
-        client.send_to(data.as_bytes(), (self.ip, CMD_PORT)).await?;
+        let port = cmd_port_for_device(&self.device);
+        client.send_to(data.as_bytes(), (self.ip, port)).await?;
 
         Ok(())
     }
