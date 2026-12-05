@@ -321,6 +321,72 @@ impl PacketManager {
             background,
         ));
 
+        // 3-zone fixtures (hardware-verified on H2800 FW BLE 1.00.21 / Wi-Fi
+        // 1.01.14): zones 0=ambient, 1=wall_wash, 2=desk (`33 36 <zone> <on>`),
+        // status (`aa 36 <ambient> <wall_wash> <desk>`), and color gradient
+        // (`33 a3 <on>`).
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetElementToggle,
+            SetElementToggle,
+            0x33,
+            0x36,
+            element,
+            on,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            NotifyZoneState,
+            NotifyZoneState,
+            0xaa,
+            0x36,
+            ambient,
+            wall_wash,
+            desk,
+        ));
+
+        all_codecs.push(packet!(
+            &["H2800"],
+            SetGradientToggle,
+            SetGradientToggle,
+            0x33,
+            0xa3,
+            on,
+        ));
+
+        // Hardware-verified on H2800 (FW BLE 1.00.21 / Wi-Fi 1.01.14): toggling
+        // only Gradient ON -> OFF in the Govee app (`33 a3` ACK) flipped
+        // `aa 05 15 <on> <kelvin_hi> <kelvin_lo> 00*13 <xor>` byte 3 from 0x01
+        // to 0x00 while every other status register remained byte-identical;
+        // subsequent segment RGB/brightness writes, recalibration, and power
+        // cycles left byte 3 at 0x00, matching explicit `aa a3` readbacks
+        // (`01` when ON, `00` when OFF). Unsolicited IoT `status` pushes only
+        // include `aa 05 15` (never `aa a3`), so both forms are decoded here.
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |value: &NotifyGradientState| Ok(finish(vec![0xaa, 0xa3, btoi(value.on)])),
+            |data| {
+                let Ok(frame): Result<&[u8; 20], _> = data.try_into() else {
+                    anyhow::bail!("unexpected frame length for NotifyGradientState");
+                };
+                let on = match frame {
+                    [0xaa, 0x05, 0x15, on @ (0 | 1), _kelvin_hi, _kelvin_lo, tail @ .., _xor]
+                        if tail.iter().all(|&b| b == 0) =>
+                    {
+                        *on == 1
+                    }
+                    [0xaa, 0xa3, on @ (0 | 1), tail @ .., _xor] if tail.iter().all(|&b| b == 0) => {
+                        *on == 1
+                    }
+                    _ => anyhow::bail!("unexpected bytes for NotifyGradientState"),
+                };
+                Ok(GoveeBlePacket::NotifyGradientState(NotifyGradientState {
+                    on,
+                }))
+            },
+        ));
+
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
             all_codecs: all_codecs.into_iter().map(Arc::new).collect(),
@@ -1018,6 +1084,67 @@ pub struct NotifyElementState {
     pub background: bool,
 }
 
+/// Platform API instance name for color gradient blending.
+pub const GRADIENT_TOGGLE_INSTANCE: &str = "gradientToggle";
+
+/// Independently switchable zones on 3-zone fixtures such as the H2800
+/// (`33 36 <element> <on>` / `aa 36 <ambient> <wall_wash> <desk>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneToggle {
+    Ambient,
+    WallWash,
+    Desk,
+}
+
+impl ZoneToggle {
+    pub const ALL: [Self; 3] = [Self::Ambient, Self::WallWash, Self::Desk];
+
+    pub fn from_instance(instance: &str) -> Option<Self> {
+        match instance {
+            "ambientLightToggle" => Some(Self::Ambient),
+            "wallWashingLightToggle" => Some(Self::WallWash),
+            "deskLightToggle" => Some(Self::Desk),
+            _ => None,
+        }
+    }
+
+    pub const fn instance(self) -> &'static str {
+        match self {
+            Self::Ambient => "ambientLightToggle",
+            Self::WallWash => "wallWashingLightToggle",
+            Self::Desk => "deskLightToggle",
+        }
+    }
+
+    pub const fn element_index(self) -> u8 {
+        match self {
+            Self::Ambient => 0,
+            Self::WallWash => 1,
+            Self::Desk => 2,
+        }
+    }
+}
+
+/// Reported per-zone power state in `aa 36 <ambient> <wall_wash> <desk>`.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyZoneState {
+    pub ambient: bool,
+    pub wall_wash: bool,
+    pub desk: bool,
+}
+
+/// Toggles color gradient blending (`33 a3 <on>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SetGradientToggle {
+    pub on: bool,
+}
+
+/// Reported gradient blending state (`aa 05 15 <on> ...` or `aa a3 <on>`).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyGradientState {
+    pub on: bool,
+}
+
 /// Electrical readings reported by smart plugs with energy monitoring,
 /// such as the H5086, as part of their IoT status.
 /// The plug doesn't always fill in the checksum, but the packet
@@ -1076,6 +1203,9 @@ pub enum GoveeBlePacket {
     SetDevicePower(SetDevicePower),
     SetElementToggle(SetElementToggle),
     NotifyElementState(NotifyElementState),
+    NotifyZoneState(NotifyZoneState),
+    SetGradientToggle(SetGradientToggle),
+    NotifyGradientState(NotifyGradientState),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -2404,5 +2534,114 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
         assert!(encode_segment_rgb(SegmentRgbLayout::Hexa, &[16], 255, 0, 0).is_err());
         assert!(encode_segment_brightness(&[], 100).is_err());
         assert!(encode_segment_brightness(&[16], 100).is_err());
+    }
+
+    #[test]
+    fn h2800_zone_and_gradient_packets_match_captures() {
+        let encode_zone = |zone: ZoneToggle, on| {
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &SetElementToggle {
+                    element: zone.element_index(),
+                    on,
+                },
+            )
+            .unwrap()
+            .0
+             .0
+        };
+        assert_eq!(
+            encode_zone(ZoneToggle::Ambient, true),
+            vec![0x33, 0x36, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04]
+        );
+        assert_eq!(
+            encode_zone(ZoneToggle::WallWash, true),
+            vec![0x33, 0x36, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05]
+        );
+        assert_eq!(
+            encode_zone(ZoneToggle::Desk, false),
+            vec![0x33, 0x36, 0x02, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x07]
+        );
+
+        // Captured H2800 `aa 36` zone status frames
+        assert_eq!(
+            decode_base64("H2800", "qjYBAQEAAAAAAAAAAAAAAAAAAJ0="),
+            GoveeBlePacket::NotifyZoneState(NotifyZoneState {
+                ambient: true,
+                wall_wash: true,
+                desk: true,
+            })
+        );
+        assert_eq!(
+            decode_base64("H2800", "qjYBAAEAAAAAAAAAAAAAAAAAAJw="),
+            GoveeBlePacket::NotifyZoneState(NotifyZoneState {
+                ambient: true,
+                wall_wash: false,
+                desk: true,
+            })
+        );
+        assert_eq!(
+            decode_base64("H2800", "qjYBAAAAAAAAAAAAAAAAAAAAAJ0="),
+            GoveeBlePacket::NotifyZoneState(NotifyZoneState {
+                ambient: true,
+                wall_wash: false,
+                desk: false,
+            })
+        );
+
+        // Gradient write (`33 a3 <on>`) and status (`aa 05 15 <on> <kelvin>` / `aa a3 <on>`)
+        let grad_on = Base64HexBytes::encode_for_sku("H2800", &SetGradientToggle { on: true })
+            .unwrap()
+            .0
+             .0;
+        assert_eq!(
+            grad_on,
+            vec![0x33, 0xa3, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x91]
+        );
+        // Captured H2800 gradient status with non-zero Kelvin bytes (0x0bb8 = 3000K)
+        assert_eq!(
+            decode_base64("H2800", "qgUVAQu4AAAAAAAAAAAAAAAAAAg="),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: true })
+        );
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: false })
+        );
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0xa3, 0x01]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: true })
+        );
+        assert_eq!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0xa3, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::NotifyGradientState(NotifyGradientState { on: false })
+        );
+        // Reject invalid gradient flags, non-zero tail bytes, or truncated slices.
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x02]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x15, 0x01, 0, 0, 1])
+                .decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        assert!(matches!(
+            Base64HexBytes(HexBytes(vec![0xaa, 0x05, 0x15, 0x01])).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+
+        // H1270 must still resolve its 0x30 codec rather than H2800's 0x36 codec.
+        assert_eq!(
+            Base64HexBytes::encode_for_sku(
+                "H1270",
+                &SetElementToggle {
+                    element: 0,
+                    on: true,
+                }
+            )
+            .unwrap()
+            .base64(),
+            vec!["MzAAAQAAAAAAAAAAAAAAAAAAAAI="]
+        );
     }
 }

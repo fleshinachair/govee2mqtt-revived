@@ -244,6 +244,15 @@ pub async fn enumerate_entities_for_device(
         entities.add(CapabilitySwitch::video_mode(d, state).await?);
     }
 
+    // Fixtures with LAN/IoT zone and gradient toggles expose synthetic
+    // switches when LAN or IoT transport is available (omitting any already
+    // advertised by the Platform API).
+    if d.supports_zone_toggles() && (d.lan_device.is_some() || iot_reachable) {
+        for switch in CapabilitySwitch::unadvertised_zone_and_gradient_toggles(d, state).await? {
+            entities.add(switch);
+        }
+    }
+
     if let Some(info) = &d.http_device_info {
         for cap in &info.capabilities {
             match &cap.kind {

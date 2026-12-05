@@ -755,29 +755,73 @@ impl State {
     /// report success without changing anything. The IoT path carries the
     /// packet the vendor app itself uses, so try it first and only fall back
     /// to the Platform API for devices we have no packet encoding for.
+    /// Turn one light element/zone of a multi-element fixture on or off.
+    ///
+    /// Fixtures with `zone_toggles` (e.g. H2800's 3-zone `33 36`) prefer local
+    /// LAN `ptReal`, then AWS IoT `ptReal` (when not disabled by
+    /// `GOVEE_NO_IOT_CONTROL`), before falling back to the Platform API.
+    /// Other multi-element fixtures (such as H1270's `33 30`) keep using
+    /// `get_iot_client()` directly so an IoT outage or missing topic surfaces
+    /// as an error instead of falling through to a silent Platform no-op.
     pub async fn device_set_element_toggle(
         self: &Arc<Self>,
         device: &Device,
         instance: &str,
         on: bool,
     ) -> anyhow::Result<()> {
-        let element = match instance {
-            "mainLightToggle" => Some(0),
-            "backgroundLightToggle" => Some(1),
-            _ => None,
-        };
-
-        if let Some(element) = element {
-            // encode_for_sku only resolves a codec for SKUs the packet is
-            // known to work on, so it doubles as the capability check
-            if let Ok(command) =
-                Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
-            {
-                if let Some(iot) = self.get_iot_client().await {
-                    if let Some(info) = &device.undoc_device_info {
-                        log::info!("Using IoT API to set {device} {instance} to {on}");
-                        iot.send_real(&info.entry, command.base64()).await?;
+        if device.supports_zone_toggles() {
+            if let Some(zone) = crate::ble::ZoneToggle::from_instance(instance) {
+                if let Ok(command) = Base64HexBytes::encode_for_sku(
+                    &device.sku,
+                    &SetElementToggle {
+                        element: zone.element_index(),
+                        on,
+                    },
+                ) {
+                    if let Some(lan_dev) = &device.lan_device {
+                        log::info!("Using LAN API to set {device} {instance} to {on}");
+                        lan_dev.send_real(command.base64()).await?;
+                        self.device_mut(&device.sku, &device.id)
+                            .await
+                            .set_zone_toggle(zone, on);
                         return Ok(());
+                    }
+
+                    if device.iot_api_supported() {
+                        if let Some(iot) = self.iot_for_command(device).await {
+                            if let Some(info) = &device.undoc_device_info {
+                                if iot.is_device_compatible(&info.entry) {
+                                    log::info!("Using IoT API to set {device} {instance} to {on}");
+                                    iot.send_real(&info.entry, command.base64()).await?;
+                                    self.device_mut(&device.sku, &device.id)
+                                        .await
+                                        .set_zone_toggle(zone, on);
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let element = match instance {
+                "mainLightToggle" => Some(0),
+                "backgroundLightToggle" => Some(1),
+                _ => None,
+            };
+
+            if let Some(element) = element {
+                // encode_for_sku only resolves a codec for SKUs the packet is
+                // known to work on, so it doubles as the capability check
+                if let Ok(command) =
+                    Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
+                {
+                    if let Some(iot) = self.get_iot_client().await {
+                        if let Some(info) = &device.undoc_device_info {
+                            log::info!("Using IoT API to set {device} {instance} to {on}");
+                            iot.send_real(&info.entry, command.base64()).await?;
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -787,11 +831,80 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} {instance} to {on}");
                 client.set_toggle_state(info, instance, on).await?;
+                if let Some(zone) = crate::ble::ZoneToggle::from_instance(instance) {
+                    // Clear any stale LAN/IoT cached state so Platform API's
+                    // own `http_device_state` remains authoritative instead of
+                    // being overridden by an older cache value in `notify_state`.
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .clear_zone_toggle(zone);
+                }
                 return Ok(());
             }
         }
 
         anyhow::bail!("Unable to set {instance} for {device}");
+    }
+
+    /// Turn gradient blending (`gradientToggle`) on or off.
+    ///
+    /// Fixtures with `zone_toggles` and a registered `SetGradientToggle` codec
+    /// (e.g. H2800 `33 a3 <on>`) prefer LAN `ptReal`, then AWS IoT `ptReal`
+    /// (when not disabled by `GOVEE_NO_IOT_CONTROL`), before falling back to
+    /// the Platform API.
+    pub async fn device_set_gradient_toggle(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        if device.supports_zone_toggles() {
+            if let Ok(command) =
+                Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetGradientToggle { on })
+            {
+                if let Some(lan_dev) = &device.lan_device {
+                    log::info!("Using LAN API to set {device} gradientToggle to {on}");
+                    lan_dev.send_real(command.base64()).await?;
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .set_gradient_state(on);
+                    return Ok(());
+                }
+
+                if device.iot_api_supported() {
+                    if let Some(iot) = self.iot_for_command(device).await {
+                        if let Some(info) = &device.undoc_device_info {
+                            if iot.is_device_compatible(&info.entry) {
+                                log::info!("Using IoT API to set {device} gradientToggle to {on}");
+                                iot.send_real(&info.entry, command.base64()).await?;
+                                self.device_mut(&device.sku, &device.id)
+                                    .await
+                                    .set_gradient_state(on);
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(client) = self.get_platform_client().await {
+            if let Some(info) = &device.http_device_info {
+                log::info!("Using Platform API to set {device} gradientToggle to {on}");
+                client
+                    .set_toggle_state(info, crate::ble::GRADIENT_TOGGLE_INSTANCE, on)
+                    .await?;
+                // Clear any stale LAN/IoT cached state so Platform API's own
+                // `http_device_state` remains authoritative instead of being
+                // overridden by an older cache value (and avoid populating the
+                // cache for non-zone devices like H6199).
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .clear_gradient_state();
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("Unable to set gradientToggle for {device}");
     }
 
     // FIXME: this function probably shouldn't exist here

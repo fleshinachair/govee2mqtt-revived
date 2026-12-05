@@ -81,6 +81,11 @@ pub struct Quirk {
     /// If true, the device applies brightness, colour and effect commands
     /// while staying switched off, so it has to be switched on as well
     pub explicit_power_on: bool,
+    /// If true, the device exposes 3-zone (`0x36`) and gradient (`0xa3` /
+    /// `0x05 0x15`) toggles over local LAN `ptReal` and AWS IoT `ptReal`,
+    /// falling back to the Platform API when LAN is absent and IoT is
+    /// unavailable or disabled via `GOVEE_NO_IOT_CONTROL`.
+    pub zone_toggles: bool,
 }
 
 impl Quirk {
@@ -108,6 +113,7 @@ impl Quirk {
             show_as_preset_buttons: None,
             energy_monitoring: false,
             explicit_power_on: false,
+            zone_toggles: false,
         }
     }
 
@@ -216,6 +222,11 @@ impl Quirk {
 
     pub fn with_explicit_power_on(mut self) -> Self {
         self.explicit_power_on = true;
+        self
+    }
+
+    pub fn with_zone_toggles(mut self) -> Self {
+        self.zone_toggles = true;
         self
     }
 
@@ -423,11 +434,12 @@ fn load_quirks() -> HashMap<String, Quirk> {
             .with_platform_temperature_sensor_units(TemperatureUnits::Fahrenheit)
             .with_show_as_preset_modes(&["Tea", "Coffee", "DIY"]),
         // Govee Smart Monitor Light Bar (H2800): hardware-verified LAN API,
-        // 2700-6500K color temperature range, and 16 local RGBIC segments
-        // (FW BLE 1.00.21 / Wi-Fi 1.01.14).
+        // 2700-6500K color temperature range, 16 local RGBIC segments, and
+        // 3-zone/gradient toggles over local ptReal (FW BLE 1.00.21 / Wi-Fi 1.01.14).
         Quirk::lan_api_capable_light("H2800", DESK)
             .with_color_temp_range(2700, 6500)
-            .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 16),
+            .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 16)
+            .with_zone_toggles(),
         // Lights from the list of LAN API enabled devices
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
@@ -697,5 +709,6 @@ mod test {
             Some(LocalSegmentProtocol::RgbicPtReal)
         );
         assert_eq!(quirk.default_segment_count, Some(16));
+        assert!(quirk.zone_toggles);
     }
 }

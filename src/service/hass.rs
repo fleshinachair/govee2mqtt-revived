@@ -1563,10 +1563,14 @@ async fn mqtt_switch_command(
     } else if matches!(
         instance.as_str(),
         "mainLightToggle" | "backgroundLightToggle"
-    ) {
+    ) || crate::ble::ZoneToggle::from_instance(&instance).is_some()
+    {
         state
             .device_set_element_toggle(&device, &instance, on)
             .await?;
+        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+    } else if instance == crate::ble::GRADIENT_TOGGLE_INSTANCE {
+        state.device_set_gradient_toggle(&device, on).await?;
         publish_assumed_toggle_state(&state, &device, &instance, on).await?;
     } else if instance == "videoMode" {
         // Synthetic toggle (see CapabilitySwitch::video_mode); not a real
