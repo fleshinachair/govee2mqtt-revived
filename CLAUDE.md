@@ -196,7 +196,8 @@ first discovery exits the process (upstream #76). Cloud discovery repeats every 
 - A device found after registration gets only its own configs published, by
   `watch_for_late_devices`. Republishing everything would bring back entities
   the user deleted.
-- With `GOVEE_OFFLINE_UNAVAILABLE=true`, device entities also depend on a
+- With `GOVEE_OFFLINE_UNAVAILABLE=true` or
+  `GOVEE_LAN_OFFLINE_UNAVAILABLE=true`, device entities also depend on a
   retained `gv2mqtt/<id>/availability`.
 - The energy counter of a monitoring plug is saved in a retained
   `gv2mqtt/energy/<id>/counter`, which the bridge subscribes to itself.

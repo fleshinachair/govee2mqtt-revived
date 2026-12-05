@@ -169,11 +169,24 @@ and its **Status** sensor shows Offline.
 |ENV|App Config|Default|Purpose|
 |---|----------|-------|-------|
 |`GOVEE_OFFLINE_UNAVAILABLE=true`|`offline_unavailable`|*(off)*|Show a device's entities as unavailable while Govee reports it offline|
+|`GOVEE_LAN_OFFLINE_UNAVAILABLE=true`|`lan_offline_unavailable`|*(off)*|Show a device's entities as unavailable when it stops answering over the LAN|
 
-This relies on the Platform API's online flag, which is refreshed about every 15
-minutes for cloud-only devices and is not always accurate. A device known only
-over the LAN is never marked unavailable. The Status sensor and the **Request
-Platform API State** button stay usable.
+`offline_unavailable` relies on the Platform API's online flag, which is
+refreshed about every 15 minutes for cloud-only devices and is not always
+accurate. It never marks a device known only over the LAN.
+
+`lan_offline_unavailable` is for those. A LAN device that has not answered for
+about two minutes, for example because it was switched off at the wall, shows as
+unavailable. It comes back when it answers again, which can take up to 15
+minutes if it does not answer discovery either.
+
+* Home Assistant sends no commands to an unavailable entity. A device that is
+  powered but not answering cannot be controlled until it answers.
+* A device that was already off when the bridge started is not covered, because
+  the bridge has not heard from it.
+
+With either setting, the Status sensor and the **Request Platform API State**
+button stay usable.
 
 ## Ignoring devices
 

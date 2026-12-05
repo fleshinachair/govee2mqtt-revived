@@ -53,7 +53,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 |---|---|
 | `<prefix>/<component>/<unique_id>/config` | Home Assistant discovery. Not retained |
 | `gv2mqtt/availability` | `online` or `offline`, repeated every minute. Not retained |
-| `gv2mqtt/<id>/availability` | The same for one device, only with `offline_unavailable`. Retained |
+| `gv2mqtt/<id>/availability` | The same for one device, only with `offline_unavailable` or `lan_offline_unavailable`. Retained |
 | `gv2mqtt/light/<id>/state` | Light state as JSON |
 | `gv2mqtt/light/<id>/state/<segment>` | Segment state as JSON |
 | `gv2mqtt/switch/<id>/<instance>/state` | `ON` or `OFF` |

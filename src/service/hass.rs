@@ -23,6 +23,7 @@ use crate::service::state::StateHandle;
 use crate::temperature::TemperatureScale;
 use anyhow::Context;
 use async_channel::Receiver;
+use chrono::Utc;
 use mosquitto_rs::router::{MakeDispatcher, MqttRouter, Params, Payload, State};
 use mosquitto_rs::{Client, Event, QoS};
 use serde::{Deserialize, Serialize};
@@ -558,12 +559,17 @@ impl HassClient {
     /// Retained, so that Home Assistant gets it whenever it subscribes. A
     /// stopped bridge is still covered by the bridge availability topic.
     async fn publish_device_availability(&self, device: &ServiceDevice) -> anyhow::Result<()> {
-        if !offline_unavailable_enabled() {
+        if !device_availability_enabled() {
             return Ok(());
         }
         let topic = device_availability_topic_for_id(&topic_safe_id(device));
-        let online = device.device_state().and_then(|state| state.online);
-        let payload = device_availability_payload(online);
+        // Each setting only brings in its own evidence
+        let cloud_online = offline_unavailable_enabled()
+            .then(|| device.device_state().and_then(|state| state.online))
+            .flatten();
+        let lan_silent =
+            lan_offline_unavailable_enabled() && device.lan_stopped_answering(Utc::now());
+        let payload = device_availability_payload(cloud_online, lan_silent);
         log::trace!("{topic} -> {payload}");
         self.client
             .publish(topic, payload, QoS::AtMostOnce, true)
@@ -714,9 +720,23 @@ pub fn offline_unavailable_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// Only an explicit "offline" counts; LAN and IoT updates do not say.
-fn device_availability_payload(online: Option<bool>) -> &'static str {
-    if online == Some(false) {
+/// Whether devices that stop answering LAN status requests become
+/// unavailable. Off by default, because a busy network can drop replies.
+pub fn lan_offline_unavailable_enabled() -> bool {
+    std::env::var("GOVEE_LAN_OFFLINE_UNAVAILABLE")
+        .map(|v| v == "true")
+        .unwrap_or(false)
+}
+
+/// Whether device entities depend on a per-device availability topic
+pub fn device_availability_enabled() -> bool {
+    offline_unavailable_enabled() || lan_offline_unavailable_enabled()
+}
+
+/// From Govee only an explicit "offline" counts; LAN and IoT updates do not
+/// say.
+fn device_availability_payload(cloud_online: Option<bool>, lan_silent: bool) -> &'static str {
+    if cloud_online == Some(false) || lan_silent {
         "offline"
     } else {
         "online"
@@ -2765,9 +2785,11 @@ mod device_availability_test {
 
     #[test]
     fn only_an_explicit_offline_report_counts() {
-        assert_eq!(device_availability_payload(Some(false)), "offline");
-        assert_eq!(device_availability_payload(Some(true)), "online");
-        assert_eq!(device_availability_payload(None), "online");
+        assert_eq!(device_availability_payload(Some(false), false), "offline");
+        assert_eq!(device_availability_payload(Some(true), false), "online");
+        assert_eq!(device_availability_payload(None, false), "online");
+        assert_eq!(device_availability_payload(None, true), "offline");
+        assert_eq!(device_availability_payload(Some(true), true), "offline");
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::hass_mqtt::base::EntityConfig;
 use crate::service::hass::{
-    device_availability_topic_for_id, offline_unavailable_enabled, HassClient,
+    device_availability_enabled, device_availability_topic_for_id, HassClient,
 };
 use crate::service::state::StateHandle;
 use anyhow::Context;
@@ -30,7 +30,7 @@ pub async fn publish_entity_config<T: Serialize>(
         unique_id = base.unique_id
     );
 
-    if offline_unavailable_enabled() {
+    if device_availability_enabled() {
         let config = serde_json::to_value(config).context("serializing entity config")?;
         client
             .publish_obj(topic, with_device_availability(config, base))

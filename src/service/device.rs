@@ -278,6 +278,10 @@ impl EnergyCounterState {
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
 
+/// How long a LAN device may go without answering before it counts as gone.
+/// It is asked about every 30 seconds, so one lost reply is not enough.
+const LAN_SILENCE_LIMIT: chrono::Duration = chrono::Duration::seconds(120);
+
 impl std::fmt::Display for Device {
     fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(fmt, "{} ({} {})", self.name(), self.id, self.sku)
@@ -528,6 +532,15 @@ impl Device {
     pub fn set_lan_device(&mut self, device: LanDevice) {
         self.lan_device.replace(device);
         self.last_lan_device_update.replace(Utc::now());
+    }
+
+    /// Whether this device used to answer LAN status requests and no longer
+    /// does. A device that never answered is unknown rather than gone.
+    pub fn lan_stopped_answering(&self, now: DateTime<Utc>) -> bool {
+        self.lan_device.is_some()
+            && self
+                .last_lan_device_status_update
+                .is_some_and(|last| now - last > LAN_SILENCE_LIMIT)
     }
 
     /// Update the LAN device status information
@@ -1714,6 +1727,26 @@ mod test {
         // A strip with no segment support gains none
         let bare = Device::new("H61E5", "AA:BB:CC:DD:EE:FF:42:2A");
         assert_eq!(bare.known_segments(), None);
+    }
+
+    #[test]
+    fn a_lan_device_is_gone_only_after_it_stops_answering() {
+        let mut device = Device::new("H607C", "AA:BB:CC:DD:EE:FF:00:02");
+        let now = Utc::now();
+        let much_later = now + chrono::Duration::hours(1);
+
+        // Never found, or found but never answering: unknown, not gone
+        assert!(!device.lan_stopped_answering(much_later));
+        device.set_lan_device(lan_device("H607C"));
+        assert!(!device.lan_stopped_answering(much_later));
+
+        device.last_lan_device_status_update = Some(now);
+        assert!(!device.lan_stopped_answering(now + chrono::Duration::seconds(90)));
+        assert!(device.lan_stopped_answering(now + chrono::Duration::seconds(121)));
+
+        // A new reply brings it back
+        device.last_lan_device_status_update = Some(much_later);
+        assert!(!device.lan_stopped_answering(much_later));
     }
 
     #[test]
