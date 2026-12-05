@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-second pre-release
+# Govee to MQTT (Revived): twenty-third pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -24,6 +24,18 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-second pre-release
+
+* **A lamp added to your Govee account while the bridge is running** now gets
+  its name and features in Home Assistant without a restart. It was found on
+  the local network first, and Home Assistant was never told what Govee said
+  about it afterwards
+  ([issue 14](https://github.com/fleshinachair/govee2mqtt-revived/issues/14)).
+  Allow up to about 20 minutes for the bridge to read Govee's list again.
+  Entity IDs created under the generic name keep it. Reported by
+  [Paulo Silveira](https://github.com/peas). Passes tests; not yet tried with a
+  real lamp.
 
 ## New since the twenty-first pre-release
 

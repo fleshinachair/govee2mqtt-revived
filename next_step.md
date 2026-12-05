@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-second pre-release
+## Status: twenty-third pre-release
+
+On 2026-12-05: a device the Platform API describes only after registration is
+published to Home Assistant again (fork #14). Tests pass; not tried with a real
+lamp. Paulo reported `api_available: false` still after about 25 minutes, which
+the 10-minute discovery and 15-minute cache do not explain; asked about it.
+Paulo is to send a PR for fork #11.
+
+---
+
+## Earlier status: twenty-second pre-release
 
 On 2026-12-05: H6104 brightness that arrives over AWS IoT is converted too
 (fork #13). The reporter confirmed the twenty-first pre-release's Platform API

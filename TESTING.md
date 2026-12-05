@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-third pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A LAN light you can remove and add again in the Govee app | Remove it, restart the bridge, add it again, and wait about 20 minutes | Whether its name and effects appear without a restart |
+
 New in the twenty-second pre-release:
 
 | You have | Try | Tell us |

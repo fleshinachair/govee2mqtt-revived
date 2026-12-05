@@ -1,5 +1,12 @@
 # Changelog
 
+## Twenty-third pre-release
+
+- A lamp added to your Govee account while the bridge runs gets its name and
+  features without a restart
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-second pre-release
 
 - H6104 brightness is also shown correctly after a change from Alexa or the
