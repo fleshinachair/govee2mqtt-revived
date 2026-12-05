@@ -22,9 +22,10 @@ use std::net::IpAddr;
 /// accept those commands and ignore them.
 const NO_IOT_CONTROL_ENV_VAR: &str = "GOVEE_NO_IOT_CONTROL";
 
-/// Some models take brightness as a percentage but the Platform API reports it
-/// on another scale. Returns what such a model reports at 1% and at 100%.
-fn platform_brightness_report_range(sku: &str) -> Option<(u32, u32)> {
+/// Some models take brightness as a percentage but report it on another scale,
+/// to both the Platform API and AWS IoT. Returns what such a model reports at
+/// 1% and at 100%.
+fn brightness_report_range(sku: &str) -> Option<(u32, u32)> {
     match sku {
         // wez/govee2mqtt#756: 1% reads as 20, 50% as 136, 100% as 254
         "H6104" => Some((20, 254)),
@@ -32,10 +33,10 @@ fn platform_brightness_report_range(sku: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// A brightness reported by the Platform API as the percentage that sets it.
-/// Zero stays zero.
-fn platform_brightness_percent(sku: &str, reported: u32) -> u8 {
-    match platform_brightness_report_range(sku) {
+/// A brightness reported by the Platform API or AWS IoT as the percentage that
+/// sets it. Zero stays zero.
+pub(crate) fn reported_brightness_percent(sku: &str, reported: u32) -> u8 {
+    match brightness_report_range(sku) {
         Some((low, high)) if reported > 0 => {
             let above = reported.clamp(low, high) - low;
             let span = high - low;
@@ -781,7 +782,7 @@ impl Device {
                         };
                     }
                     "brightness" => {
-                        brightness = platform_brightness_percent(&self.sku, value.value);
+                        brightness = reported_brightness_percent(&self.sku, value.value);
                     }
                     "colorTemperatureK" => {
                         kelvin = value.value;

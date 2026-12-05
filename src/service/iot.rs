@@ -1,7 +1,7 @@
 use crate::ble::{Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, NotifyHumidifierMode};
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::from_json;
-use crate::service::device::Device;
+use crate::service::device::{reported_brightness_percent, Device};
 use crate::service::state::StateHandle;
 use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
 use crate::UndocApiArguments;
@@ -616,7 +616,9 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     };
 
     if let Some(v) = packet.state.brightness {
-        state.brightness = v;
+        // Converted here, as the cache can also be seeded from a state that
+        // is already a percentage
+        state.brightness = reported_brightness_percent(sku, v.into());
         state.on = v != 0;
     }
     if let Some(v) = packet.state.color {
@@ -849,6 +851,27 @@ mod test {
         )
         .unwrap();
         assert_eq!(packet.state.mode, None);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#13: AWS IoT reported 159 for a strip
+    /// that was at 60%
+    #[test]
+    fn h6104_iot_brightness_is_converted_to_the_percentage_sent() {
+        let mut device = Device::new("H6104", "AA:BB:CC:DD:EE:FF:61:04");
+        let mut merge = |state: &str| {
+            let packet: Packet = serde_json::from_str(&format!(
+                r#"{{"sku":"H6104","device":"AA:BB:CC:DD:EE:FF:61:04","cmd":"status",
+                    "state":{state}}}"#
+            ))
+            .unwrap();
+            merge_iot_packet(&mut device, "H6104", &packet);
+            device.compute_iot_device_state().unwrap().brightness
+        };
+
+        assert_eq!(merge(r#"{"onOff":1,"brightness":159}"#), 60);
+        // A packet without brightness must not convert the cached value again
+        assert_eq!(merge(r#"{"onOff":1}"#), 60);
+        assert_eq!(merge(r#"{"onOff":0,"brightness":0}"#), 0);
     }
 
     /// A mode-bearing packet followed by a mode-less one: the merge carries
