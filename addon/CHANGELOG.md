@@ -1,5 +1,13 @@
 # Changelog
 
+## Twenty-fifth pre-release
+
+- Govee H2800 monitor light bar: local control, segments, and zone and gradient
+  switches, by wi1k1n
+- The H6104 colour trial did not work: the strip ignores it
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-fourth pre-release
 
 - Trial: H6104 colour and colour temperature are sent over AWS IoT, as the

@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-fourth pre-release
+# Govee to MQTT (Revived): twenty-fifth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -25,6 +25,23 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-fourth pre-release
+
+* **Govee H2800 monitor light bar**, by [wi1k1n](https://github.com/wi1k1n)
+  (fork #15). It is controlled over the local network, including its 16
+  segments without an API key, and gets switches for the ambient, wall-wash and
+  desk zones and for gradient. The author tried it on their own bar; the
+  maintainer has none. The bridge may now also control it over AWS IoT; to stop
+  that, add `H2800` to **No AWS IoT Control** (`GOVEE_NO_IOT_CONTROL`).
+  **Known limit:** a zone or gradient switch used over the local network is not
+  read back, so if the bar misses the command, Home Assistant can show the
+  wrong state. Without an account login those switches show unknown until you
+  use them.
+* **The H6104 colour trial did not work.** The strip's owner reports that it
+  ignores colour and colour temperature sent over AWS IoT too, and that nothing
+  else changed. The change is still in this build and has no effect on the
+  strip.
 
 ## New since the twenty-third pre-release
 

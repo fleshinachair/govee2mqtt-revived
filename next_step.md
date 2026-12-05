@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-fourth pre-release
+## Status: twenty-fifth pre-release
+
+On 2026-12-05: merged fork #15 (H2800 lighting, by wi1k1n). The author tested it
+on their bar. Asked them to have zone and gradient values set over LAN confirmed
+in their second PR (settings and radar). The H6104 reporter found that the strip
+ignores color sent over AWS IoT (fork #13); the twenty-fourth's change is still
+in and could be removed. Not yet looked into: fork #16 (H1250 element toggles).
+
+---
+
+## Earlier status: twenty-fourth pre-release
 
 On 2026-12-05: H6104 color and color temperature are sent over AWS IoT, as a
 trial; waiting for the reporter (fork #13). Their other results: power-on
