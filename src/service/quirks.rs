@@ -22,16 +22,33 @@ impl HumidityUnits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub enum LocalSegmentProtocol {
     /// Govee Glide Hexa (H6061/H6066) `ptReal` 20-byte frames:
     /// RGB bitmask at bytes 9..=10, brightness bitmask at bytes 5..=6.
     HexaPtReal,
+    /// Common RGBIC 16-segment `ptReal` 20-byte frames (hardware-verified on
+    /// H2800): RGB bitmask at bytes 12..=13, brightness bitmask at bytes 5..=6.
+    RgbicPtReal,
     /// Govee permanent outdoor lights (H706A/B/C) `ptReal` frames with a
     /// little-endian group bitmask: colour `33 05 15 01 RGB .. <4-byte mask>`,
     /// brightness `33 05 15 02 <pct> <3-byte mask>`, real white
     /// `33 05 15 01 00 00 00 <K> <white point> <3-byte mask>`. Each group is
     /// five lights; the group count follows the installed length.
     GroupMaskPtReal,
+}
+
+impl LocalSegmentProtocol {
+    /// Returns the 16-segment RGB frame layout for protocols that use the
+    /// 2-byte segment bitmask (`HexaPtReal` and `RgbicPtReal`), or `None` for
+    /// group-based protocols such as `GroupMaskPtReal`.
+    pub fn segment_rgb_layout(self) -> Option<crate::ble::SegmentRgbLayout> {
+        match self {
+            Self::HexaPtReal => Some(crate::ble::SegmentRgbLayout::Hexa),
+            Self::RgbicPtReal => Some(crate::ble::SegmentRgbLayout::Rgbic),
+            Self::GroupMaskPtReal => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -405,6 +422,12 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::device("H7173", DeviceType::Kettle, "mdi:kettle")
             .with_platform_temperature_sensor_units(TemperatureUnits::Fahrenheit)
             .with_show_as_preset_modes(&["Tea", "Coffee", "DIY"]),
+        // Govee Smart Monitor Light Bar (H2800): hardware-verified LAN API,
+        // 2700-6500K color temperature range, and 16 local RGBIC segments
+        // (FW BLE 1.00.21 / Wi-Fi 1.01.14).
+        Quirk::lan_api_capable_light("H2800", DESK)
+            .with_color_temp_range(2700, 6500)
+            .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 16),
         // Lights from the list of LAN API enabled devices
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
@@ -659,5 +682,20 @@ mod test {
             quirk.show_as_preset_buttons,
             fallback.show_as_preset_buttons
         );
+    }
+
+    #[test]
+    fn h2800_is_a_lan_capable_monitor_light_bar_with_local_segments() {
+        let quirk = resolve_quirk("H2800").expect("H2800 quirk must be registered");
+        assert_eq!(quirk.device_type, DeviceType::Light);
+        assert_eq!(quirk.icon.as_ref(), DESK);
+        assert!(quirk.lan_api_capable);
+        assert!(quirk.iot_api_supported);
+        assert_eq!(quirk.color_temp_range, Some((2700, 6500)));
+        assert_eq!(
+            quirk.local_segment_protocol,
+            Some(LocalSegmentProtocol::RgbicPtReal)
+        );
+        assert_eq!(quirk.default_segment_count, Some(16));
     }
 }

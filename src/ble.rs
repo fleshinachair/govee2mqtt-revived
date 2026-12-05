@@ -1180,23 +1180,42 @@ pub fn build_segment_bitmask(segments: &[u32]) -> anyhow::Result<[u8; 2]> {
     Ok(mask.to_le_bytes())
 }
 
-/// Encode a 20-byte `ptReal` segment RGB frame (`0x33 0x05 0x15 0x01`) for Govee Glide Hexa
-/// (H6061/H6066), placing the 2-byte little-endian segment bitmask at bytes 9..=10.
-pub fn encode_hexa_segment_rgb(
+/// Byte offset layout for 16-segment `ptReal` RGB frames (`33 05 15 01`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentRgbLayout {
+    /// Glide Hexa (H6061/H6066): 2-byte LE segment bitmask at bytes 9..=10.
+    Hexa,
+    /// Common RGBIC layout (hardware-verified on H2800): 2-byte LE segment
+    /// bitmask at bytes 12..=13 (`33 05 15 01 R G B 00*5 mask_lo mask_hi`).
+    Rgbic,
+}
+
+/// Encode a 20-byte `ptReal` segment RGB frame (`0x33 0x05 0x15 0x01`) using
+/// the bitmask offset for `layout`.
+pub fn encode_segment_rgb(
+    layout: SegmentRgbLayout,
     segments: &[u32],
     r: u8,
     g: u8,
     b: u8,
 ) -> anyhow::Result<Base64HexBytes> {
     let [mask_lo, mask_hi] = build_segment_bitmask(segments)?;
-    Ok(Base64HexBytes::with_bytes(vec![
-        0x33, 0x05, 0x15, 0x01, r, g, b, 0x00, 0x00, mask_lo, mask_hi,
-    ]))
+    let bytes = match layout {
+        SegmentRgbLayout::Hexa => {
+            vec![
+                0x33, 0x05, 0x15, 0x01, r, g, b, 0x00, 0x00, mask_lo, mask_hi,
+            ]
+        }
+        SegmentRgbLayout::Rgbic => vec![
+            0x33, 0x05, 0x15, 0x01, r, g, b, 0x00, 0x00, 0x00, 0x00, 0x00, mask_lo, mask_hi,
+        ],
+    };
+    Ok(Base64HexBytes::with_bytes(bytes))
 }
 
-/// Encode a 20-byte `ptReal` segment brightness frame (`0x33 0x05 0x15 0x02`) for Govee Glide Hexa
-/// (H6061/H6066), placing the 2-byte little-endian segment bitmask at bytes 5..=6.
-pub fn encode_hexa_segment_brightness(
+/// Encode a 20-byte `ptReal` segment brightness frame (`0x33 0x05 0x15 0x02`) for devices using
+/// a 2-byte little-endian segment bitmask at bytes 5..=6 (Glide Hexa H6061/H6066 and RGBIC H2800).
+pub fn encode_segment_brightness(
     segments: &[u32],
     brightness: u8,
 ) -> anyhow::Result<Base64HexBytes> {
@@ -2267,84 +2286,123 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
         // H6061 ptReal vectors (0-based segment indices)
         // Panel 1 (seg 0) Red
         assert_eq!(
-            encode_hexa_segment_rgb(&[0], 255, 0, 0).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[0], 255, 0, 0)
+                .unwrap()
+                .base64(),
             vec!["MwUVAf8AAAAAAQAAAAAAAAAAANw="]
         );
         // Panel 4 (seg 3) Yellow
         assert_eq!(
-            encode_hexa_segment_rgb(&[3], 255, 255, 0).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[3], 255, 255, 0)
+                .unwrap()
+                .base64(),
             vec!["MwUVAf//AAAACAAAAAAAAAAAACo="]
         );
         // Panel 5 (seg 4) Cyan
         assert_eq!(
-            encode_hexa_segment_rgb(&[4], 0, 255, 255).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[4], 0, 255, 255)
+                .unwrap()
+                .base64(),
             vec!["MwUVAQD//wAAEAAAAAAAAAAAADI="]
         );
         // Panel 6 (seg 5) Magenta
         assert_eq!(
-            encode_hexa_segment_rgb(&[5], 255, 0, 255).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[5], 255, 0, 255)
+                .unwrap()
+                .base64(),
             vec!["MwUVAf8A/wAAIAAAAAAAAAAAAAI="]
         );
         // Panel 6 (seg 5) Off rgb=(0,0,0)
         assert_eq!(
-            encode_hexa_segment_rgb(&[5], 0, 0, 0).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[5], 0, 0, 0)
+                .unwrap()
+                .base64(),
             vec!["MwUVAQAAAAAAIAAAAAAAAAAAAAI="]
         );
         // Panel 9 (seg 8) Red (high bitmask byte 10 = 0x01)
         assert_eq!(
-            encode_hexa_segment_rgb(&[8], 255, 0, 0).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[8], 255, 0, 0)
+                .unwrap()
+                .base64(),
             vec!["MwUVAf8AAAAAAAEAAAAAAAAAANw="]
         );
         // Panel 10 (seg 9) Blue (high bitmask byte 10 = 0x02)
         assert_eq!(
-            encode_hexa_segment_rgb(&[9], 0, 0, 255).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Hexa, &[9], 0, 0, 255)
+                .unwrap()
+                .base64(),
             vec!["MwUVAQAA/wAAAAIAAAAAAAAAAN8="]
         );
     }
 
     #[test]
-    fn hexa_segment_brightness_vectors() {
+    fn rgbic_segment_rgb_vectors() {
+        // Hardware-verified on H2800 (2-byte LE segment bitmask at bytes 12..=13)
+        // Seg 0 (bit 0 -> 01 00) #123456: checksum = 33^05^15^01^12^34^56^01 = 53
+        assert_eq!(
+            encode_segment_rgb(SegmentRgbLayout::Rgbic, &[0], 0x12, 0x34, 0x56)
+                .unwrap()
+                .0
+                 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0x12, 0x34, 0x56, 0, 0, 0, 0, 0, 0x01, 0x00, 0, 0, 0, 0, 0,
+                0x53
+            ]
+        );
+        // Seg 15 (bit 15 -> 00 80) Red (ff 00 00): checksum = 33^05^15^01^ff^80 = 5d
+        assert_eq!(
+            encode_segment_rgb(SegmentRgbLayout::Rgbic, &[15], 0xff, 0x00, 0x00)
+                .unwrap()
+                .0
+                 .0,
+            vec![
+                0x33, 0x05, 0x15, 0x01, 0xff, 0x00, 0x00, 0, 0, 0, 0, 0, 0x00, 0x80, 0, 0, 0, 0, 0,
+                0x5d
+            ]
+        );
+        assert!(encode_segment_rgb(SegmentRgbLayout::Rgbic, &[], 255, 0, 0).is_err());
+        assert!(encode_segment_rgb(SegmentRgbLayout::Rgbic, &[16], 255, 0, 0).is_err());
+    }
+
+    #[test]
+    fn segment_brightness_vectors() {
         // Panel 1 (seg 0) 100%
         assert_eq!(
-            encode_hexa_segment_brightness(&[0], 100).unwrap().base64(),
+            encode_segment_brightness(&[0], 100).unwrap().base64(),
             vec!["MwUVAmQBAAAAAAAAAAAAAAAAAEQ="]
         );
         // Panels 4,5,6 (segs 3,4,5) 100%
         assert_eq!(
-            encode_hexa_segment_brightness(&[3, 4, 5], 100)
-                .unwrap()
-                .base64(),
+            encode_segment_brightness(&[3, 4, 5], 100).unwrap().base64(),
             vec!["MwUVAmQ4AAAAAAAAAAAAAAAAAH0="]
         );
         // Panels 9,10 (segs 8,9) 100%
         assert_eq!(
-            encode_hexa_segment_brightness(&[8, 9], 100)
-                .unwrap()
-                .base64(),
+            encode_segment_brightness(&[8, 9], 100).unwrap().base64(),
             vec!["MwUVAmQAAwAAAAAAAAAAAAAAAEY="]
         );
         // Panel 4 (seg 3) 10%
         assert_eq!(
-            encode_hexa_segment_brightness(&[3], 10).unwrap().base64(),
+            encode_segment_brightness(&[3], 10).unwrap().base64(),
             vec!["MwUVAgoIAAAAAAAAAAAAAAAAACM="]
         );
         // Panel 5 (seg 4) 0%
         assert_eq!(
-            encode_hexa_segment_brightness(&[4], 0).unwrap().base64(),
+            encode_segment_brightness(&[4], 0).unwrap().base64(),
             vec!["MwUVAgAQAAAAAAAAAAAAAAAAADE="]
         );
         // Clamping > 100 to 100
         assert_eq!(
-            encode_hexa_segment_brightness(&[0], 250).unwrap().base64(),
+            encode_segment_brightness(&[0], 250).unwrap().base64(),
             vec!["MwUVAmQBAAAAAAAAAAAAAAAAAEQ="]
         );
     }
 
     #[test]
     fn hexa_segment_validation() {
-        assert!(encode_hexa_segment_rgb(&[], 255, 0, 0).is_err());
-        assert!(encode_hexa_segment_rgb(&[16], 255, 0, 0).is_err());
-        assert!(encode_hexa_segment_brightness(&[], 100).is_err());
-        assert!(encode_hexa_segment_brightness(&[16], 100).is_err());
+        assert!(encode_segment_rgb(SegmentRgbLayout::Hexa, &[], 255, 0, 0).is_err());
+        assert!(encode_segment_rgb(SegmentRgbLayout::Hexa, &[16], 255, 0, 0).is_err());
+        assert!(encode_segment_brightness(&[], 100).is_err());
+        assert!(encode_segment_brightness(&[16], 100).is_err());
     }
 }

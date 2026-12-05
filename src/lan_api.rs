@@ -1,4 +1,4 @@
-use crate::ble::{Base64HexBytes, SetSceneCode};
+use crate::ble::{Base64HexBytes, SegmentRgbLayout, SetSceneCode};
 use crate::opt_env_var;
 use crate::platform_api::from_json;
 use crate::undoc_api::GoveeUndocumentedApi;
@@ -580,16 +580,22 @@ impl LanDevice {
 
     pub async fn send_segments_rgb(
         &self,
+        layout: SegmentRgbLayout,
         segments: &[u32],
         color: DeviceColor,
     ) -> anyhow::Result<()> {
         let encoded =
-            crate::ble::encode_hexa_segment_rgb(segments, color.r, color.g, color.b)?.base64();
+            crate::ble::encode_segment_rgb(layout, segments, color.r, color.g, color.b)?.base64();
         self.send_real(encoded).await
     }
 
-    pub async fn send_segment_rgb(&self, segment: u32, color: DeviceColor) -> anyhow::Result<()> {
-        self.send_segments_rgb(&[segment], color).await
+    pub async fn send_segment_rgb(
+        &self,
+        layout: SegmentRgbLayout,
+        segment: u32,
+        color: DeviceColor,
+    ) -> anyhow::Result<()> {
+        self.send_segments_rgb(layout, &[segment], color).await
     }
 
     pub async fn send_segments_brightness(
@@ -597,7 +603,7 @@ impl LanDevice {
         segments: &[u32],
         percent: u8,
     ) -> anyhow::Result<()> {
-        let encoded = crate::ble::encode_hexa_segment_brightness(segments, percent)?.base64();
+        let encoded = crate::ble::encode_segment_brightness(segments, percent)?.base64();
         self.send_real(encoded).await
     }
 

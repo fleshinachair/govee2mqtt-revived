@@ -915,23 +915,27 @@ impl State {
         b: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
-                device.local_segment_protocol(),
-                crate::ble::segment_fits_local_bitmask(segment),
-            ) {
-                let color = crate::lan_api::DeviceColor { r, g, b };
-                log::info!("Using LAN API to set {device} segment {segment} color");
-                lan_dev.send_segment_rgb(segment, color).await?;
-                return Ok(());
-            }
-            if device.local_segment_protocol()
-                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
-                && segment < crate::ble::GROUP_MASK_MAX_GROUPS
-            {
-                let color = crate::lan_api::DeviceColor { r, g, b };
-                log::info!("Using LAN API to set {device} group {segment} color");
-                lan_dev.send_groups_rgb(&[segment], color).await?;
-                return Ok(());
+            match device.local_segment_protocol() {
+                Some(protocol)
+                    if crate::ble::segment_fits_local_bitmask(segment)
+                        && protocol.segment_rgb_layout().is_some() =>
+                {
+                    if let Some(layout) = protocol.segment_rgb_layout() {
+                        let color = crate::lan_api::DeviceColor { r, g, b };
+                        log::info!("Using LAN API to set {device} segment {segment} color");
+                        lan_dev.send_segment_rgb(layout, segment, color).await?;
+                        return Ok(());
+                    }
+                }
+                Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
+                    if segment < crate::ble::GROUP_MASK_MAX_GROUPS =>
+                {
+                    let color = crate::lan_api::DeviceColor { r, g, b };
+                    log::info!("Using LAN API to set {device} group {segment} color");
+                    lan_dev.send_groups_rgb(&[segment], color).await?;
+                    return Ok(());
+                }
+                _ => {}
             }
         }
 
@@ -953,33 +957,41 @@ impl State {
         percent: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
-                device.local_segment_protocol(),
-                crate::ble::segment_fits_local_bitmask(segment),
-            ) {
-                if percent == 0 {
-                    // On H6061, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the panel off.
-                    log::info!("Using LAN API to turn {device} segment {segment} off");
-                    lan_dev
-                        .send_segment_rgb(segment, crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 })
-                        .await?;
-                } else {
-                    log::info!(
-                        "Using LAN API to set {device} segment {segment} brightness to {percent}%"
-                    );
-                    lan_dev.send_segment_brightness(segment, percent).await?;
+            match device.local_segment_protocol() {
+                Some(protocol)
+                    if crate::ble::segment_fits_local_bitmask(segment)
+                        && protocol.segment_rgb_layout().is_some() =>
+                {
+                    if let Some(layout) = protocol.segment_rgb_layout() {
+                        if percent == 0 {
+                            // On H6061 and H2800, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the segment off.
+                            log::info!("Using LAN API to turn {device} segment {segment} off");
+                            lan_dev
+                                .send_segment_rgb(
+                                    layout,
+                                    segment,
+                                    crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 },
+                                )
+                                .await?;
+                        } else {
+                            log::info!(
+                                "Using LAN API to set {device} segment {segment} brightness to {percent}%"
+                            );
+                            lan_dev.send_segment_brightness(segment, percent).await?;
+                        }
+                        return Ok(());
+                    }
                 }
-                return Ok(());
-            }
-            if device.local_segment_protocol()
-                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
-                && segment < crate::ble::GROUP_MASK_MAX_GROUPS
-            {
-                log::info!(
-                    "Using LAN API to set {device} group {segment} brightness to {percent}%"
-                );
-                lan_dev.send_groups_brightness(&[segment], percent).await?;
-                return Ok(());
+                Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
+                    if segment < crate::ble::GROUP_MASK_MAX_GROUPS =>
+                {
+                    log::info!(
+                        "Using LAN API to set {device} group {segment} brightness to {percent}%"
+                    );
+                    lan_dev.send_groups_brightness(&[segment], percent).await?;
+                    return Ok(());
+                }
+                _ => {}
             }
         }
 
