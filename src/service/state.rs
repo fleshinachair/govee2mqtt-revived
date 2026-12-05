@@ -395,6 +395,33 @@ impl State {
         }
     }
 
+    /// Hydrate initial zone (`aa 36`) and gradient (`aa 05 15`) state over AWS
+    /// IoT MQTT when LAN is active.
+    ///
+    /// LAN-enabled devices skip `poll_iot_api`, yet Govee's LAN `devStatus`
+    /// reply does not include per-zone or gradient flags. Once IoT pushes
+    /// populate all zone and gradient states, no further periodic polls are
+    /// sent (subsequent changes arrive via unsolicited IoT status pushes).
+    pub async fn poll_zone_status(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if device.lan_device.is_none()
+            || !device.zone_status_hydration_needed()
+            || !device.zone_status_poll_due()
+        {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+
+        log::trace!("requesting initial zone/gradient status via IoT MQTT {device}");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_zone_status_poll();
+        iot.request_status_update(entry)
+            .await
+            .context("iot.request_status_update(zone status)")
+    }
+
     /// Ask an energy monitoring plug for its current readings, which
     /// need a much shorter poll interval than the on/off state.
     /// The replies also carry the on/off state, so while the plug

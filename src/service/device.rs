@@ -221,6 +221,7 @@ pub struct Device {
     /// has been restored, see restore_energy_counter
     pub energy_counter_restored: bool,
     pub last_energy_monitoring_poll: Option<DateTime<Utc>>,
+    pub last_zone_status_poll: Option<DateTime<Utc>>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -364,6 +365,7 @@ impl EnergyCounterState {
 }
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+const ZONE_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
 
 /// How long a LAN device may go without answering before it counts as gone.
 /// It is asked about every 30 seconds, so one lost reply is not enough.
@@ -615,6 +617,10 @@ impl Device {
         self.last_energy_monitoring_poll.replace(Utc::now());
     }
 
+    pub fn set_last_zone_status_poll(&mut self) {
+        self.last_zone_status_poll.replace(Utc::now());
+    }
+
     pub fn supports_energy_monitoring(&self) -> bool {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.energy_monitoring)
     }
@@ -626,6 +632,15 @@ impl Device {
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
+    }
+
+    pub fn zone_status_hydration_needed(&self) -> bool {
+        self.zone_state.is_incomplete() || self.gradient_state.is_none()
+    }
+
+    pub fn zone_status_poll_due(&self) -> bool {
+        self.last_zone_status_poll
+            .is_none_or(|last| Utc::now() - last >= ZONE_STATUS_POLL_INTERVAL)
     }
 
     /// Discards the energy monitoring readings once they are too old
