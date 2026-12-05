@@ -416,6 +416,33 @@ impl State {
         }
     }
 
+    /// Hydrate initial zone (`aa 36`) and gradient (`aa 05 15`) state over AWS
+    /// IoT MQTT when LAN is active.
+    ///
+    /// LAN-enabled devices skip `poll_iot_api`, yet Govee's LAN `devStatus`
+    /// reply does not include per-zone or gradient flags. Once IoT pushes
+    /// populate all zone and gradient states, no further periodic polls are
+    /// sent (subsequent changes arrive via unsolicited IoT status pushes).
+    pub async fn poll_zone_status(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if device.lan_device.is_none()
+            || !device.zone_status_hydration_needed()
+            || !device.zone_status_poll_due()
+        {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+
+        log::trace!("requesting initial zone/gradient status via IoT MQTT {device}");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_zone_status_poll();
+        iot.request_status_update(entry)
+            .await
+            .context("iot.request_status_update(zone status)")
+    }
+
     /// Ask an energy monitoring plug for its current readings, which
     /// need a much shorter poll interval than the on/off state.
     /// The replies also carry the on/off state, so while the plug
@@ -776,29 +803,73 @@ impl State {
     /// report success without changing anything. The IoT path carries the
     /// packet the vendor app itself uses, so try it first and only fall back
     /// to the Platform API for devices we have no packet encoding for.
+    /// Turn one light element/zone of a multi-element fixture on or off.
+    ///
+    /// Fixtures with `zone_toggles` (e.g. H2800's 3-zone `33 36`) prefer local
+    /// LAN `ptReal`, then AWS IoT `ptReal` (when not disabled by
+    /// `GOVEE_NO_IOT_CONTROL`), before falling back to the Platform API.
+    /// Other multi-element fixtures (such as H1270's `33 30`) keep using
+    /// `get_iot_client()` directly so an IoT outage or missing topic surfaces
+    /// as an error instead of falling through to a silent Platform no-op.
     pub async fn device_set_element_toggle(
         self: &Arc<Self>,
         device: &Device,
         instance: &str,
         on: bool,
     ) -> anyhow::Result<()> {
-        let element = match instance {
-            "mainLightToggle" => Some(0),
-            "backgroundLightToggle" => Some(1),
-            _ => None,
-        };
-
-        if let Some(element) = element {
-            // encode_for_sku only resolves a codec for SKUs the packet is
-            // known to work on, so it doubles as the capability check
-            if let Ok(command) =
-                Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
-            {
-                if let Some(iot) = self.get_iot_client().await {
-                    if let Some(info) = &device.undoc_device_info {
-                        log::info!("Using IoT API to set {device} {instance} to {on}");
-                        iot.send_real(&info.entry, command.base64()).await?;
+        if device.supports_zone_toggles() {
+            if let Some(zone) = crate::ble::ZoneToggle::from_instance(instance) {
+                if let Ok(command) = Base64HexBytes::encode_for_sku(
+                    &device.sku,
+                    &SetElementToggle {
+                        element: zone.element_index(),
+                        on,
+                    },
+                ) {
+                    if let Some(lan_dev) = &device.lan_device {
+                        log::info!("Using LAN API to set {device} {instance} to {on}");
+                        lan_dev.send_real(command.base64()).await?;
+                        self.device_mut(&device.sku, &device.id)
+                            .await
+                            .set_zone_toggle(zone, on);
                         return Ok(());
+                    }
+
+                    if device.iot_api_supported() {
+                        if let Some(iot) = self.iot_for_command(device).await {
+                            if let Some(info) = &device.undoc_device_info {
+                                if iot.is_device_compatible(&info.entry) {
+                                    log::info!("Using IoT API to set {device} {instance} to {on}");
+                                    iot.send_real(&info.entry, command.base64()).await?;
+                                    self.device_mut(&device.sku, &device.id)
+                                        .await
+                                        .set_zone_toggle(zone, on);
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let element = match instance {
+                "mainLightToggle" => Some(0),
+                "backgroundLightToggle" => Some(1),
+                _ => None,
+            };
+
+            if let Some(element) = element {
+                // encode_for_sku only resolves a codec for SKUs the packet is
+                // known to work on, so it doubles as the capability check
+                if let Ok(command) =
+                    Base64HexBytes::encode_for_sku(&device.sku, &SetElementToggle { element, on })
+                {
+                    if let Some(iot) = self.get_iot_client().await {
+                        if let Some(info) = &device.undoc_device_info {
+                            log::info!("Using IoT API to set {device} {instance} to {on}");
+                            iot.send_real(&info.entry, command.base64()).await?;
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -808,11 +879,80 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} {instance} to {on}");
                 client.set_toggle_state(info, instance, on).await?;
+                if let Some(zone) = crate::ble::ZoneToggle::from_instance(instance) {
+                    // Clear any stale LAN/IoT cached state so Platform API's
+                    // own `http_device_state` remains authoritative instead of
+                    // being overridden by an older cache value in `notify_state`.
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .clear_zone_toggle(zone);
+                }
                 return Ok(());
             }
         }
 
         anyhow::bail!("Unable to set {instance} for {device}");
+    }
+
+    /// Turn gradient blending (`gradientToggle`) on or off.
+    ///
+    /// Fixtures with `zone_toggles` and a registered `SetGradientToggle` codec
+    /// (e.g. H2800 `33 a3 <on>`) prefer LAN `ptReal`, then AWS IoT `ptReal`
+    /// (when not disabled by `GOVEE_NO_IOT_CONTROL`), before falling back to
+    /// the Platform API.
+    pub async fn device_set_gradient_toggle(
+        self: &Arc<Self>,
+        device: &Device,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        if device.supports_zone_toggles() {
+            if let Ok(command) =
+                Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetGradientToggle { on })
+            {
+                if let Some(lan_dev) = &device.lan_device {
+                    log::info!("Using LAN API to set {device} gradientToggle to {on}");
+                    lan_dev.send_real(command.base64()).await?;
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .set_gradient_state(on);
+                    return Ok(());
+                }
+
+                if device.iot_api_supported() {
+                    if let Some(iot) = self.iot_for_command(device).await {
+                        if let Some(info) = &device.undoc_device_info {
+                            if iot.is_device_compatible(&info.entry) {
+                                log::info!("Using IoT API to set {device} gradientToggle to {on}");
+                                iot.send_real(&info.entry, command.base64()).await?;
+                                self.device_mut(&device.sku, &device.id)
+                                    .await
+                                    .set_gradient_state(on);
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(client) = self.get_platform_client().await {
+            if let Some(info) = &device.http_device_info {
+                log::info!("Using Platform API to set {device} gradientToggle to {on}");
+                client
+                    .set_toggle_state(info, crate::ble::GRADIENT_TOGGLE_INSTANCE, on)
+                    .await?;
+                // Clear any stale LAN/IoT cached state so Platform API's own
+                // `http_device_state` remains authoritative instead of being
+                // overridden by an older cache value (and avoid populating the
+                // cache for non-zone devices like H6199).
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .clear_gradient_state();
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("Unable to set gradientToggle for {device}");
     }
 
     // FIXME: this function probably shouldn't exist here
@@ -936,23 +1076,27 @@ impl State {
         b: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
-                device.local_segment_protocol(),
-                crate::ble::segment_fits_local_bitmask(segment),
-            ) {
-                let color = crate::lan_api::DeviceColor { r, g, b };
-                log::info!("Using LAN API to set {device} segment {segment} color");
-                lan_dev.send_segment_rgb(segment, color).await?;
-                return Ok(());
-            }
-            if device.local_segment_protocol()
-                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
-                && segment < crate::ble::GROUP_MASK_MAX_GROUPS
-            {
-                let color = crate::lan_api::DeviceColor { r, g, b };
-                log::info!("Using LAN API to set {device} group {segment} color");
-                lan_dev.send_groups_rgb(&[segment], color).await?;
-                return Ok(());
+            match device.local_segment_protocol() {
+                Some(protocol)
+                    if crate::ble::segment_fits_local_bitmask(segment)
+                        && protocol.segment_rgb_layout().is_some() =>
+                {
+                    if let Some(layout) = protocol.segment_rgb_layout() {
+                        let color = crate::lan_api::DeviceColor { r, g, b };
+                        log::info!("Using LAN API to set {device} segment {segment} color");
+                        lan_dev.send_segment_rgb(layout, segment, color).await?;
+                        return Ok(());
+                    }
+                }
+                Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
+                    if segment < crate::ble::GROUP_MASK_MAX_GROUPS =>
+                {
+                    let color = crate::lan_api::DeviceColor { r, g, b };
+                    log::info!("Using LAN API to set {device} group {segment} color");
+                    lan_dev.send_groups_rgb(&[segment], color).await?;
+                    return Ok(());
+                }
+                _ => {}
             }
         }
 
@@ -974,33 +1118,41 @@ impl State {
         percent: u8,
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
-            if let (Some(crate::service::quirks::LocalSegmentProtocol::HexaPtReal), true) = (
-                device.local_segment_protocol(),
-                crate::ble::segment_fits_local_bitmask(segment),
-            ) {
-                if percent == 0 {
-                    // On H6061, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the panel off.
-                    log::info!("Using LAN API to turn {device} segment {segment} off");
-                    lan_dev
-                        .send_segment_rgb(segment, crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 })
-                        .await?;
-                } else {
-                    log::info!(
-                        "Using LAN API to set {device} segment {segment} brightness to {percent}%"
-                    );
-                    lan_dev.send_segment_brightness(segment, percent).await?;
+            match device.local_segment_protocol() {
+                Some(protocol)
+                    if crate::ble::segment_fits_local_bitmask(segment)
+                        && protocol.segment_rgb_layout().is_some() =>
+                {
+                    if let Some(layout) = protocol.segment_rgb_layout() {
+                        if percent == 0 {
+                            // On H6061 and H2800, brightness=0 leaves a dim glow; rgb=(0,0,0) turns the segment off.
+                            log::info!("Using LAN API to turn {device} segment {segment} off");
+                            lan_dev
+                                .send_segment_rgb(
+                                    layout,
+                                    segment,
+                                    crate::lan_api::DeviceColor { r: 0, g: 0, b: 0 },
+                                )
+                                .await?;
+                        } else {
+                            log::info!(
+                                "Using LAN API to set {device} segment {segment} brightness to {percent}%"
+                            );
+                            lan_dev.send_segment_brightness(segment, percent).await?;
+                        }
+                        return Ok(());
+                    }
                 }
-                return Ok(());
-            }
-            if device.local_segment_protocol()
-                == Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
-                && segment < crate::ble::GROUP_MASK_MAX_GROUPS
-            {
-                log::info!(
-                    "Using LAN API to set {device} group {segment} brightness to {percent}%"
-                );
-                lan_dev.send_groups_brightness(&[segment], percent).await?;
-                return Ok(());
+                Some(crate::service::quirks::LocalSegmentProtocol::GroupMaskPtReal)
+                    if segment < crate::ble::GROUP_MASK_MAX_GROUPS =>
+                {
+                    log::info!(
+                        "Using LAN API to set {device} group {segment} brightness to {percent}%"
+                    );
+                    lan_dev.send_groups_brightness(&[segment], percent).await?;
+                    return Ok(());
+                }
+                _ => {}
             }
         }
 
@@ -2283,5 +2435,647 @@ mod tests {
             sent[before]["payload"]["capability"]["value"]["sensitivity"], 7,
             "the fallback must use the caller's snapshot"
         );
+    }
+
+    async fn recv_lan_pt_real(sock: &tokio::net::UdpSocket) -> Vec<String> {
+        let mut buf = [0u8; 2048];
+        let (len, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), sock.recv_from(&mut buf))
+                .await
+                .expect("timed out waiting for LAN ptReal UDP packet")
+                .expect("recv_from failed");
+        let json: serde_json::Value =
+            serde_json::from_slice(&buf[..len]).expect("valid JSON LAN payload");
+        assert_eq!(json["msg"]["cmd"], "ptReal");
+        serde_json::from_value(json["msg"]["data"]["command"].clone())
+            .expect("ptReal command array")
+    }
+
+    #[tokio::test]
+    async fn h2800_and_h706_lan_segment_and_zone_routing_over_udp() {
+        const H2800_ID: &str = "H2:80:00:TE:ST:00:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        let port = sock.local_addr().unwrap().port();
+        crate::lan_api::set_test_cmd_port(H2800_ID, port);
+
+        let state: StateHandle = Arc::new(State::new());
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: H2800_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        }
+        let device = state.device_by_id(H2800_ID).await.unwrap();
+
+        // Segment RGB (seg 0, #123456) -> RGBIC bitmask at bytes 12..=13
+        state
+            .device_set_segment_rgb(&device, 0, 0x12, 0x34, 0x56)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_segment_rgb(
+                crate::ble::SegmentRgbLayout::Rgbic,
+                &[0],
+                0x12,
+                0x34,
+                0x56,
+            )
+            .unwrap()
+            .base64()
+        );
+
+        // Segment brightness 42% (seg 0)
+        state
+            .device_set_segment_brightness(&device, 0, 42)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_segment_brightness(&[0], 42)
+                .unwrap()
+                .base64()
+        );
+
+        // Segment brightness 0% -> RGBIC RGB (0,0,0) with bitmask at bytes 12..=13
+        state
+            .device_set_segment_brightness(&device, 8, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_segment_rgb(crate::ble::SegmentRgbLayout::Rgbic, &[8], 0, 0, 0)
+                .unwrap()
+                .base64()
+        );
+
+        // Zone toggle: deskLightToggle ON -> 33 36 02 01, leaving other zones None
+        state
+            .device_set_element_toggle(&device, "deskLightToggle", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &SetElementToggle {
+                    element: crate::ble::ZoneToggle::Desk.element_index(),
+                    on: true,
+                }
+            )
+            .unwrap()
+            .base64()
+        );
+        let updated = state.device_by_id(H2800_ID).await.unwrap();
+        assert_eq!(
+            updated.zone_state,
+            crate::service::device::ZoneState {
+                ambient: None,
+                wall_wash: None,
+                desk: Some(true),
+            }
+        );
+
+        // Gradient toggle ON -> 33 a3 01
+        state
+            .device_set_gradient_toggle(&device, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetGradientToggle { on: true })
+                .unwrap()
+                .base64()
+        );
+        assert_eq!(
+            state.device_by_id(H2800_ID).await.unwrap().gradient_state,
+            Some(true)
+        );
+
+        // H2800 must not match H1270's mainLightToggle element index.
+        assert!(state
+            .device_set_element_toggle(&device, "mainLightToggle", true)
+            .await
+            .is_err());
+
+        // Regression check: H706 GroupMaskPtReal must still route group 0..15
+        // colour and brightness through its group frames, never Hexa/Rgbic frames.
+        const H706_ID: &str = "H7:06:00:GR:OU:P0:00:01";
+        let h706_sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket for H706");
+        crate::lan_api::set_test_cmd_port(H706_ID, h706_sock.local_addr().unwrap().port());
+        let mut h706 = Device::new("H706A", H706_ID);
+        h706.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: H706_ID.to_string(),
+            sku: "H706A".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        state
+            .device_set_segment_rgb(&h706, 2, 0xaa, 0xbb, 0xcc)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&h706_sock).await,
+            crate::ble::encode_group_rgb(&[2], 0xaa, 0xbb, 0xcc)
+                .unwrap()
+                .base64()
+        );
+        state
+            .device_set_segment_brightness(&h706, 2, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&h706_sock).await,
+            crate::ble::encode_group_brightness(&[2], 0)
+                .unwrap()
+                .base64()
+        );
+
+        // Without LAN, IoT, or Platform API, commands fail cleanly.
+        let offline = Device::new("H2800", "H2:80:00:OF:FL:IN:E0:01");
+        assert!(state
+            .device_set_segment_rgb(&offline, 0, 255, 0, 0)
+            .await
+            .is_err());
+        assert!(state
+            .device_set_element_toggle(&offline, "ambientLightToggle", true)
+            .await
+            .is_err());
+        assert!(state
+            .device_set_gradient_toggle(&offline, false)
+            .await
+            .is_err());
+    }
+
+    fn platform_toggle_cap(instance: &str) -> crate::platform_api::DeviceCapability {
+        crate::platform_api::from_json(format!(
+            r#"{{
+                "type": "devices.capabilities.toggle",
+                "instance": "{instance}",
+                "parameters": {{
+                    "dataType": "ENUM",
+                    "options": [
+                        {{"name": "on", "value": 1}},
+                        {{"name": "off", "value": 0}}
+                    ]
+                }}
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    fn test_undoc_entry(sku: &str, id: &str) -> crate::undoc_api::DeviceEntry {
+        test_undoc_entry_with_settings(sku, id, &format!(r#"{{\"topic\":\"GA/test-{sku}\"}}"#))
+    }
+
+    fn test_undoc_entry_with_settings(
+        sku: &str,
+        id: &str,
+        device_settings_json: &str,
+    ) -> crate::undoc_api::DeviceEntry {
+        crate::platform_api::from_json(format!(
+            r#"{{
+                "attributesId": 0,
+                "device": "{id}",
+                "deviceExt": {{
+                    "deviceSettings": "{device_settings_json}",
+                    "extResources": "{{}}",
+                    "lastDeviceData": "{{}}"
+                }},
+                "deviceName": "Test {sku}",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "{sku}",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "1.0",
+                "versionSoft": "1.0"
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    async fn spawn_platform_control_mock(
+    ) -> (String, Arc<tokio::sync::Mutex<Vec<serde_json::Value>>>) {
+        use axum::{extract::State as AxumState, routing::post, Json, Router};
+
+        type Captured = Arc<tokio::sync::Mutex<Vec<serde_json::Value>>>;
+
+        async fn control(
+            AxumState(captured): AxumState<Captured>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            let cap_type = body["payload"]["capability"]["type"]
+                .as_str()
+                .unwrap_or("devices.capabilities.toggle")
+                .to_string();
+            let instance = body["payload"]["capability"]["instance"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_string();
+            let value = body["payload"]["capability"]["value"].clone();
+            captured.lock().await.push(body);
+            Json(serde_json::json!({
+                "requestId": "test",
+                "code": 200,
+                "msg": "success",
+                "capability": {
+                    "type": cap_type,
+                    "instance": instance,
+                    "value": value,
+                    "state": {},
+                },
+            }))
+        }
+
+        let captured: Captured = Arc::new(tokio::sync::Mutex::new(vec![]));
+        let app = Router::new()
+            .route("/router/api/v1/device/control", post(control))
+            .with_state(captured.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock platform control server");
+        let addr = listener.local_addr().expect("mock local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Verifies toggle transport fallbacks and cache isolation across SKUs:
+    /// - Platform fallback in `device_set_gradient_toggle` does not populate
+    ///   `device.gradient_state` on non-zone lights (e.g. H6199).
+    /// - Platform fallback clears stale LAN/IoT zone and gradient caches on
+    ///   zone-toggle devices (e.g. H2800) when IoT is disconnected.
+    /// - H1270 does not send `33 30` over untested LAN UDP.
+    #[tokio::test]
+    async fn toggle_fallbacks_preserve_platform_state_and_isolate_h1270_from_lan() {
+        use std::sync::atomic::Ordering;
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+
+        // Non-zone light (H6199) gradient toggle over Platform must not set `gradient_state`.
+        const H6199_ID: &str = "H6:19:90:00:00:00:00:01";
+        {
+            let mut d = state.device_mut("H6199", H6199_ID).await;
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H6199".to_string(),
+                device: H6199_ID.to_string(),
+                device_name: "RGBIC Strip".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![platform_toggle_cap("gradientToggle")],
+            });
+        }
+        let h6199 = state.device_by_id(H6199_ID).await.unwrap();
+        state
+            .device_set_gradient_toggle(&h6199, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.device_by_id(H6199_ID).await.unwrap().gradient_state,
+            None,
+            "Platform fallback must not cache gradient_state on non-zone devices"
+        );
+
+        // H2800 with disconnected IoT and Platform info (no LAN) falls back
+        // cleanly to Platform API and clears stale zone/gradient cache entries.
+        let client = mosquitto_rs::Client::with_id("g2m-toggle-fallback-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(false, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        const H2800_PLAT_ID: &str = "H2:80:00:PL:AT:00:00:01";
+        {
+            let mut d = state.device_mut("H2800", H2800_PLAT_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H2800", H2800_PLAT_ID), None);
+            d.set_zone_toggle(crate::ble::ZoneToggle::Desk, true);
+            d.set_zone_toggle(crate::ble::ZoneToggle::Ambient, true);
+            d.set_gradient_state(false);
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H2800".to_string(),
+                device: H2800_PLAT_ID.to_string(),
+                device_name: "Monitor Light Bar".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![
+                    platform_toggle_cap("deskLightToggle"),
+                    platform_toggle_cap("gradientToggle"),
+                ],
+            });
+        }
+        let h2800 = state.device_by_id(H2800_PLAT_ID).await.unwrap();
+        state
+            .device_set_element_toggle(&h2800, "deskLightToggle", false)
+            .await
+            .unwrap();
+        state
+            .device_set_gradient_toggle(&h2800, true)
+            .await
+            .unwrap();
+
+        let h2800_after = state.device_by_id(H2800_PLAT_ID).await.unwrap();
+        assert_eq!(
+            h2800_after.zone_state.desk, None,
+            "Platform fallback must clear stale zone_state for the toggled zone"
+        );
+        assert_eq!(
+            h2800_after.zone_state.ambient,
+            Some(true),
+            "Platform fallback must leave unrelated zone caches untouched"
+        );
+        assert_eq!(
+            h2800_after.gradient_state, None,
+            "Platform fallback must clear stale gradient_state"
+        );
+        assert_eq!(
+            captured.lock().await.len(),
+            3,
+            "H6199 gradient + H2800 desk + H2800 gradient should all reach Platform API"
+        );
+
+        // H1270 with a LAN device (and no IoT/Platform info) must not send
+        // `33 30` over LAN UDP.
+        const H1270_ID: &str = "H1:27:00:00:00:00:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket for H1270");
+        crate::lan_api::set_test_cmd_port(H1270_ID, sock.local_addr().unwrap().port());
+        let mut h1270 = Device::new("H1270", H1270_ID);
+        h1270.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: H1270_ID.to_string(),
+            sku: "H1270".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        assert!(
+            state
+                .device_set_element_toggle(&h1270, "mainLightToggle", true)
+                .await
+                .is_err(),
+            "H1270 without IoT or Platform info must not fall back to LAN ptReal"
+        );
+        let mut buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "H1270 must emit zero LAN UDP packets for element toggles"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_zone_status_hydrates_only_while_lan_state_is_incomplete() {
+        use std::sync::atomic::Ordering;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let client = mosquitto_rs::Client::with_id("g2m-zone-status-hydrate-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        // Combined (LAN + IoT) with unknown zone/gradient state: requests an
+        // initial IoT status snapshot despite LAN skipping `poll_iot_api`.
+        const LAN_IOT_ID: &str = "H2:80:00:ST:AT:US:00:01";
+        {
+            let mut d = state.device_mut("H2800", LAN_IOT_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: LAN_IOT_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_undoc_device_info(test_undoc_entry("H2800", LAN_IOT_ID), None);
+        }
+        let lan_iot_dev = state.device_by_id(LAN_IOT_ID).await.unwrap();
+        let err = state
+            .poll_zone_status(&lan_iot_dev)
+            .await
+            .expect_err("unconnected test mosquitto client should surface publish error");
+        assert!(
+            err.to_string()
+                .contains("iot.request_status_update(zone status)"),
+            "LAN+IoT H2800 must request an initial IoT status snapshot, got: {err:#}"
+        );
+        assert!(
+            !state
+                .device_by_id(LAN_IOT_ID)
+                .await
+                .unwrap()
+                .zone_status_poll_due(),
+            "poll timestamp must be stamped to avoid tight retry loops"
+        );
+
+        // Once all zones and gradient are hydrated, no further IoT polls are sent.
+        const HYDRATED_ID: &str = "H2:80:00:ST:AT:US:00:03";
+        {
+            let mut d = state.device_mut("H2800", HYDRATED_ID).await;
+            d.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: HYDRATED_ID.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            d.set_undoc_device_info(test_undoc_entry("H2800", HYDRATED_ID), None);
+            d.set_zone_state(crate::ble::NotifyZoneState {
+                ambient: true,
+                wall_wash: false,
+                desk: true,
+            });
+            d.set_gradient_state(true);
+        }
+        let hydrated_dev = state.device_by_id(HYDRATED_ID).await.unwrap();
+        state
+            .poll_zone_status(&hydrated_dev)
+            .await
+            .expect("fully hydrated device should not trigger extra IoT polls");
+
+        // IoT-only (no LAN): `poll_iot_api` already calls `request_status_update`,
+        // so `poll_zone_status` is a no-op.
+        const IOT_ONLY_ID: &str = "H2:80:00:ST:AT:US:00:02";
+        {
+            let mut d = state.device_mut("H2800", IOT_ONLY_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H2800", IOT_ONLY_ID), None);
+        }
+        let iot_only_dev = state.device_by_id(IOT_ONLY_ID).await.unwrap();
+        state
+            .poll_zone_status(&iot_only_dev)
+            .await
+            .expect("IoT-only H2800 should skip duplicate request_status_update");
+    }
+
+    /// On H1270, the Platform API acknowledges `mainLightToggle` /
+    /// `backgroundLightToggle` without changing the light. When AWS IoT is
+    /// disconnected or the account entry has no IoT topic,
+    /// `device_set_element_toggle` must surface the IoT error rather than
+    /// falling through to a silent Platform no-op.
+    #[tokio::test]
+    async fn h1270_element_toggle_errors_when_iot_disconnected_or_topic_missing() {
+        use std::sync::atomic::Ordering;
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+
+        let client = mosquitto_rs::Client::with_id("g2m-h1270-iot-down-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(false, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        // Disconnected IoT client -> errors instead of falling back to Platform.
+        const H1270_ID: &str = "H1:27:00:IO:TD:OW:N0:01";
+        {
+            let mut d = state.device_mut("H1270", H1270_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H1270", H1270_ID), None);
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H1270".to_string(),
+                device: H1270_ID.to_string(),
+                device_name: "H1270 Fixture".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![platform_toggle_cap("mainLightToggle")],
+            });
+        }
+        let h1270 = state.device_by_id(H1270_ID).await.unwrap();
+        assert!(
+            state
+                .device_set_element_toggle(&h1270, "mainLightToggle", true)
+                .await
+                .is_err(),
+            "H1270 must surface the IoT disconnect error rather than falling back to Platform"
+        );
+
+        // Connected IoT client but missing device topic -> still errors loudly
+        // instead of falling through to Platform.
+        connected.store(true, Ordering::Relaxed);
+        const H1270_NO_TOPIC: &str = "H1:27:00:NO:TO:PI:C0:01";
+        {
+            let mut d = state.device_mut("H1270", H1270_NO_TOPIC).await;
+            d.set_undoc_device_info(
+                test_undoc_entry_with_settings("H1270", H1270_NO_TOPIC, "{}"),
+                None,
+            );
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H1270".to_string(),
+                device: H1270_NO_TOPIC.to_string(),
+                device_name: "H1270 No Topic".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![platform_toggle_cap("mainLightToggle")],
+            });
+        }
+        let h1270_no_topic = state.device_by_id(H1270_NO_TOPIC).await.unwrap();
+        assert!(
+            state
+                .device_set_element_toggle(&h1270_no_topic, "mainLightToggle", true)
+                .await
+                .is_err(),
+            "H1270 with missing IoT topic must fail loudly rather than falling back to Platform"
+        );
+        assert!(
+            captured.lock().await.is_empty(),
+            "H1270 must not hit the Platform no-op toggle endpoint"
+        );
+    }
+
+    /// Listing a zone-toggle device in `GOVEE_NO_IOT_CONTROL` must bypass AWS
+    /// IoT for both zone and gradient toggles and fall through to Platform API.
+    #[tokio::test]
+    async fn zone_and_gradient_toggles_respect_no_iot_control() {
+        use std::sync::atomic::Ordering;
+
+        struct RestoreNoIotControl(Option<String>);
+        impl Drop for RestoreNoIotControl {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("GOVEE_NO_IOT_CONTROL", v),
+                    None => std::env::remove_var("GOVEE_NO_IOT_CONTROL"),
+                }
+            }
+        }
+
+        const H2800_NO_IOT_ID: &str = "H2:80:00:NO:IO:TC:00:01";
+        let _restore = RestoreNoIotControl(std::env::var("GOVEE_NO_IOT_CONTROL").ok());
+        std::env::set_var("GOVEE_NO_IOT_CONTROL", H2800_NO_IOT_ID.replace(':', ""));
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+
+        // Connected IoT client (would error on publish if chosen).
+        let client = mosquitto_rs::Client::with_id("g2m-h2800-no-iot-ctrl-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        {
+            let mut d = state.device_mut("H2800", H2800_NO_IOT_ID).await;
+            d.set_undoc_device_info(test_undoc_entry("H2800", H2800_NO_IOT_ID), None);
+            d.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
+                sku: "H2800".to_string(),
+                device: H2800_NO_IOT_ID.to_string(),
+                device_name: "Monitor Light Bar".to_string(),
+                device_type: crate::platform_api::DeviceType::Light,
+                capabilities: vec![
+                    platform_toggle_cap("deskLightToggle"),
+                    platform_toggle_cap("gradientToggle"),
+                ],
+            });
+        }
+        let device = state.device_by_id(H2800_NO_IOT_ID).await.unwrap();
+        assert!(!device.iot_api_supported());
+
+        state
+            .device_set_element_toggle(&device, "deskLightToggle", true)
+            .await
+            .expect("GOVEE_NO_IOT_CONTROL must bypass IoT and use Platform API");
+        state
+            .device_set_gradient_toggle(&device, true)
+            .await
+            .expect("GOVEE_NO_IOT_CONTROL must bypass IoT for gradientToggle too");
+        assert_eq!(captured.lock().await.len(), 2);
     }
 }
