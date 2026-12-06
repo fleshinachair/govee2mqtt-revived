@@ -1222,9 +1222,47 @@ pub enum GoveeBlePacket {
 #[derive(Debug)]
 pub struct Base64HexBytes(HexBytes);
 
+/// What a light says it is showing, from the `aa 05 <mode> …` frame of its
+/// status report.
+///
+/// A scene is `aa 05 04 <code>`, with the code in the byte order
+/// [`SetSceneCode`] sends it in. Seen on an H2800: `aa 05 04 19 82` while
+/// playing the scene with code 33305 (0x8219), picked in the Govee app. A
+/// scene set through the Platform API reads as code 100 there instead,
+/// whichever scene it is. A solid colour is `aa 05 15` on the H2800, H607C
+/// and H7020.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightModeReport {
+    Scene(u16),
+    Other(u8),
+}
+
+impl LightModeReport {
+    fn parse(frame: &[u8]) -> Option<Self> {
+        if frame.len() != 20 {
+            return None;
+        }
+        let (checksum, body) = frame.split_last()?;
+        if calculate_checksum(body) != *checksum {
+            return None;
+        }
+        match body {
+            [0xaa, 0x05, 0x04, lo, hi, ..] => Some(Self::Scene(u16::from_le_bytes([*lo, *hi]))),
+            [0xaa, 0x05, mode, ..] => Some(Self::Other(*mode)),
+            _ => None,
+        }
+    }
+}
+
 impl Base64HexBytes {
     pub fn decode_for_sku(&self, sku: &str) -> GoveeBlePacket {
         MGR.decode_for_sku(sku, &self.0 .0)
+    }
+
+    /// Only meaningful for lights: other devices use `aa 05` for their own
+    /// settings.
+    pub fn light_mode_report(&self) -> Option<LightModeReport> {
+        LightModeReport::parse(&self.0 .0)
     }
 
     /// Whether this is a `33 05` mode command. A light that was just given a
@@ -1909,6 +1947,35 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
 
     fn frame(base64: &str) -> Base64HexBytes {
         serde_json::from_value(serde_json::Value::String(base64.to_string())).unwrap()
+    }
+
+    #[test]
+    fn light_mode_report() {
+        // Captured from an H2800 playing "Neon City" (code 33305), then
+        // "Leisure" (33309), then showing a solid colour
+        assert_eq!(
+            frame("qgUEGYIAAAAAAAAAAAAAAAAAADA=").light_mode_report(),
+            Some(LightModeReport::Scene(33305))
+        );
+        assert_eq!(
+            frame("qgUEHYIAAAAAAAAAAAAAAAAAADQ=").light_mode_report(),
+            Some(LightModeReport::Scene(33309))
+        );
+        assert_eq!(
+            frame("qgUVAAAAAAAAAAAAAAAAAAAAALo=").light_mode_report(),
+            Some(LightModeReport::Other(0x15))
+        );
+        // Another part of the same status report
+        assert_eq!(
+            frame("qhEAHg8PAP8yAAAAAAAAAAAAAGg=").light_mode_report(),
+            None
+        );
+        // A wrong checksum, and a frame that is cut short
+        assert_eq!(
+            frame("qgUEGYIAAAAAAAAAAAAAAAAAADE=").light_mode_report(),
+            None
+        );
+        assert_eq!(frame("qgUEGYI=").light_mode_report(), None);
     }
 
     #[test]

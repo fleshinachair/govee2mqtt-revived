@@ -651,7 +651,13 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     }
 
     if let Some(op) = &packet.op {
+        let is_light = matches!(device.device_type(), DeviceType::Light);
         for cmd in &op.command {
+            if is_light {
+                if let Some(report) = cmd.light_mode_report() {
+                    device.set_reported_light_mode(report);
+                }
+            }
             let decoded = cmd.decode_for_sku(sku);
             log::debug!("Decoded: {decoded:?} for {sku}");
             match decoded {
@@ -959,6 +965,43 @@ mod test {
             "op": {"command": [mode_frame, "qhEAHg8PAP8yAAAAAAAAAAAAAGg="]}
         }))
         .unwrap()
+    }
+
+    /// The frames are an H2800's: `aa 05 04 19 82` after "Neon City" was
+    /// picked in the Govee app, and `aa 05 15` while it showed a solid colour.
+    #[test]
+    fn status_names_the_scene_picked_in_the_govee_app() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:00:11");
+        device.set_scene_names_by_code([(33305, "Neon City".to_string())].into_iter().collect());
+
+        let scene = h2800_status(1, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
+        merge_iot_packet(&mut device, "H2800", &scene);
+        assert_eq!(device.active_scene_name(), Some("Neon City"));
+
+        let solid_colour = h2800_status(1, "qgUVAAAAAAAAAAAAAAAAAAAAALo=");
+        merge_iot_packet(&mut device, "H2800", &solid_colour);
+        assert_eq!(device.active_scene_name(), None);
+
+        // The light keeps reporting its last scene while it is off
+        let off = h2800_status(0, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
+        merge_iot_packet(&mut device, "H2800", &off);
+        assert_eq!(device.active_scene_name(), None);
+    }
+
+    /// A humidifier uses `aa 05` for its own modes
+    #[test]
+    fn mode_frame_of_another_kind_of_device_is_not_a_scene() {
+        let mut device = Device::new("H7160", "AA:BB:CC:DD:EE:FF:00:11");
+        device.set_scene_names_by_code([(1, "Sleep".to_string())].into_iter().collect());
+        let packet: Packet = serde_json::from_value(serde_json::json!({
+            "sku": "H7160",
+            "device": "AA:BB:CC:DD:EE:FF:00:11",
+            "state": {"onOff": 1},
+            "op": {"command": ["qgUEAQAAAAAAAAAAAAAAAAAAAKo="]}
+        }))
+        .unwrap();
+        merge_iot_packet(&mut device, "H7160", &packet);
+        assert_eq!(device.active_scene_name(), None);
     }
 
     /// What an H2800 pushed when a scene was picked in the Govee app: the
