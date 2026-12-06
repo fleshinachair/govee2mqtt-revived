@@ -210,8 +210,12 @@ pub struct Device {
     pub element_state: Option<NotifyElementState>,
     /// Last reported or optimistically toggled 3-zone states (`aa 36`)
     pub zone_state: ZoneState,
+    /// True once `zone_state` has been confirmed by an IoT `aa 36` report
+    pub zone_state_confirmed: bool,
     /// Last reported or optimistically toggled gradient state (`aa 05 15` / `aa a3`)
     pub gradient_state: Option<bool>,
+    /// True once `gradient_state` has been confirmed by an IoT `aa 05 15` / `aa a3` report
+    pub gradient_state_confirmed: bool,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -541,22 +545,32 @@ impl Device {
             wall_wash: Some(zones.wall_wash),
             desk: Some(zones.desk),
         };
+        self.zone_state_confirmed = true;
     }
 
     pub fn set_zone_toggle(&mut self, zone: ZoneToggle, on: bool) {
         self.zone_state.set(zone, on);
+        self.zone_state_confirmed = false;
     }
 
     pub fn clear_zone_toggle(&mut self, zone: ZoneToggle) {
         self.zone_state.clear(zone);
+        self.zone_state_confirmed = false;
     }
 
     pub fn set_gradient_state(&mut self, on: bool) {
         self.gradient_state.replace(on);
+        self.gradient_state_confirmed = false;
+    }
+
+    pub fn set_gradient_state_from_iot(&mut self, on: bool) {
+        self.gradient_state.replace(on);
+        self.gradient_state_confirmed = true;
     }
 
     pub fn clear_gradient_state(&mut self) {
         self.gradient_state = None;
+        self.gradient_state_confirmed = false;
     }
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {
@@ -637,13 +651,22 @@ impl Device {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.zone_toggles)
     }
 
+    pub fn has_iot_topic(&self) -> bool {
+        self.undoc_device_info
+            .as_ref()
+            .is_some_and(|info| info.entry.device_topic().is_ok())
+    }
+
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
     }
 
     pub fn zone_status_hydration_needed(&self) -> bool {
-        self.zone_state.is_incomplete() || self.gradient_state.is_none()
+        self.zone_state.is_incomplete()
+            || !self.zone_state_confirmed
+            || self.gradient_state.is_none()
+            || !self.gradient_state_confirmed
     }
 
     pub fn zone_status_poll_due(&self) -> bool {

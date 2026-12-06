@@ -665,7 +665,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                     device.set_zone_state(zones);
                 }
                 GoveeBlePacket::NotifyGradientState(grad) => {
-                    device.set_gradient_state(grad.on);
+                    device.set_gradient_state_from_iot(grad.on);
                 }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);

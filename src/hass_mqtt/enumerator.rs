@@ -193,10 +193,7 @@ pub async fn enumerate_entities_for_device(
     }
 
     // The readings only arrive via IoT
-    let iot_reachable = d
-        .undoc_device_info
-        .as_ref()
-        .is_some_and(|info| info.entry.device_topic().is_ok());
+    let iot_reachable = d.has_iot_topic();
     if d.supports_energy_monitoring() && iot_reachable {
         for reading in &ENERGY_MONITORING_READINGS {
             entities.add(EnergyMonitoringSensor::new(d, state, reading));
@@ -245,9 +242,11 @@ pub async fn enumerate_entities_for_device(
     }
 
     // Fixtures with LAN/IoT zone and gradient toggles expose synthetic
-    // switches when LAN or IoT transport is available (omitting any already
+    // switches when LAN or IoT control is enabled (omitting any already
     // advertised by the Platform API).
-    if d.supports_zone_toggles() && (d.lan_device.is_some() || iot_reachable) {
+    if d.supports_zone_toggles()
+        && (d.lan_device.is_some() || (iot_reachable && d.iot_api_supported()))
+    {
         for switch in CapabilitySwitch::unadvertised_zone_and_gradient_toggles(d, state).await? {
             entities.add(switch);
         }

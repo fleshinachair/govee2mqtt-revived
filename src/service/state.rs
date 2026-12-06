@@ -796,21 +796,16 @@ impl State {
         anyhow::bail!("Unable to control color temperature for {device}");
     }
 
-    /// Turn one light element (main panel / background halo ring) on or off.
-    ///
-    /// The Platform API exposes these as the `mainLightToggle` and
-    /// `backgroundLightToggle` instances, but at least on the H1270 those
-    /// report success without changing anything. The IoT path carries the
-    /// packet the vendor app itself uses, so try it first and only fall back
-    /// to the Platform API for devices we have no packet encoding for.
     /// Turn one light element/zone of a multi-element fixture on or off.
     ///
     /// Fixtures with `zone_toggles` (e.g. H2800's 3-zone `33 36`) prefer local
     /// LAN `ptReal`, then AWS IoT `ptReal` (when not disabled by
     /// `GOVEE_NO_IOT_CONTROL`), before falling back to the Platform API.
-    /// Other multi-element fixtures (such as H1270's `33 30`) keep using
-    /// `get_iot_client()` directly so an IoT outage or missing topic surfaces
-    /// as an error instead of falling through to a silent Platform no-op.
+    /// Other multi-element fixtures (such as H1270/H1250's `33 30`, whose
+    /// Platform API `mainLightToggle`/`backgroundLightToggle` report success
+    /// without changing the light) keep using `get_iot_client()` directly so
+    /// an IoT outage or missing topic surfaces as an error instead of falling
+    /// through to a silent Platform no-op.
     pub async fn device_set_element_toggle(
         self: &Arc<Self>,
         device: &Device,
@@ -2921,13 +2916,31 @@ mod tests {
                 wall_wash: false,
                 desk: true,
             });
-            d.set_gradient_state(true);
+            d.set_gradient_state_from_iot(true);
         }
         let hydrated_dev = state.device_by_id(HYDRATED_ID).await.unwrap();
         state
             .poll_zone_status(&hydrated_dev)
             .await
             .expect("fully hydrated device should not trigger extra IoT polls");
+
+        // An unconfirmed optimistic LAN write marks the state unconfirmed so
+        // `poll_zone_status` asks IoT again to correct a lost datagram or
+        // unpowered light bar once it comes back online.
+        {
+            let mut d = state.device_mut("H2800", HYDRATED_ID).await;
+            d.set_zone_toggle(crate::ble::ZoneToggle::Desk, false);
+        }
+        let unconfirmed_dev = state.device_by_id(HYDRATED_ID).await.unwrap();
+        let err = state
+            .poll_zone_status(&unconfirmed_dev)
+            .await
+            .expect_err("unconfirmed LAN write must re-enable IoT status confirmation poll");
+        assert!(
+            err.to_string()
+                .contains("iot.request_status_update(zone status)"),
+            "expected IoT confirmation poll after unconfirmed LAN write, got: {err:#}"
+        );
 
         // IoT-only (no LAN): `poll_iot_api` already calls `request_status_update`,
         // so `poll_zone_status` is a no-op.
@@ -3085,5 +3098,40 @@ mod tests {
             .await
             .expect("GOVEE_NO_IOT_CONTROL must bypass IoT for gradientToggle too");
         assert_eq!(captured.lock().await.len(), 2);
+
+        // With `GOVEE_NO_IOT_CONTROL`, no LAN, and no Platform API, the 4
+        // synthetic zone/gradient switches must not be emitted (every press
+        // would fail).
+        let mut no_lan_no_platform = Device::new("H2800", H2800_NO_IOT_ID);
+        no_lan_no_platform.set_undoc_device_info(test_undoc_entry("H2800", H2800_NO_IOT_ID), None);
+        {
+            let mut d = state.device_mut("H2800", H2800_NO_IOT_ID).await;
+            d.set_scene_catalog(SceneCatalogCache {
+                platform_signature: None,
+                categories: vec![],
+            });
+        }
+        let mut entities = crate::hass_mqtt::instance::EntityList::new();
+        crate::hass_mqtt::enumerator::enumerate_entities_for_device(
+            &no_lan_no_platform,
+            &state,
+            &mut entities,
+        )
+        .await
+        .expect("enumeration must succeed");
+        let id = crate::service::hass::topic_safe_id(&no_lan_no_platform);
+        let uids: std::collections::BTreeSet<&str> = entities.unique_ids().into_iter().collect();
+        for suffix in [
+            "ambientLightToggle",
+            "wallWashingLightToggle",
+            "deskLightToggle",
+            "gradientToggle",
+        ] {
+            let uid = format!("gv2mqtt-{id}-{suffix}");
+            assert!(
+                !uids.contains(uid.as_str()),
+                "GOVEE_NO_IOT_CONTROL without LAN or Platform must omit {uid}"
+            );
+        }
     }
 }

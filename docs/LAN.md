@@ -75,10 +75,12 @@ For those who want the full picture:
 - **Unacknowledged `ptReal` writes (e.g. H2800 zone and gradient toggles):**
   Govee's LAN protocol has no acknowledgement or readback for `ptReal` toggle
   registers. When toggled over LAN, the bridge records the new value
-  optimistically, so if the light bar has no power, Home Assistant will show
-  the new state anyway until the next AWS IoT status push arrives. Without
-  AWS IoT configured, those entities remain `unknown` in Home Assistant until
-  toggled from Home Assistant.
+  optimistically as unconfirmed so Home Assistant updates immediately; when AWS
+  IoT is configured, the bridge keeps asking IoT for confirmation (every 300 s
+  until an IoT status reports the register), so a lost datagram or unpowered
+  light bar is corrected once it comes back online. Without AWS IoT configured,
+  those entities remain `unknown` in Home Assistant until toggled from Home
+  Assistant.
 
 See [Configuration → LAN API Control](CONFIG.md#lan-api-control) for all
 available settings.

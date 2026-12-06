@@ -435,7 +435,9 @@ fn load_quirks() -> HashMap<String, Quirk> {
             .with_show_as_preset_modes(&["Tea", "Coffee", "DIY"]),
         // Govee Smart Monitor Light Bar (H2800): hardware-verified LAN API,
         // 2700-6500K color temperature range, 16 local RGBIC segments, and
-        // 3-zone/gradient toggles over local ptReal (FW BLE 1.00.21 / Wi-Fi 1.01.14).
+        // 3-zone/gradient toggles over local ptReal (FW BLE 1.00.21 / Wi-Fi
+        // 1.01.14; fleshinachair/govee2mqtt-revived#9,
+        // fleshinachair/govee2mqtt-revived#15).
         Quirk::lan_api_capable_light("H2800", DESK)
             .with_color_temp_range(2700, 6500)
             .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 16)
