@@ -46,6 +46,11 @@ command_routes! {
     AUTO_STOP_ROUTE = "gv2mqtt/:id/set-auto-stop";
     SET_PIXELS_ROUTE = "gv2mqtt/:id/set-pixels";
     SET_GROUP_WHITE_ROUTE = "gv2mqtt/:id/set-group-white";
+    SET_POWER_MEMORY_ROUTE = "gv2mqtt/:id/set-power-memory";
+    SET_BRIGHTNESS_PREF_ROUTE = "gv2mqtt/:id/set-brightness-pref";
+    ONETAP_ADJUST_ROUTE = "gv2mqtt/:id/onetap-adjust";
+    SET_MOTION_DISTANCE_ROUTE = "gv2mqtt/:id/set-motion-distance";
+    SET_MOTION_TIMEOUT_ROUTE = "gv2mqtt/:id/set-motion-timeout";
 }
 
 /// A command topic that was instantiated from a registered route pattern.

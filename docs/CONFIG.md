@@ -219,7 +219,8 @@ instead, and keep your account for Tap-to-Run and room names.
 This needs the Platform API key. Commands to a listed device are slower and
 count against Govee's request limit. LAN control, where a device has it, is
 still used first. A few model-specific features, such as the separate lights of
-the H1270 and H1250, are only possible over AWS IoT and still use it.
+the H1270 and H1250 and the H2800's hardware and motion settings (when LAN is
+not used), are not exposed by the Platform API and still use AWS IoT.
 
 ## Wrong number of segments
 

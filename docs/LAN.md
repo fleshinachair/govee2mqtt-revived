@@ -72,13 +72,20 @@ For those who want the full picture:
   suspended. See
   [Configuration → Polling behavior on congested networks](CONFIG.md#polling-behavior-on-congested-networks)
   for tuning.
-- **Unacknowledged `ptReal` writes (e.g. H2800 zone and gradient toggles):**
-  Govee's LAN protocol has no acknowledgement or readback for `ptReal` toggle
-  registers. When toggled over LAN, the bridge records the new value
-  optimistically, so if the light bar has no power, Home Assistant will show
-  the new state anyway until the next AWS IoT status push arrives. Without
-  AWS IoT configured, those entities remain `unknown` in Home Assistant until
-  toggled from Home Assistant.
+- **Unacknowledged `ptReal` writes (e.g. H2800 zones, gradient, hardware and
+  motion settings):** Govee's LAN protocol has no acknowledgement or readback
+  for these `ptReal` registers. When written over LAN, the bridge records the
+  new value optimistically as unconfirmed so Home Assistant updates immediately;
+  when AWS IoT is configured, the bridge keeps asking IoT for confirmation
+  (every 300 s until an IoT status or readback reports the register), so a lost
+  datagram or unpowered light bar is corrected once it comes back online.
+  Without AWS IoT configured, the zone, gradient, power-off memory, ambient
+  brightness preference, and button indicator entities remain `unknown` in Home
+  Assistant until set from Home Assistant. The H2800 motion radar entities
+  (`Motion Mode`, `Motion Distance`, and `Motion Timeout`) require AWS IoT so
+  the bridge can read back the full `aa 47 01` frame (user schedule and
+  unit-specific firmware bytes) before writing, and are omitted in LAN-only
+  setups.
 
 See [Configuration → LAN API Control](CONFIG.md#lan-api-control) for all
 available settings.

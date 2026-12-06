@@ -122,6 +122,33 @@ impl CapabilitySwitch {
         }
         Ok(switches)
     }
+
+    pub async fn button_indicator(
+        device: &ServiceDevice,
+        state: &StateHandle,
+    ) -> anyhow::Result<Self> {
+        let mut switch = Self::new(
+            device,
+            state,
+            &DeviceCapability::synthetic_toggle("buttonIndicator"),
+        )
+        .await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:led-on".to_string());
+        Ok(switch)
+    }
+
+    pub async fn motion_mode(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let mut switch = Self::new(
+            device,
+            state,
+            &DeviceCapability::synthetic_toggle("motionMode"),
+        )
+        .await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:motion-sensor".to_string());
+        Ok(switch)
+    }
 }
 
 #[async_trait]
@@ -210,6 +237,8 @@ fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
         "mainLightToggle" => device.element_state.map(|e| e.main),
         "backgroundLightToggle" => device.element_state.map(|e| e.background),
         GRADIENT_TOGGLE_INSTANCE => device.gradient_state,
+        "buttonIndicator" => device.hardware_settings.button_indicator,
+        "motionMode" => device.hardware_settings.radar_config.map(|cfg| cfg.enabled),
         _ => None,
     }
 }
