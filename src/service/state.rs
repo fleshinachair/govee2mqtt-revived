@@ -1392,6 +1392,33 @@ impl State {
         Ok(catalog.categories)
     }
 
+    /// A light has announced a change of mode without saying what to: ask it
+    /// for its status, which says. Several changes in a row lead to one
+    /// request, after the last of them.
+    pub fn request_status_after_mode_change(self: &Arc<Self>, device_id: &str, count: u64) {
+        let state = self.clone();
+        let device_id = device_id.to_string();
+        tokio::spawn(async move {
+            sleep(MODE_CHANGE_SETTLE).await;
+            let Some(device) = state.device_by_id(&device_id).await else {
+                return;
+            };
+            if device.mode_change_count() != count {
+                return;
+            }
+            // Not `poll_iot_api`: that marks the device as polled, which
+            // would put off the regular poll of a light that is read through
+            // the Platform API
+            let Some((iot, entry)) = state.iot_device(&device).await else {
+                return;
+            };
+            log::debug!("Asking {device} for its status after a mode change");
+            if let Err(err) = iot.request_status_update(entry).await {
+                log::warn!("Asking {device} for its status after a mode change: {err:#}");
+            }
+        });
+    }
+
     /// Fetches the scene catalog from the Govee API (no caching).
     async fn fetch_scene_catalog(&self, device: &Device) -> anyhow::Result<SceneCatalogCache> {
         let platform_client = self.get_platform_client().await;
@@ -1675,6 +1702,10 @@ async fn scene_media_by_name(sku: &str) -> HashMap<String, (Vec<String>, Option<
     }
     media
 }
+
+/// How long to wait after a light announces a change of mode before asking for
+/// its status
+const MODE_CHANGE_SETTLE: Duration = Duration::from_secs(3);
 
 /// Builds scene entries from the authoritative platform name list, attaching undoc
 /// icon/hint metadata where the name matches (case-insensitively). Every platform

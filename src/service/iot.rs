@@ -1,6 +1,6 @@
 use crate::ble::{Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, NotifyHumidifierMode};
 use crate::lan_api::{DeviceColor, DeviceStatus};
-use crate::platform_api::from_json;
+use crate::platform_api::{from_json, DeviceType};
 use crate::service::device::{reported_brightness_percent, Device};
 use crate::service::state::StateHandle;
 use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
@@ -590,6 +590,22 @@ impl Packet {
         let device = self.device()?;
         Some((sku, device))
     }
+
+    /// Whether a light is saying that its mode was changed: it pushes the
+    /// `33 05` command it was given, with the contents zeroed. Seen on an
+    /// H2800 after a scene was picked in the Govee app, and after one was set
+    /// through the Platform API. The new mode is only in a status report.
+    ///
+    /// A colour or colour temperature picked in the Govee app arrives as a
+    /// `colorwc` packet instead, which carries the colour but not the mode
+    /// either.
+    fn announces_mode_change(&self) -> bool {
+        self.cmd.as_deref() == Some("colorwc")
+            || self
+                .op
+                .as_ref()
+                .is_some_and(|op| op.command.iter().any(Base64HexBytes::is_mode_command))
+    }
 }
 
 /// Merge one IoT packet into the device's cached IoT status.
@@ -739,9 +755,15 @@ async fn run_iot_subscriber(
                     Ok(packet) => {
                         log::debug!("{packet:?}");
                         if let Some((sku, device_id)) = packet.sku_and_device() {
-                            {
+                            let mode_change = {
                                 let mut device = state.device_mut(sku, device_id).await;
                                 merge_iot_packet(&mut device, sku, &packet);
+                                (packet.announces_mode_change()
+                                    && matches!(device.device_type(), DeviceType::Light))
+                                .then(|| device.note_mode_change())
+                            };
+                            if let Some(count) = mode_change {
+                                state.request_status_after_mode_change(device_id, count);
                             }
                             // Home Assistant's broker being away for a moment is
                             // no reason to end the Govee session
@@ -917,6 +939,64 @@ mod test {
         let state = device.device_state().expect("device state");
         assert_eq!(state.mode, Some(5));
         assert_eq!(state.mode_updated, Some(observed));
+    }
+
+    fn h2800_status(on_off: u8, mode_frame: &str) -> Packet {
+        serde_json::from_value(serde_json::json!({
+            "proType": 2,
+            "sku": "H2800",
+            "device": "AA:BB:CC:DD:EE:FF:00:11",
+            "cmd": "status",
+            "type": 0,
+            "state": {
+                "onOff": on_off,
+                "brightness": 99,
+                "color": {"r": 255, "g": 0, "b": 0},
+                "colorTemInKelvin": 0,
+                "mode": 7,
+                "result": 1
+            },
+            "op": {"command": [mode_frame, "qhEAHg8PAP8yAAAAAAAAAAAAAGg="]}
+        }))
+        .unwrap()
+    }
+
+    /// What an H2800 pushed when a scene was picked in the Govee app: the
+    /// scene command it was sent, with the contents zeroed.
+    #[test]
+    fn zeroed_mode_command_announces_a_mode_change() {
+        let push: Packet = serde_json::from_value(serde_json::json!({
+            "proType": 2,
+            "sku": "H2800",
+            "device": "AA:BB:CC:DD:EE:FF:00:11",
+            "cmd": "ptReal",
+            "type": 1,
+            "state": {"result": 1},
+            "op": {"command": [
+                "owoAAAAAAAAAAAAAAAAAAAAAAKk=",
+                "MwUAAAAAAAAAAAAAAAAAAAAAADY="
+            ]}
+        }))
+        .unwrap();
+        assert!(push.announces_mode_change());
+
+        // What it pushed when a colour was picked in the Govee app
+        let colour: Packet = serde_json::from_value(serde_json::json!({
+            "proType": 2,
+            "sku": "H2800",
+            "device": "AA:BB:CC:DD:EE:FF:00:11",
+            "cmd": "colorwc",
+            "type": 0,
+            "state": {"color": {"r": 0, "g": 255, "b": 0}, "colorTemInKelvin": 0, "result": 1}
+        }))
+        .unwrap();
+        assert!(colour.announces_mode_change());
+
+        let status = h2800_status(1, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
+        assert!(!status.announces_mode_change());
+        let no_frames: Packet =
+            serde_json::from_str(r#"{"sku":"H2800","device":"AA","state":{"onOff":1}}"#).unwrap();
+        assert!(!no_frames.announces_mode_change());
     }
 }
 

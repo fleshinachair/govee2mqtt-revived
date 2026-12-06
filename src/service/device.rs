@@ -233,6 +233,9 @@ pub struct Device {
 
     pub last_polled: Option<DateTime<Utc>>,
 
+    /// How many times the light has announced a change of mode
+    mode_change_count: u64,
+
     /// The scene the bridge last applied to this device. Govee never reports the
     /// live scene, so this is the bridge's own record. Cleared only when the bridge
     /// itself sets a solid color/temperature (see the command paths in state.rs).
@@ -525,6 +528,17 @@ impl Device {
 
     pub fn ip_addr(&self) -> Option<IpAddr> {
         self.lan_device.as_ref().map(|device| device.ip)
+    }
+
+    /// Records that the light announced a change of mode, and returns the
+    /// running count, so that only the last of a burst is followed up.
+    pub fn note_mode_change(&mut self) -> u64 {
+        self.mode_change_count = self.mode_change_count.wrapping_add(1);
+        self.mode_change_count
+    }
+
+    pub fn mode_change_count(&self) -> u64 {
+        self.mode_change_count
     }
 
     pub fn set_last_polled(&mut self) {

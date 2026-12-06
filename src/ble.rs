@@ -1227,6 +1227,13 @@ impl Base64HexBytes {
         MGR.decode_for_sku(sku, &self.0 .0)
     }
 
+    /// Whether this is a `33 05` mode command. A light that was just given a
+    /// new mode, by the Govee app for one, pushes that command back with its
+    /// contents zeroed, so it says that the mode changed but not to what.
+    pub fn is_mode_command(&self) -> bool {
+        matches!(self.0 .0.as_slice(), [0x33, 0x05, ..])
+    }
+
     pub fn encode_for_sku<T: 'static>(sku: &str, value: &T) -> anyhow::Result<Self> {
         MGR.encode_for_sku(sku, value)
             .map(|bytes| Base64HexBytes(HexBytes(bytes)))
@@ -1898,6 +1905,18 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
             decode_base64("H7170", "qhkENToyNjoxAAAAWHABEJx6AGg="),
             GoveeBlePacket::Generic(_)
         ));
+    }
+
+    fn frame(base64: &str) -> Base64HexBytes {
+        serde_json::from_value(serde_json::Value::String(base64.to_string())).unwrap()
+    }
+
+    #[test]
+    fn mode_command_echo() {
+        // What an H2800 pushes when the Govee app picks a scene
+        assert!(frame("MwUAAAAAAAAAAAAAAAAAAAAAADY=").is_mode_command());
+        assert!(!frame("owoAAAAAAAAAAAAAAAAAAAAAAKk=").is_mode_command());
+        assert!(!frame("qgUEGYIAAAAAAAAAAAAAAAAAADA=").is_mode_command());
     }
 
     #[test]
