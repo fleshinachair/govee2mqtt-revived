@@ -1,6 +1,7 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE,
+    SET_BRIGHTNESS_PREF_ROUTE, SET_MOTION_TIMEOUT_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::service::device::Device as ServiceDevice;
@@ -8,7 +9,7 @@ use crate::service::hass::{
     availability_topic, topic_safe_id, topic_safe_string, HassClient, IdParameter,
 };
 use crate::service::state::StateHandle;
-use anyhow::anyhow;
+use anyhow::{anyhow, Context};
 use async_trait::async_trait;
 use mosquitto_rs::router::{Params, Payload, State};
 use serde::{Deserialize, Serialize};
@@ -339,6 +340,222 @@ fn parse_music_sensitivity(value: &str) -> anyhow::Result<u8> {
         "music sensitivity must be a finite number, got {value:?}"
     );
     Ok(parsed.round().clamp(0.0, 100.0) as u8)
+}
+
+fn brightness_pref_state_topic(device: &ServiceDevice) -> String {
+    format!("gv2mqtt/{}/notify-brightness-pref", topic_safe_id(device))
+}
+
+fn parse_brightness_pref(value: &str) -> anyhow::Result<u8> {
+    let parsed = value
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| anyhow::anyhow!("brightness preference must be a number, got {value:?}"))?;
+    anyhow::ensure!(
+        parsed.is_finite(),
+        "brightness preference must be a finite number, got {value:?}"
+    );
+    Ok(parsed.round().clamp(1.0, 100.0) as u8)
+}
+
+/// Ambient light brightness preference (`1..=100`).
+pub struct BrightnessPrefNumber {
+    number: NumberConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl BrightnessPrefNumber {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_BRIGHTNESS_PREF_ROUTE, &[("id", &id)])?;
+        let state_topic = brightness_pref_state_topic(device);
+        let unique_id = format!("gv2mqtt-{id}-brightness-pref");
+
+        Ok(Self {
+            number: NumberConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Ambient Brightness Preference".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id,
+                    entity_category: Some("config".to_string()),
+                    icon: Some("mdi:brightness-auto".to_string()),
+                },
+                command_topic,
+                state_topic: Some(state_topic),
+                payload_reset: None,
+                min: Some(1.0),
+                max: Some(100.0),
+                step: 1.0,
+                unit_of_measurement: None,
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl EntityInstance for BrightnessPrefNumber {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.number.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.number.base.unique_id
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        if let Some(pref) = device.hardware_settings.brightness_pref {
+            self.number.notify_state(client, &pref.to_string()).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_brightness_pref(
+    Payload(value): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let pref = parse_brightness_pref(&value)?;
+    let device = state.resolve_device_for_control(&id).await?;
+    state
+        .device_set_brightness_pref(&device, pref)
+        .await
+        .context("mqtt_set_brightness_pref")?;
+
+    if let Some(client) = state.get_hass_client().await {
+        client
+            .publish(brightness_pref_state_topic(&device), pref.to_string())
+            .await?;
+    }
+    Ok(())
+}
+
+fn motion_timeout_state_topic(device: &ServiceDevice) -> String {
+    format!("gv2mqtt/{}/notify-motion-timeout", topic_safe_id(device))
+}
+
+fn parse_motion_timeout(value: &str) -> anyhow::Result<u16> {
+    let parsed = value
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| anyhow::anyhow!("motion timeout must be a number, got {value:?}"))?;
+    anyhow::ensure!(
+        parsed.is_finite(),
+        "motion timeout must be a finite number, got {value:?}"
+    );
+    Ok(parsed.round().clamp(
+        f64::from(crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS),
+        f64::from(crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS),
+    ) as u16)
+}
+
+/// mmWave radar delayed shut-off interval (`30..=900` seconds).
+pub struct MotionTimeoutNumber {
+    number: NumberConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl MotionTimeoutNumber {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_MOTION_TIMEOUT_ROUTE, &[("id", &id)])?;
+        let state_topic = motion_timeout_state_topic(device);
+        let unique_id = format!("gv2mqtt-{id}-motion-timeout");
+
+        Ok(Self {
+            number: NumberConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Motion Timeout".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id,
+                    entity_category: Some("config".to_string()),
+                    icon: Some("mdi:timer-outline".to_string()),
+                },
+                command_topic,
+                state_topic: Some(state_topic),
+                payload_reset: None,
+                min: Some(f32::from(crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS)),
+                max: Some(f32::from(crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS)),
+                step: 1.0,
+                unit_of_measurement: Some("s"),
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl EntityInstance for MotionTimeoutNumber {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.number.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.number.base.unique_id
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        if let Some(cfg) = device.hardware_settings.radar_config {
+            let delay = cfg.delay_seconds.clamp(
+                crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
+                crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
+            );
+            self.number.notify_state(client, &delay.to_string()).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_motion_timeout(
+    Payload(value): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let delay_seconds = parse_motion_timeout(&value)?;
+    let device = state.resolve_device_for_control(&id).await?;
+    state
+        .device_set_motion_timeout(&device, delay_seconds)
+        .await
+        .context("mqtt_set_motion_timeout")?;
+
+    if let Some(client) = state.get_hass_client().await {
+        client
+            .publish(
+                motion_timeout_state_topic(&device),
+                delay_seconds.to_string(),
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 async fn publish_current_music_sensitivity_with<P: MusicSensitivityPublisher>(
@@ -1289,5 +1506,26 @@ mod test {
             "resolving must happen before device_mut, or an unknown id \
              conjures a device"
         );
+    }
+
+    #[test]
+    fn hardware_settings_number_parsers_clamp_valid_values_and_reject_non_finite_input() {
+        assert_eq!(parse_brightness_pref("0").unwrap(), 1);
+        assert_eq!(parse_brightness_pref(" 42.6 ").unwrap(), 43);
+        assert_eq!(parse_brightness_pref("100").unwrap(), 100);
+        assert_eq!(parse_brightness_pref("1000").unwrap(), 100);
+        assert!(parse_brightness_pref("NaN").is_err());
+        assert!(parse_brightness_pref("inf").is_err());
+        assert!(parse_brightness_pref("-inf").is_err());
+        assert!(parse_brightness_pref("abc").is_err());
+
+        assert_eq!(parse_motion_timeout("0").unwrap(), 30);
+        assert_eq!(parse_motion_timeout("30").unwrap(), 30);
+        assert_eq!(parse_motion_timeout(" 120.4 ").unwrap(), 120);
+        assert_eq!(parse_motion_timeout("1000").unwrap(), 900);
+        assert!(parse_motion_timeout("NaN").is_err());
+        assert!(parse_motion_timeout("inf").is_err());
+        assert!(parse_motion_timeout("-inf").is_err());
+        assert!(parse_motion_timeout("").is_err());
     }
 }
