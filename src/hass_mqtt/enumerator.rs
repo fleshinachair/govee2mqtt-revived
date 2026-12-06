@@ -249,24 +249,23 @@ pub async fn enumerate_entities_for_device(
     // Fixtures with LAN/IoT zone and gradient toggles expose synthetic
     // switches when LAN or IoT control is enabled (omitting any already
     // advertised by the Platform API).
-    if d.supports_zone_toggles()
-        && (d.lan_device.is_some() || (iot_reachable && d.iot_api_supported()))
-    {
+    let iot_control_available = iot_reachable && d.iot_api_supported();
+    if d.supports_zone_toggles() && (d.lan_device.is_some() || iot_control_available) {
         for switch in CapabilitySwitch::unadvertised_zone_and_gradient_toggles(d, state).await? {
             entities.add(switch);
         }
     }
 
-    // Hardware settings require LAN or AWS IoT transport (Platform-only mode
+    // Hardware settings require LAN or AWS IoT control (Platform-only mode
     // cannot write `ptReal` registers). Motion/radar settings additionally
-    // require an AWS IoT topic so the full `aa 47 01` frame (user schedule and
+    // require AWS IoT control so the full `aa 47 01` frame (user schedule and
     // unit-specific opaque bytes) can be read back before any write.
-    if d.supports_hardware_settings() && (d.lan_device.is_some() || iot_reachable) {
+    if d.supports_hardware_settings() && (d.lan_device.is_some() || iot_control_available) {
         entities.add(PowerMemorySelect::new(d, state)?);
         entities.add(BrightnessPrefNumber::new(d, state)?);
         entities.add(ButtonConfig::onetap_adjust_for_device(d)?);
         entities.add(CapabilitySwitch::button_indicator(d, state).await?);
-        if iot_reachable {
+        if iot_control_available {
             entities.add(CapabilitySwitch::motion_mode(d, state).await?);
             entities.add(MotionDistanceSelect::new(d, state)?);
             entities.add(MotionTimeoutNumber::new(d, state)?);

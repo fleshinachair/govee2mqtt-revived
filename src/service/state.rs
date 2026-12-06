@@ -427,6 +427,9 @@ impl State {
     /// pushes and change-ACK readbacks, while optimistic LAN writes clear the
     /// confirmed flag until IoT confirms them).
     pub async fn poll_pt_real_status(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if !device.iot_api_supported() {
+            return Ok(());
+        }
         let needs_status_snapshot =
             device.lan_device.is_some() && device.zone_status_hydration_needed();
 
@@ -998,10 +1001,12 @@ impl State {
             return Ok(());
         }
 
-        if let Some((iot, entry)) = self.iot_device(device).await {
-            log::info!("Using IoT API to {label} for {device}");
-            iot.send_real(entry, commands).await?;
-            return Ok(());
+        if device.iot_api_supported() {
+            if let Some((iot, entry)) = self.iot_device(device).await {
+                log::info!("Using IoT API to {label} for {device}");
+                iot.send_real(entry, commands).await?;
+                return Ok(());
+            }
         }
 
         anyhow::bail!("Unable to {label} for {device}: no LAN or IoT path available");
@@ -1128,10 +1133,12 @@ impl State {
             return Ok(settled);
         }
 
-        if let Some((iot, entry)) = self.iot_device(device).await {
-            iot.request_status_update(entry)
-                .await
-                .context("iot.request_status_update(recalibration)")?;
+        if device.iot_api_supported() {
+            if let Some((iot, entry)) = self.iot_device(device).await {
+                iot.request_status_update(entry)
+                    .await
+                    .context("iot.request_status_update(recalibration)")?;
+            }
         }
 
         Ok(true)
@@ -1216,7 +1223,7 @@ impl State {
             .as_ref()
             .map(|d| d.radar_config_refresh_due())
             .unwrap_or_else(|| device.radar_config_refresh_due());
-        let iot_configured = device.has_iot_topic();
+        let iot_configured = device.has_iot_topic() && device.iot_api_supported();
 
         // Only wait for a fresh `aa 47 01` IoT readback when the cache is
         // empty or older than the freshness window; normal edits rely on the
@@ -1245,8 +1252,8 @@ impl State {
                 // must be read back from the device before any write.
                 if !iot_configured {
                     anyhow::bail!(
-                        "H2800 motion settings for {device} require AWS IoT so the current \
-                         schedule and firmware fields can be read before writing"
+                        "H2800 motion settings for {device} require AWS IoT control so the \
+                         current schedule and firmware fields can be read before writing"
                     );
                 }
                 if self.iot_device(device).await.is_some() {
@@ -1264,10 +1271,6 @@ impl State {
             }
         };
         apply(&mut cfg);
-        cfg.delay_seconds = cfg.delay_seconds.clamp(
-            crate::ble::H2800RadarConfig::MIN_DELAY_SECONDS,
-            crate::ble::H2800RadarConfig::MAX_DELAY_SECONDS,
-        );
 
         let command =
             Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetH2800RadarConfig(cfg))?;
@@ -3019,7 +3022,7 @@ mod tests {
             duration_minutes: 15,
             days_mask: 0x9f,
             distance_code: crate::ble::H2800RadarConfig::DISTANCE_80CM,
-            delay_seconds: 120,
+            delay_seconds: 15,
             ..crate::ble::H2800RadarConfig::default()
         };
         {
@@ -3104,7 +3107,8 @@ mod tests {
             Some(false)
         );
 
-        // Motion Mode ON -> preserves custom schedule/days/distance/delay!
+        // Motion Mode ON -> preserves custom schedule/days/distance and even an
+        // out-of-range delay_seconds (15s) reported by the lamp untouched.
         state.device_set_motion_mode(&device, true).await.unwrap();
         let expected_after_on = crate::ble::H2800RadarConfig {
             enabled: true,
@@ -3853,9 +3857,9 @@ mod tests {
             .expect("GOVEE_NO_IOT_CONTROL must bypass IoT for gradientToggle too");
         assert_eq!(captured.lock().await.len(), 2);
 
-        // With `GOVEE_NO_IOT_CONTROL`, no LAN, and no Platform API, the 4
-        // synthetic zone/gradient switches must not be emitted (every press
-        // would fail), while IoT-only hardware/radar settings still appear.
+        // With `GOVEE_NO_IOT_CONTROL`, no LAN, and no Platform API, all 4
+        // synthetic zone/gradient switches and all 7 hardware/radar entities
+        // must be omitted (no LAN path and IoT control is opted out).
         let mut no_lan_no_platform = Device::new("H2800", H2800_NO_IOT_ID);
         no_lan_no_platform.set_undoc_device_info(test_undoc_entry("H2800", H2800_NO_IOT_ID), None);
         {
@@ -3880,6 +3884,13 @@ mod tests {
             "wallWashingLightToggle",
             "deskLightToggle",
             "gradientToggle",
+            "power-memory",
+            "brightness-pref",
+            "onetap-adjust",
+            "buttonIndicator",
+            "motionMode",
+            "motion-distance",
+            "motion-timeout",
         ] {
             let uid = format!("gv2mqtt-{id}-{suffix}");
             assert!(
@@ -3887,8 +3898,90 @@ mod tests {
                 "GOVEE_NO_IOT_CONTROL without LAN or Platform must omit {uid}"
             );
         }
-        assert!(uids.contains(format!("gv2mqtt-{id}-power-memory").as_str()));
-        assert!(uids.contains(format!("gv2mqtt-{id}-motionMode").as_str()));
+
+        // With `GOVEE_NO_IOT_CONTROL` and LAN available, the 4 LAN-safe
+        // hardware settings appear, while the 3 IoT-dependent radar entities
+        // remain omitted.
+        let mut lan_no_iot = no_lan_no_platform.clone();
+        lan_no_iot.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: H2800_NO_IOT_ID.to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        let mut lan_entities = crate::hass_mqtt::instance::EntityList::new();
+        crate::hass_mqtt::enumerator::enumerate_entities_for_device(
+            &lan_no_iot,
+            &state,
+            &mut lan_entities,
+        )
+        .await
+        .expect("enumeration with LAN must succeed");
+        let lan_uids: std::collections::BTreeSet<&str> =
+            lan_entities.unique_ids().into_iter().collect();
+        for suffix in [
+            "power-memory",
+            "brightness-pref",
+            "onetap-adjust",
+            "buttonIndicator",
+        ] {
+            let uid = format!("gv2mqtt-{id}-{suffix}");
+            assert!(
+                lan_uids.contains(uid.as_str()),
+                "GOVEE_NO_IOT_CONTROL with LAN must still expose {uid}"
+            );
+        }
+        for suffix in ["motionMode", "motion-distance", "motion-timeout"] {
+            let uid = format!("gv2mqtt-{id}-{suffix}");
+            assert!(
+                !lan_uids.contains(uid.as_str()),
+                "GOVEE_NO_IOT_CONTROL must omit radar entity {uid} even with LAN"
+            );
+        }
+
+        // `GOVEE_NO_IOT_CONTROL` must also suppress IoT polling, writes,
+        // recalibration refreshes, and change-ACK readbacks.
+        state
+            .poll_pt_real_status(&device)
+            .await
+            .expect("poll_pt_real_status must be a no-op under GOVEE_NO_IOT_CONTROL");
+        assert!(state
+            .refresh_status_after_recalibration(&device, Some(50))
+            .await
+            .expect("recalibration refresh must skip IoT under GOVEE_NO_IOT_CONTROL"));
+        let err = state.device_set_power_memory(&device, 1).await.expect_err(
+            "hardware settings write without LAN must not use IoT under GOVEE_NO_IOT_CONTROL",
+        );
+        assert!(
+            err.to_string().contains("no LAN or IoT path available"),
+            "unexpected error: {err:#}"
+        );
+        let err = state
+            .device_set_motion_mode(&device, true)
+            .await
+            .expect_err("motion mode must refuse without IoT control under GOVEE_NO_IOT_CONTROL");
+        assert!(
+            err.to_string().contains("require AWS IoT control"),
+            "unexpected error: {err:#}"
+        );
+        let ack_queries = crate::service::iot::settings_change_ack_readbacks_from_json(
+            &device,
+            r#"{
+                "sku": "H2800",
+                "device": "H2:80:00:NO:IO:TC:00:01",
+                "cmd": "ptReal",
+                "state": {},
+                "op": { "command": ["o14BAAAAAAAAAAAAAAAAAAAAAPw="] }
+            }"#,
+        )
+        .unwrap();
+        assert!(
+            ack_queries.is_empty(),
+            "change-ACK readback must be suppressed under GOVEE_NO_IOT_CONTROL"
+        );
     }
 
     /// When Govee is unreachable at startup, `serve.rs` populates

@@ -745,7 +745,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
 }
 
 fn settings_change_ack_readbacks(device: &Device, packet: &Packet) -> Vec<String> {
-    if !device.supports_hardware_settings() {
+    if !device.supports_hardware_settings() || !device.iot_api_supported() {
         return vec![];
     }
     let Some(op) = &packet.op else {
@@ -762,6 +762,15 @@ fn settings_change_ack_readbacks(device: &Device, packet: &Packet) -> Vec<String
         }
     }
     queries
+}
+
+#[cfg(test)]
+pub(crate) fn settings_change_ack_readbacks_from_json(
+    device: &Device,
+    packet_json: &str,
+) -> anyhow::Result<Vec<String>> {
+    let packet: Packet = from_json(packet_json)?;
+    Ok(settings_change_ack_readbacks(device, &packet))
 }
 
 async fn run_iot_subscriber(
