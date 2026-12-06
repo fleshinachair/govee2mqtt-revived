@@ -47,13 +47,6 @@ pub(crate) fn reported_brightness_percent(sku: &str, reported: u32) -> u8 {
     }
 }
 
-/// Models that the Platform API accepts colour commands for and then ignores,
-/// so those commands, and no others, are sent over AWS IoT
-fn color_needs_iot(sku: &str) -> bool {
-    // fleshinachair/govee2mqtt-revived#13
-    sku == "H6104"
-}
-
 fn is_listed_device(list: &str, sku: &str, id: &str) -> bool {
     let id = id.replace(':', "");
     list.split(',')
@@ -1191,26 +1184,10 @@ impl Device {
                 .any(|entry| entry.trim().to_lowercase() == name.to_lowercase())
     }
 
-    /// The user asked for this device not to be controlled over AWS IoT
-    fn declines_iot_control(&self) -> bool {
-        std::env::var(NO_IOT_CONTROL_ENV_VAR)
-            .is_ok_and(|list| is_listed_device(&list, &self.sku, &self.id))
-    }
-
-    /// The `ptReal` frames that set this colour, for models that ignore the
-    /// usual AWS IoT colour command as well as the Platform API's
-    pub fn iot_color_frames(&self, r: u8, g: u8, b: u8) -> Option<Vec<String>> {
-        // fleshinachair/govee2mqtt-revived#13
-        (self.sku == "H6104").then(|| crate::ble::power_on_and_mode_color_frames(r, g, b))
-    }
-
-    /// Whether to send colour and colour temperature over AWS IoT
-    pub fn iot_color_supported(&self) -> bool {
-        self.iot_api_supported() || (color_needs_iot(&self.sku) && !self.declines_iot_control())
-    }
-
     pub fn iot_api_supported(&self) -> bool {
-        if self.declines_iot_control() {
+        if std::env::var(NO_IOT_CONTROL_ENV_VAR)
+            .is_ok_and(|list| is_listed_device(&list, &self.sku, &self.id))
+        {
             return false;
         }
 
@@ -1367,42 +1344,6 @@ mod test {
             ]
         }))
         .unwrap()
-    }
-
-    /// fleshinachair/govee2mqtt-revived#13: the strip ignores colour sent
-    /// through the Platform API. Power and brightness work, so stay there.
-    #[test]
-    fn h6104_sends_only_color_over_iot() {
-        let strip = Device::new("H6104", "AA:BB:CC:DD:EE:FF:61:04");
-        assert!(strip.iot_color_supported());
-        assert!(!strip.iot_api_supported());
-
-        let unknown = Device::new("H9999", "AA:BB:CC:DD:EE:FF:99:99");
-        assert!(!unknown.iot_color_supported());
-    }
-
-    /// fleshinachair/govee2mqtt-revived#13: the reporter set red on the strip
-    /// with this frame over Bluetooth and read the colour back
-    #[test]
-    fn h6104_color_is_sent_as_its_own_frames() {
-        let frame = |head: &[u8], checksum: u8| {
-            let mut bytes = head.to_vec();
-            bytes.resize(19, 0);
-            bytes.push(checksum);
-            data_encoding::BASE64.encode(&bytes)
-        };
-
-        let strip = Device::new("H6104", "AA:BB:CC:DD:EE:FF:61:04");
-        assert_eq!(
-            strip.iot_color_frames(255, 0, 0),
-            Some(vec![
-                frame(&[0x33, 0x01, 0x01], 0x33),
-                frame(&[0x33, 0x05, 0x02, 0xff], 0xcb),
-            ])
-        );
-
-        let other = Device::new("H6072", "AA:BB:CC:DD:EE:FF:60:72");
-        assert_eq!(other.iot_color_frames(255, 0, 0), None);
     }
 
     /// wez/govee2mqtt#756, with the reporter's readings

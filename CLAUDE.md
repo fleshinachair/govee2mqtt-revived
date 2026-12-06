@@ -272,9 +272,7 @@ what Govee's metadata gets wrong.
 - Modifiers include `with_color_temp_range`, `with_iot_api_support`, and
   `with_platform_temperature_sensor_units`; see the file for the rest.
 - A device with no quirk gets **no IoT control** (`iot_api_supported()` is
-  false), so commands go over LAN or the slower Platform API. The exception is
-  color on models listed in `color_needs_iot`. Where a model also ignores the
-  usual IoT color command, `iot_color_frames` gives the `ptReal` frames.
+  false), so commands go over LAN or the slower Platform API.
 - A quirk's explicit color temperature range overrides the Platform API. The
   generic `DEFAULT_COLOR_TEMP_RANGE` yields to a usable Platform API range,
   unless the quirk avoids the Platform API.
