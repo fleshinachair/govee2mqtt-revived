@@ -20,6 +20,7 @@ use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
 use crate::service::device::{Device as ServiceDevice, EnergyCounterState};
 use crate::service::platform_mqtt::{classify_ca, system_ca_location, CaLocation};
+use crate::service::quirks::Quirk;
 use crate::service::state::StateHandle;
 use crate::temperature::TemperatureScale;
 use anyhow::Context;
@@ -1158,6 +1159,26 @@ impl HassLightCommand {
     }
 }
 
+/// How long to wait between the power-on and the colour frame, if at all:
+/// only for a quirked lamp, over the LAN, believed to be off, and only when
+/// the command carries a colour or colour temperature and no effect
+/// (effects are left as they are; a lamp already on takes the colour at
+/// once). See `Quirk::power_on_colour_settle` and revived#11.
+fn power_on_colour_settle(
+    quirk: Option<&Quirk>,
+    has_lan: bool,
+    known_on: Option<bool>,
+    command: &HassLightCommand,
+) -> Option<Duration> {
+    let settle = quirk?.power_on_colour_settle?;
+    let carries_colour = command.color.is_some() || command.color_temp.is_some();
+    if has_lan && known_on == Some(false) && carries_colour && command.effect.is_none() {
+        Some(settle)
+    } else {
+        None
+    }
+}
+
 /// The maximum accepted transition duration, in seconds. HA itself allows
 /// arbitrarily large values; we clamp so that a stray number cannot hold
 /// the device coordinator open essentially forever.
@@ -1300,11 +1321,26 @@ async fn mqtt_light_command(
         let explicit_power_on = device
             .resolve_quirk()
             .is_some_and(|quirk| quirk.explicit_power_on);
-        if explicit_power_on && is_light && command.has_attributes() {
+        // Lamps that drop a colour arriving in the same burst as the LAN
+        // power-on get switched on first and a moment to settle (revived#11)
+        let settle = power_on_colour_settle(
+            device.resolve_quirk().as_ref(),
+            device.lan_device.is_some(),
+            device.device_state().map(|s| s.on),
+            &command,
+        );
+        if is_light && command.has_attributes() && (explicit_power_on || settle.is_some()) {
             state
                 .device_light_power_on(&device, true)
                 .await
                 .context("mqtt_light_command: state.device_power_on")?;
+            if let Some(settle) = settle {
+                log::info!(
+                    "Letting {device} settle for {settle:?} after the power-on \
+                     before sending its colour"
+                );
+                tokio::time::sleep(settle).await;
+            }
         }
 
         let transition = command
@@ -1947,6 +1983,38 @@ mod tests {
     use crate::platform_api::{
         DeviceCapability, DeviceCapabilityKind, DeviceParameters, EnumOption,
     };
+    use crate::service::quirks::resolve_quirk;
+
+    fn light_command(json: &str) -> HassLightCommand {
+        serde_json::from_str(json).expect("valid light command")
+    }
+
+    #[test]
+    fn colour_after_lan_power_on_waits_only_for_a_quirked_lamp_that_was_off() {
+        let quirk = resolve_quirk("H607C");
+        let colour =
+            light_command(r#"{"state":"ON","color":{"r":255,"g":200,"b":0},"brightness":100}"#);
+        let temp = light_command(r#"{"state":"ON","color_temp":2700}"#);
+        let effect = light_command(
+            r#"{"state":"ON","effect":"Music: Rhythm","color":{"r":0,"g":0,"b":255}}"#,
+        );
+        let plain_on = light_command(r#"{"state":"ON","brightness":50}"#);
+
+        assert!(power_on_colour_settle(quirk, true, Some(false), &colour).is_some());
+        assert!(power_on_colour_settle(quirk, true, Some(false), &temp).is_some());
+        // already on, or state unknown: the colour is taken at once
+        assert!(power_on_colour_settle(quirk, true, Some(true), &colour).is_none());
+        assert!(power_on_colour_settle(quirk, true, None, &colour).is_none());
+        // effects and plain power-ons are left as they are
+        assert!(power_on_colour_settle(quirk, true, Some(false), &effect).is_none());
+        assert!(power_on_colour_settle(quirk, true, Some(false), &plain_on).is_none());
+        // cloud paths sequence the power-on themselves
+        assert!(power_on_colour_settle(quirk, false, Some(false), &colour).is_none());
+        // a lamp without the quirk never waits
+        let other = resolve_quirk("H7025");
+        assert!(power_on_colour_settle(other, true, Some(false), &colour).is_none());
+        assert!(power_on_colour_settle(None, true, Some(false), &colour).is_none());
+    }
 
     #[test]
     fn test_camel_case_to_space_separated() {
