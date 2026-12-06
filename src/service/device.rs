@@ -1,7 +1,7 @@
 use crate::ble::{
-    H2800RadarConfig, NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
-    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifyZoneState,
-    ZoneToggle,
+    ButtonIndicatorConfig, H2800RadarConfig, NotifyElementState, NotifyEnergyMonitoring,
+    NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
+    NotifyKettleKeepWarm, NotifyZoneState, ZoneToggle,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -179,10 +179,12 @@ pub struct HardwareSettingsState {
     pub brightness_pref: Option<u8>,
     /// True once `brightness_pref` has been confirmed by an IoT `aa 4b` report
     pub brightness_pref_confirmed: bool,
-    /// Physical button indicator LED state (`aa 48` / `33 48`)
-    pub button_indicator: Option<bool>,
+    /// Physical button indicator LED config (`aa 48` / `33 48`), including opaque schedule bytes
+    pub button_indicator: Option<ButtonIndicatorConfig>,
     /// True once `button_indicator` has been confirmed by an IoT `aa 48` report
     pub button_indicator_confirmed: bool,
+    /// Monotonic counter incremented on every `aa 48` IoT readback (not on local writes)
+    pub button_indicator_read_seq: u64,
     /// H2800 Motion Mode / mmWave radar config (`aa 47 01` / `33 47 01`)
     pub radar_config: Option<H2800RadarConfig>,
     /// True once `radar_config` has been confirmed by an IoT `aa 47 01` report
@@ -622,14 +624,18 @@ impl Device {
         self.hardware_settings.brightness_pref_confirmed = true;
     }
 
-    pub fn set_button_indicator(&mut self, on: bool) {
-        self.hardware_settings.button_indicator.replace(on);
+    pub fn set_button_indicator(&mut self, cfg: ButtonIndicatorConfig) {
+        self.hardware_settings.button_indicator.replace(cfg);
         self.hardware_settings.button_indicator_confirmed = false;
     }
 
-    pub fn set_button_indicator_from_iot(&mut self, on: bool) {
-        self.hardware_settings.button_indicator.replace(on);
+    pub fn set_button_indicator_from_iot(&mut self, cfg: ButtonIndicatorConfig) {
+        self.hardware_settings.button_indicator.replace(cfg);
         self.hardware_settings.button_indicator_confirmed = true;
+        self.hardware_settings.button_indicator_read_seq = self
+            .hardware_settings
+            .button_indicator_read_seq
+            .wrapping_add(1);
     }
 
     pub fn set_radar_config(&mut self, cfg: H2800RadarConfig) {

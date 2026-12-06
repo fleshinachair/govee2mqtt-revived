@@ -1144,13 +1144,93 @@ impl State {
         Ok(true)
     }
 
+    async fn wait_for_button_indicator_readback(
+        &self,
+        device_id: &str,
+        before_seq: u64,
+        timeout: Duration,
+    ) -> Option<crate::ble::ButtonIndicatorConfig> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(d) = self.device_by_id(device_id).await {
+                if d.hardware_settings.button_indicator_read_seq != before_seq {
+                    return d.hardware_settings.button_indicator;
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn refresh_button_indicator_via_iot(
+        self: &Arc<Self>,
+        device: &Device,
+        timeout: Duration,
+    ) -> Option<crate::ble::ButtonIndicatorConfig> {
+        let (iot, entry) = self.iot_device(device).await?;
+        let before_seq = self
+            .device_by_id(&device.id)
+            .await
+            .map(|d| d.hardware_settings.button_indicator_read_seq)
+            .unwrap_or(device.hardware_settings.button_indicator_read_seq);
+        if let Err(err) = iot
+            .send_real(entry, crate::ble::query_button_indicator().base64())
+            .await
+        {
+            log::debug!("Failed to query button indicator config for {device}: {err:#}");
+            return None;
+        }
+        self.wait_for_button_indicator_readback(&device.id, before_seq, timeout)
+            .await
+    }
+
     pub async fn device_set_button_indicator(
         self: &Arc<Self>,
         device: &Device,
         on: bool,
     ) -> anyhow::Result<()> {
+        let existing = self
+            .device_by_id(&device.id)
+            .await
+            .and_then(|d| d.hardware_settings.button_indicator)
+            .or(device.hardware_settings.button_indicator);
+
+        let mut cfg = match existing {
+            Some(cfg) => cfg,
+            None => {
+                let iot_configured = device.has_iot_topic() && device.iot_api_supported();
+                if iot_configured {
+                    match self
+                        .refresh_button_indicator_via_iot(device, Duration::from_secs(2))
+                        .await
+                    {
+                        Some(fresh) => fresh,
+                        None => {
+                            if self.iot_device(device).await.is_some() {
+                                anyhow::bail!(
+                                    "button indicator settings have not been read from {device} \
+                                     yet; requested current settings over IoT — retry shortly to \
+                                     preserve any indicator schedule"
+                                );
+                            }
+                            anyhow::bail!(
+                                "button indicator settings have not been read from {device} yet \
+                                 and AWS IoT is not connected; refusing to overwrite any \
+                                 indicator schedule"
+                            );
+                        }
+                    }
+                } else {
+                    crate::ble::ButtonIndicatorConfig::default()
+                }
+            }
+        };
+        cfg.on = on;
+
         let command =
-            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetButtonIndicator { on })?;
+            Base64HexBytes::encode_for_sku(&device.sku, &crate::ble::SetButtonIndicator(cfg))?;
         self.send_pt_real_lan_or_iot(
             device,
             command.base64(),
@@ -1159,7 +1239,7 @@ impl State {
         .await?;
         self.device_mut(&device.sku, &device.id)
             .await
-            .set_button_indicator(on);
+            .set_button_indicator(cfg);
         Ok(())
     }
 
@@ -3086,16 +3166,31 @@ mod tests {
                 .base64()
         );
 
-        // Button Indicator -> OFF
+        // Button Indicator -> OFF preserves schedule tail bytes from IoT readback
+        let indicator_tail = [0, 0, 0, 0, 0x17, 0x3b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        {
+            let mut d = state.device_mut("H2800", H2800_ID).await;
+            d.set_button_indicator_from_iot(crate::ble::ButtonIndicatorConfig {
+                on: true,
+                tail: indicator_tail,
+            });
+        }
         state
             .device_set_button_indicator(&device, false)
             .await
             .unwrap();
+        let expected_indicator = crate::ble::ButtonIndicatorConfig {
+            on: false,
+            tail: indicator_tail,
+        };
         assert_eq!(
             recv_lan_pt_real(&sock).await,
-            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetButtonIndicator { on: false })
-                .unwrap()
-                .base64()
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetButtonIndicator(expected_indicator)
+            )
+            .unwrap()
+            .base64()
         );
         assert_eq!(
             state
@@ -3104,7 +3199,7 @@ mod tests {
                 .unwrap()
                 .hardware_settings
                 .button_indicator,
-            Some(false)
+            Some(expected_indicator)
         );
 
         // Motion Mode ON -> preserves custom schedule/days/distance and even an
@@ -3535,7 +3630,10 @@ mod tests {
             d.set_gradient_state_from_iot(true);
             d.set_power_memory_from_iot(2);
             d.set_brightness_pref_from_iot(50);
-            d.set_button_indicator_from_iot(true);
+            d.set_button_indicator_from_iot(crate::ble::ButtonIndicatorConfig {
+                on: true,
+                tail: [0; 16],
+            });
             d.set_radar_config_from_iot(crate::ble::H2800RadarConfig::default());
         }
         let hydrated_dev = state.device_by_id(HYDRATED_ID).await.unwrap();
@@ -3586,7 +3684,10 @@ mod tests {
             d.set_gradient_state_from_iot(true);
             d.set_power_memory(1);
             d.set_brightness_pref_from_iot(50);
-            d.set_button_indicator_from_iot(true);
+            d.set_button_indicator_from_iot(crate::ble::ButtonIndicatorConfig {
+                on: true,
+                tail: [0; 16],
+            });
             d.set_radar_config_from_iot(crate::ble::H2800RadarConfig::default());
         }
         let settings_only_dev = state.device_by_id(SETTINGS_ONLY_ID).await.unwrap();

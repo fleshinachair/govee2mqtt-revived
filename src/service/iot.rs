@@ -674,7 +674,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                     device.set_brightness_pref_from_iot(pref.pref);
                 }
                 GoveeBlePacket::NotifyButtonIndicator(ind) => {
-                    device.set_button_indicator_from_iot(ind.on);
+                    device.set_button_indicator_from_iot(ind.0);
                 }
                 GoveeBlePacket::NotifyH2800RadarConfig(cfg) => {
                     device.set_radar_config_from_iot(cfg.0);
@@ -773,6 +773,39 @@ pub(crate) fn settings_change_ack_readbacks_from_json(
     Ok(settings_change_ack_readbacks(device, &packet))
 }
 
+/// Suppress duplicate change-ACK readback queries arriving back-to-back from
+/// the Govee IoT broker (which often delivers each change notification twice
+/// within milliseconds) without swallowing a distinct subsequent user edit.
+const CHANGE_ACK_READBACK_DEDUP_WINDOW: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct ReadbackDeduplicator {
+    recent: std::collections::HashMap<(String, String), tokio::time::Instant>,
+}
+
+impl ReadbackDeduplicator {
+    fn filter(
+        &mut self,
+        device_id: &str,
+        queries: Vec<String>,
+        now: tokio::time::Instant,
+    ) -> Vec<String> {
+        self.recent.retain(|_, sent_at| {
+            now.saturating_duration_since(*sent_at) < CHANGE_ACK_READBACK_DEDUP_WINDOW
+        });
+        let mut allowed = Vec::with_capacity(queries.len());
+        for query in queries {
+            let key = (device_id.to_string(), query.clone());
+            if self.recent.contains_key(&key) {
+                continue;
+            }
+            self.recent.insert(key, now);
+            allowed.push(query);
+        }
+        allowed
+    }
+}
+
 async fn run_iot_subscriber(
     subscriptions: Receiver<Event>,
     state: StateHandle,
@@ -781,6 +814,7 @@ async fn run_iot_subscriber(
     connected: &AtomicBool,
 ) -> anyhow::Result<()> {
     let mut watch = ConnectionWatch::new(IOT_RECONNECT_GRACE);
+    let mut readback_dedup = ReadbackDeduplicator::default();
     loop {
         let event = match watch.recv(&subscriptions).await {
             WatchedEvent::Event(event) => event,
@@ -801,7 +835,11 @@ async fn run_iot_subscriber(
                             let (readback_queries, entry) = {
                                 let mut device = state.device_mut(sku, device_id).await;
                                 merge_iot_packet(&mut device, sku, &packet);
-                                let queries = settings_change_ack_readbacks(&device, &packet);
+                                let queries = readback_dedup.filter(
+                                    device_id,
+                                    settings_change_ack_readbacks(&device, &packet),
+                                    tokio::time::Instant::now(),
+                                );
                                 let entry = if queries.is_empty() {
                                     None
                                 } else {
@@ -1480,7 +1518,13 @@ mod energy_test {
 
         assert_eq!(device.hardware_settings.power_memory, Some(2));
         assert_eq!(device.hardware_settings.brightness_pref, Some(1));
-        assert_eq!(device.hardware_settings.button_indicator, Some(true));
+        assert_eq!(
+            device.hardware_settings.button_indicator,
+            Some(crate::ble::ButtonIndicatorConfig {
+                on: true,
+                tail: [0; 16],
+            })
+        );
         assert_eq!(
             device.hardware_settings.radar_config,
             Some(crate::ble::H2800RadarConfig {
@@ -1546,5 +1590,19 @@ mod energy_test {
         assert!(settings_change_ack_readbacks(&device, &settings_pkt).is_empty());
         let other_device = Device::new("H60A1", "AA:BB:CC:DD:EE:FF:11:33");
         assert!(settings_change_ack_readbacks(&other_device, &radar_ack_pkt).is_empty());
+
+        // Back-to-back duplicate change ACKs within the dedup window only
+        // trigger one readback; after the window elapses, a new change fires.
+        let mut dedup = ReadbackDeduplicator::default();
+        let t0 = tokio::time::Instant::now();
+        let q = crate::ble::query_h2800_radar_config().base64();
+        assert_eq!(dedup.filter("DEV1", q.clone(), t0), q);
+        assert!(dedup
+            .filter("DEV1", q.clone(), t0 + Duration::from_millis(100))
+            .is_empty());
+        assert_eq!(
+            dedup.filter("DEV1", q.clone(), t0 + CHANGE_ACK_READBACK_DEDUP_WINDOW),
+            q
+        );
     }
 }
