@@ -974,7 +974,8 @@ mod test {
         let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:00:11");
         device.set_scene_names_by_code([(33305, "Neon City".to_string())].into_iter().collect());
 
-        let scene = h2800_status(1, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
+        let scene: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-scene-status.json")).unwrap();
         merge_iot_packet(&mut device, "H2800", &scene);
         assert_eq!(device.active_scene_name(), Some("Neon City"));
 
@@ -1008,31 +1009,13 @@ mod test {
     /// scene command it was sent, with the contents zeroed.
     #[test]
     fn zeroed_mode_command_announces_a_mode_change() {
-        let push: Packet = serde_json::from_value(serde_json::json!({
-            "proType": 2,
-            "sku": "H2800",
-            "device": "AA:BB:CC:DD:EE:FF:00:11",
-            "cmd": "ptReal",
-            "type": 1,
-            "state": {"result": 1},
-            "op": {"command": [
-                "owoAAAAAAAAAAAAAAAAAAAAAAKk=",
-                "MwUAAAAAAAAAAAAAAAAAAAAAADY="
-            ]}
-        }))
-        .unwrap();
+        let push: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-scene-push.json")).unwrap();
         assert!(push.announces_mode_change());
 
         // What it pushed when a colour was picked in the Govee app
-        let colour: Packet = serde_json::from_value(serde_json::json!({
-            "proType": 2,
-            "sku": "H2800",
-            "device": "AA:BB:CC:DD:EE:FF:00:11",
-            "cmd": "colorwc",
-            "type": 0,
-            "state": {"color": {"r": 0, "g": 255, "b": 0}, "colorTemInKelvin": 0, "result": 1}
-        }))
-        .unwrap();
+        let colour: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-colour-push.json")).unwrap();
         assert!(colour.announces_mode_change());
 
         let status = h2800_status(1, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
