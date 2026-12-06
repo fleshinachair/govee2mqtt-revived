@@ -82,7 +82,7 @@ References such as `wez#739` are issues and pull requests in
   the local network first, and Home Assistant was never told what Govee said
   about it afterwards
   ([issue 14](https://github.com/fleshinachair/govee2mqtt-revived/issues/14)).
-  Allow up to about 20 minutes for the bridge to read Govee's list again.
+  Allow up to about 25 minutes for the bridge to read Govee's list again.
   Entity IDs created under the generic name keep it. Reported by
   [Paulo Silveira](https://github.com/peas). Passes tests; not yet tried with a
   real lamp.
