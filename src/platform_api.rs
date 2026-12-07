@@ -1266,8 +1266,9 @@ pub struct EnumOption {
 }
 
 /// Some devices send an option name as a map of translations instead of a
-/// string. Prefer English, then Govee's own `key`; never fail the device list
-/// over a label.
+/// string. Prefer Govee's own `key`, then English: names are looked up by exact
+/// text (such as `on` and `off`), and a translation can differ from the plain
+/// name even in capitals. Never fail the device list over a label.
 fn deserialize_name_field<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1279,10 +1280,10 @@ where
     match v {
         Value::String(s) => Ok(s),
         Value::Object(map) => {
-            if let Some(Value::String(en)) = map.get("en") {
-                Ok(en.clone())
-            } else if let Some(Value::String(key)) = map.get("key") {
+            if let Some(Value::String(key)) = map.get("key") {
                 Ok(key.clone())
+            } else if let Some(Value::String(en)) = map.get("en") {
+                Ok(en.clone())
             } else {
                 Ok(serde_json::Value::Object(map).to_string())
             }
@@ -2350,11 +2351,25 @@ pub(crate) mod test {
         assert_eq!(options[0].name, "Game");
     }
 
+    /// wez/govee2mqtt#645: a translated `on` or `off` must still be found.
+    #[test]
+    fn a_translated_option_is_found_by_its_key() {
+        let parameters: DeviceParameters = from_json(
+            r#"{"dataType":"ENUM","options":[
+                {"name":{"en":"On","key":"on"},"value":1},
+                {"name":{"en":"Off","key":"off"},"value":0}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parameters.enum_parameter_by_name("on"), Some(1));
+        assert_eq!(parameters.enum_parameter_by_name("off"), Some(0));
+    }
+
     #[test]
     fn option_name_fallbacks_never_fail() {
         for (name, expected) in [
             (r#""Plain""#, "Plain"),
-            (r#"{"en":"English","key":"Key"}"#, "English"),
+            (r#"{"en":"English","key":"Key"}"#, "Key"),
+            (r#"{"de":"Spiel","en":"English"}"#, "English"),
             (r#"{"de":"Spiel","key":"Key"}"#, "Key"),
             (r#"{"de":"Spiel"}"#, r#"{"de":"Spiel"}"#),
             ("7", "7"),
