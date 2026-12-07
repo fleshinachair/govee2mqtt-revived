@@ -683,6 +683,11 @@ mod sign_in_test {
                 login.submit_code("111111").unwrap();
                 until_asked(&login).await;
                 assert_eq!(login.status().prompt, Some(TwoFactorPrompt::CodeRejected));
+                assert!(
+                    login.submit_code("222222").is_err(),
+                    "too soon after the last"
+                );
+                login.age_last_code_for_test(Duration::from_secs(5));
                 login.submit_code("222222").unwrap();
             }
         );

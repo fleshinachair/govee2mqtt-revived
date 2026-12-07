@@ -46,7 +46,9 @@ announced to Home Assistant.
 No restart is needed, and the code is not saved anywhere.
 
 **If the code is rejected, or no email arrives,** use **Send again** on the
-same page. It can be used once a minute. Each new code makes the previous one
+same page. It can be used once a minute. After a code is entered the page
+takes the next one a few seconds later, and up to a minute later after several
+in a row. Each new code makes the previous one
 useless, so enter the newest. Codes from Govee's web store (Shopify) use a
 different `clientId` and may be rejected here. Use the code requested by
 Govee2MQTT.

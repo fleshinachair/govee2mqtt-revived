@@ -29,6 +29,7 @@ export class Login extends LitElement {
     _message: { state: true },
     _sending: { state: true },
     _resendIn: { state: true },
+    _submitIn: { state: true },
     _awaiting: { state: true },
     _outcome: { state: true },
     _failures: { state: true },
@@ -48,6 +49,9 @@ export class Login extends LitElement {
     this._message = "";
     this._sending = false;
     this._resendIn = 0;
+    // Seconds until the bridge takes another code: it spaces them out, as
+    // each one is a login at Govee
+    this._submitIn = 0;
     // Whether this page sent a code whose outcome it has not seen yet
     this._awaiting = false;
     // What became of that code: "signed_in" or "retrying"
@@ -66,6 +70,9 @@ export class Login extends LitElement {
     this._countdown = setInterval(() => {
       if (this._resendIn > 0) {
         this._resendIn -= 1;
+      }
+      if (this._submitIn > 0) {
+        this._submitIn -= 1;
       }
     }, 1000);
   }
@@ -130,6 +137,7 @@ export class Login extends LitElement {
     }
     this._status = status;
     this._resendIn = status.resend_in;
+    this._submitIn = status.submit_in ?? 0;
   }
 
   _showOutcome(outcome) {
@@ -167,7 +175,7 @@ export class Login extends LitElement {
     event.preventDefault();
     const input = this.querySelector("#gv-login-code");
     const code = input.value.trim();
-    if (!code) {
+    if (!code || this._submitIn > 0) {
       return;
     }
     const ok = await this._post("code", { code });
@@ -237,8 +245,14 @@ export class Login extends LitElement {
             ?readonly=${busy}
             required
           />
-          <button type="submit" class="btn btn-primary" ?disabled=${busy}>
-            Submit
+          <button
+            type="submit"
+            class="btn btn-primary"
+            ?disabled=${busy || this._submitIn > 0}
+          >
+            ${this._submitIn > 0 && !busy
+              ? `Submit in ${this._submitIn} s`
+              : "Submit"}
           </button>
           <button
             type="button"

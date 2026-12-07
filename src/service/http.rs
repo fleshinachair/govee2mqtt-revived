@@ -352,7 +352,7 @@ fn login_refused(refusal: LoginRefusal) -> Response {
     let code = match refusal {
         LoginRefusal::NotACode => StatusCode::BAD_REQUEST,
         LoginRefusal::NotWaiting => StatusCode::CONFLICT,
-        LoginRefusal::TooSoon(_) => StatusCode::TOO_MANY_REQUESTS,
+        LoginRefusal::TooSoon(_) | LoginRefusal::TryLater(_) => StatusCode::TOO_MANY_REQUESTS,
     };
     login_reply(code, &refusal.to_string())
 }
@@ -559,7 +559,7 @@ mod login_test {
         };
         assert_eq!(
             get().await?,
-            json!({"state": "not_configured", "prompt": null, "resend_in": 0})
+            json!({"state": "not_configured", "prompt": null, "resend_in": 0, "submit_in": 0})
         );
 
         state
@@ -567,7 +567,50 @@ mod login_test {
             .code_required(TwoFactorPrompt::CodeRejected);
         assert_eq!(
             get().await?,
-            json!({"state": "code_required", "prompt": "code_rejected", "resend_in": 0})
+            json!({
+                "state": "code_required",
+                "prompt": "code_rejected",
+                "resend_in": 0,
+                "submit_in": 0,
+            })
+        );
+        Ok(())
+    }
+
+    /// Wrong codes cannot be tried one after another
+    #[tokio::test]
+    async fn another_code_waits_its_turn() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        let login = state.account_login();
+        login.code_required(TwoFactorPrompt::CodeSent);
+        assert_eq!(
+            post_code(&base, &json!({"code": "111111"}))
+                .await?
+                .status()
+                .as_u16(),
+            202
+        );
+        login.code_required(TwoFactorPrompt::CodeRejected);
+
+        let refused = post_code(&base, &json!({"code": "222222"})).await?;
+        assert_eq!(refused.status().as_u16(), 429);
+        let text = refused.text().await?;
+        assert!(text.contains("seconds"), "{text}");
+        assert!(!text.contains("222222"), "{text}");
+        let status = reqwest::get(format!("{base}/api/login"))
+            .await?
+            .json::<Value>()
+            .await?;
+        assert_eq!(status["state"], "code_required");
+        assert_eq!(status["submit_in"], 5);
+
+        login.age_last_code_for_test(std::time::Duration::from_secs(5));
+        assert_eq!(
+            post_code(&base, &json!({"code": "222222"}))
+                .await?
+                .status()
+                .as_u16(),
+            202
         );
         Ok(())
     }
