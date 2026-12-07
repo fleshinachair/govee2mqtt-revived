@@ -27,7 +27,7 @@ Govee hardware, so your report counts. "It works" is useful too.
 
 | You have | Try | Tell us |
 |---|---|---|
-| A Govee account with 2FA | [Enter the emailed code](docs/CONFIG.md#two-factor-authentication-2fa), then restart a few times | Whether it asks for a new code again |
+| A Govee account with 2FA | [Enter the emailed code](docs/CONFIG.md#two-factor-authentication-2fa) on the web page, then restart a few times | Whether the page asked for it, and whether it asks for a new code again |
 | Tap-to-Run shortcuts | Activate one from Home Assistant | Whether they are listed and work |
 | H6022, H6065, H6066, H6052, H6092, H610A, H6079 or H70C4 | Choose several effects | Whether the light actually changes |
 | H66A1, or a startup failure on wez's version | Start the add-on | Whether it starts |
