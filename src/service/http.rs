@@ -798,6 +798,19 @@ mod ingress_test {
         assert_eq!(scene.name, "A#B?C/D&E% F");
     }
 
+    #[test]
+    fn the_page_has_the_verification_code_form() {
+        let page = include_str!("../../assets/index.html");
+        assert!(page.contains("<gv-login></gv-login>"));
+        assert!(page.contains(r#"src="components/login.js""#));
+
+        // The code goes in the body of a request, never in its address
+        let form = include_str!("../../assets/components/login.js");
+        assert!(form.contains(r#"method: "POST""#));
+        assert!(form.contains("body: JSON.stringify(body)"));
+        assert!(!form.contains("?code"));
+    }
+
     /// Ingress serves the page below a path of its own, where a link that
     /// starts with "/" would leave the bridge
     #[test]
@@ -811,6 +824,7 @@ mod ingress_test {
                 "devices.js",
                 include_str!("../../assets/components/devices.js"),
             ),
+            ("login.js", include_str!("../../assets/components/login.js")),
         ] {
             for quote in ['"', '\'', '`'] {
                 for root in ["/assets", "/api"] {
