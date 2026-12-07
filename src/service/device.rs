@@ -1,5 +1,5 @@
 use crate::ble::{
-    NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
+    LightModeReport, NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
     NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifyZoneState,
     ZoneToggle,
 };
@@ -17,6 +17,17 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+/// How long after the bridge sets or clears a scene a status report may still
+/// describe the light as it was before. Shorter than
+/// `State::MODE_CHANGE_SETTLE`, so that the status asked for after the light
+/// announces the change is not skipped as well.
+const SCENE_COMMAND_SETTLE: Duration = Duration::from_secs(2);
+
+/// The mode a light reports (`aa 05 15`) while it shows a solid colour or
+/// colour temperature. Seen on the H2800, H607C and H7020.
+const SOLID_COLOUR_MODE: u8 = 0x15;
 
 /// Devices the user asks us not to control over AWS IoT, listed by model
 /// (such as H6159) or device ID, separated by commas. Some older lights
@@ -226,12 +237,26 @@ pub struct Device {
 
     pub last_polled: Option<DateTime<Utc>>,
 
-    /// The scene the bridge last applied to this device. Govee never reports the
-    /// live scene, so this is the bridge's own record. Cleared only when the bridge
-    /// itself sets a solid color/temperature (see the command paths in state.rs).
+    /// How many times the light has announced a change of mode
+    mode_change_count: u64,
+
+    /// The scene this device is believed to be playing: the one the bridge last
+    /// applied, or the one a light named in an IoT status report (see
+    /// `set_reported_light_mode`). Lights that send no such report leave this as
+    /// the bridge's own record, cleared when the bridge itself sets a solid
+    /// color/temperature (see the command paths in state.rs).
     active_scene: Option<String>,
     /// Cached scene catalog to avoid repeated API calls during state notifications
     scene_catalog_cache: Option<SceneCatalogCache>,
+    /// The scenes of the catalog, by the code a light reports while playing one
+    scene_names_by_code: HashMap<u16, String>,
+    /// Whether `active_scene` was named by the light, not set by the bridge
+    scene_from_report: bool,
+    /// What the light last said it is showing, kept for a catalog that loads
+    /// later. A scene command from the bridge discards it.
+    reported_light_mode: Option<LightModeReport>,
+    /// When the bridge last set or cleared the scene itself
+    scene_commanded: Option<Instant>,
 
     /// Sensitivity applied the next time a `Music:` effect is selected.
     ///
@@ -518,6 +543,17 @@ impl Device {
 
     pub fn ip_addr(&self) -> Option<IpAddr> {
         self.lan_device.as_ref().map(|device| device.ip)
+    }
+
+    /// Records that the light announced a change of mode, and returns the
+    /// running count, so that only the last of a burst is followed up.
+    pub fn note_mode_change(&mut self) -> u64 {
+        self.mode_change_count = self.mode_change_count.wrapping_add(1);
+        self.mode_change_count
+    }
+
+    pub fn mode_change_count(&self) -> u64 {
+        self.mode_change_count
     }
 
     pub fn set_last_polled(&mut self) {
@@ -955,6 +991,83 @@ impl Device {
     /// and by `clear_scene_if_light_powered_off` when the device reports the light off.
     pub fn set_active_scene(&mut self, scene: Option<&str>) {
         self.active_scene = scene.map(|s| s.to_string());
+        self.scene_from_report = false;
+        self.reported_light_mode = None;
+        self.scene_commanded = Some(Instant::now());
+    }
+
+    /// Stores which scene each reported code stands for, and names the scene
+    /// of a report that arrived before the first catalog did. A refreshed
+    /// catalog does not bring an old report back.
+    pub fn set_scene_names_by_code(&mut self, names: HashMap<u16, String>) {
+        let first = self.scene_names_by_code.is_empty();
+        self.scene_names_by_code = names;
+        if !first {
+            return;
+        }
+        if let Some(report) = self.reported_light_mode {
+            self.apply_light_mode_report(report);
+        }
+    }
+
+    /// Takes the scene from what a light says it is showing, so that a scene
+    /// picked in the Govee app is known here too.
+    ///
+    /// A status report can be older than a command the bridge has just sent,
+    /// so a report that closely follows one is skipped. The light announces
+    /// the change that the command made, and the status asked for then (see
+    /// `State::request_status_after_mode_change`) arrives after this window.
+    pub fn set_reported_light_mode(&mut self, report: LightModeReport) {
+        let just_commanded = self
+            .scene_commanded
+            .is_some_and(|at| at.elapsed() < SCENE_COMMAND_SETTLE);
+        if just_commanded {
+            return;
+        }
+        self.reported_light_mode = Some(report);
+        self.apply_light_mode_report(report);
+    }
+
+    fn apply_light_mode_report(&mut self, report: LightModeReport) {
+        match report {
+            LightModeReport::Scene(code) => match self.scene_names_by_code.get(&code).cloned() {
+                Some(name) => {
+                    self.active_scene = Some(name);
+                    self.scene_from_report = true;
+                }
+                // Not in this model's catalog, or the model reports its scenes
+                // some other way. A scene the bridge set stays, as a light
+                // reports a code of its own for those. A scene named from an
+                // earlier report is over.
+                None => {
+                    log::debug!("{self} reports scene code {code}, which has no known name");
+                    if self.scene_from_report {
+                        self.forget_reported_scene();
+                    }
+                }
+            },
+            LightModeReport::Other(mode) => {
+                if self.scene_from_report {
+                    self.forget_reported_scene();
+                    return;
+                }
+                // For a scene the bridge set, only the mode known to mean a
+                // solid colour ends it: what other models report while
+                // playing such a scene has not been seen. Music modes, DIY
+                // scenes and snapshots have no code and are left alone.
+                let playing_catalog_scene = self.active_scene.as_ref().is_some_and(|active| {
+                    self.scene_names_by_code.values().any(|name| name == active)
+                });
+                if mode == SOLID_COLOUR_MODE && playing_catalog_scene {
+                    self.active_scene = None;
+                }
+            }
+        }
+    }
+
+    fn forget_reported_scene(&mut self) {
+        self.active_scene = None;
+        self.scene_from_report = false;
     }
 
     /// Sensitivity to apply on the next `Music:` effect selection. The fallback
@@ -997,8 +1110,11 @@ impl Device {
     /// moves it off the scene.
     fn clear_scene_if_light_powered_off(&mut self, source_state: Option<DeviceState>) {
         let is_light_off = source_state.map(|s| s.light_on.unwrap_or(s.on)) == Some(false);
-        if self.active_scene.is_some() && is_light_off {
+        if is_light_off {
             self.active_scene.take();
+            self.scene_from_report = false;
+            // A light goes on reporting its last scene while it is off
+            self.reported_light_mode.take();
         }
     }
 
@@ -1711,6 +1827,175 @@ mod test {
         device.set_active_scene(Some("Aurora"));
         device.set_iot_device_status(animated_frame);
         assert_eq!(device.active_scene_name(), Some("Aurora"));
+    }
+
+    fn light_with_scene_codes() -> Device {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_scene_names_by_code(HashMap::from([
+            (33305, "Neon City".to_string()),
+            (33309, "Leisure".to_string()),
+        ]));
+        device
+    }
+
+    /// Makes the bridge's last scene command old enough for a status report
+    /// to be believed.
+    fn let_scene_command_settle(device: &mut Device) {
+        device.scene_commanded = Instant::now().checked_sub(SCENE_COMMAND_SETTLE);
+        assert!(
+            device.scene_commanded.is_some(),
+            "the clock is too young to subtract from"
+        );
+    }
+
+    #[test]
+    fn reported_scene_becomes_the_active_scene() {
+        let mut device = light_with_scene_codes();
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        assert_eq!(device.active_scene_name(), Some("Neon City"));
+
+        // The Govee app moves on to another scene, then to a solid colour
+        device.set_reported_light_mode(LightModeReport::Scene(33309));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+        device.set_reported_light_mode(LightModeReport::Other(0x15));
+        assert_eq!(device.active_scene_name(), None);
+    }
+
+    #[test]
+    fn unknown_scene_code_changes_nothing() {
+        let mut device = light_with_scene_codes();
+        device.set_active_scene(Some("Leisure"));
+        let_scene_command_settle(&mut device);
+        device.set_reported_light_mode(LightModeReport::Scene(4242));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+
+        // A model with no catalog at all
+        let mut device = Device::new("H6000", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_active_scene(Some("Aurora"));
+        let_scene_command_settle(&mut device);
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_reported_light_mode(LightModeReport::Other(0x15));
+        assert_eq!(device.active_scene_name(), Some("Aurora"));
+    }
+
+    /// What a model reports while it plays a scene the bridge set is only
+    /// known for the H2800, so nothing but a solid colour ends such a scene.
+    #[test]
+    fn scene_set_by_the_bridge_survives_reports_that_are_not_understood() {
+        let mut device = light_with_scene_codes();
+        device.set_active_scene(Some("Leisure"));
+        let_scene_command_settle(&mut device);
+
+        // The code an H2800 reports for any scene set through the Platform API
+        device.set_reported_light_mode(LightModeReport::Scene(100));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+        device.set_reported_light_mode(LightModeReport::Other(0x0a));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+
+        device.set_reported_light_mode(LightModeReport::Other(0x15));
+        assert_eq!(device.active_scene_name(), None);
+    }
+
+    /// A scene named from a report is known to be over once the light
+    /// reports anything else, whether or not that can be named.
+    #[test]
+    fn scene_named_by_the_light_ends_with_the_next_different_report() {
+        let mut device = light_with_scene_codes();
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_reported_light_mode(LightModeReport::Scene(100));
+        assert_eq!(device.active_scene_name(), None);
+
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_reported_light_mode(LightModeReport::Other(0x13));
+        assert_eq!(device.active_scene_name(), None);
+
+        // Once the bridge sets a scene, it is the bridge's again
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_active_scene(Some("Leisure"));
+        let_scene_command_settle(&mut device);
+        device.set_reported_light_mode(LightModeReport::Scene(100));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+    }
+
+    /// Music modes, DIY scenes and snapshots are not catalog scenes, and the
+    /// mode a light reports for them must not make the bridge forget them.
+    #[test]
+    fn other_mode_keeps_an_effect_that_has_no_code() {
+        let mut device = light_with_scene_codes();
+        device.set_active_scene(Some("Music: Energic"));
+        let_scene_command_settle(&mut device);
+        device.set_reported_light_mode(LightModeReport::Other(0x13));
+        assert_eq!(device.active_scene_name(), Some("Music: Energic"));
+    }
+
+    /// A status report sent before the bridge's own command arrives after
+    /// it; it must not bring the old scene back or drop the new one.
+    #[test]
+    fn report_right_after_a_scene_command_is_skipped() {
+        let mut device = light_with_scene_codes();
+        device.set_active_scene(Some("Leisure"));
+        device.set_reported_light_mode(LightModeReport::Other(0x15));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+
+        device.set_active_scene(None);
+        device.set_reported_light_mode(LightModeReport::Scene(33309));
+        assert_eq!(device.active_scene_name(), None);
+
+        let_scene_command_settle(&mut device);
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        assert_eq!(device.active_scene_name(), Some("Neon City"));
+    }
+
+    #[test]
+    fn report_is_named_once_the_catalog_loads() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        assert_eq!(device.active_scene_name(), None);
+        device.set_scene_names_by_code(HashMap::from([(33305, "Neon City".to_string())]));
+        assert_eq!(device.active_scene_name(), Some("Neon City"));
+
+        // A scene the bridge set in between is newer than that report
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_active_scene(Some("Leisure"));
+        device.set_scene_names_by_code(HashMap::from([(33305, "Neon City".to_string())]));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+    }
+
+    /// The scene reported before the light went off must not come back when
+    /// the catalog is fetched again, as it is after a cache purge.
+    #[test]
+    fn refreshed_catalog_does_not_bring_back_an_old_report() {
+        let off = LanDeviceStatus {
+            on: false,
+            brightness: 0,
+            color: DeviceColor { r: 0, g: 0, b: 0 },
+            color_temperature_kelvin: 0,
+            mode: None,
+        };
+        let names = || HashMap::from([(33305, "Neon City".to_string())]);
+
+        let mut device = light_with_scene_codes();
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_iot_device_status(off.clone());
+        assert_eq!(device.active_scene_name(), None);
+        device.set_scene_names_by_code(names());
+        assert_eq!(device.active_scene_name(), None);
+
+        // Off before the first catalog arrives
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.set_iot_device_status(off);
+        device.set_scene_names_by_code(names());
+        assert_eq!(device.active_scene_name(), None);
+
+        // Still on, with a scene the bridge cleared through a path that the
+        // report predates: a refresh leaves that alone too
+        let mut device = light_with_scene_codes();
+        device.set_reported_light_mode(LightModeReport::Scene(33305));
+        device.active_scene = None;
+        device.set_scene_names_by_code(names());
+        assert_eq!(device.active_scene_name(), None);
     }
 
     /// A poll reporting the light OFF unambiguously means no scene is playing, so it
