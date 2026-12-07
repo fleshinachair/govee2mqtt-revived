@@ -1,5 +1,14 @@
 # Changelog
 
+## Twenty-ninth pre-release
+
+- Enter the Govee verification code on the web page, with no restart; the Govee
+  2FA Code setting is removed
+- A scene picked in the Govee app now shows in Home Assistant (needs your Govee
+  account login)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-eighth pre-release
 
 - H607C, H60B0, H60B2: a color sent while the lamp is off is no longer lost

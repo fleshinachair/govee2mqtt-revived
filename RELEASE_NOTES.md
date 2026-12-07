@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-eighth pre-release
+# Govee to MQTT (Revived): twenty-ninth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,31 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-eighth pre-release
+
+* **Enter the Govee verification code on the web page, with no restart.** When
+  Govee asks for two-step verification, the bridge now emails you the code and
+  waits. Open the **Govee** panel in Home Assistant (with Docker,
+  `http://<host>:8056`) and type it in. Nothing is added to Home Assistant until
+  you are signed in. **The add-on's Govee 2FA Code setting is gone.** While the
+  bridge waits it does not try again by itself, so if Govee asks while it is
+  running, Tap-to-Run shortcuts and a reconnect of Govee's live updates wait for
+  the code; local control and the API key keep working. Like the rest of the web
+  page, the form has no password of its own. Its author tried it once with a
+  real account, outside Home Assistant; **it has not been tried through the
+  Home Assistant panel.** From [infy1995](https://github.com/infy1995)
+  ([pull request 20](https://github.com/fleshinachair/govee2mqtt-revived/pull/20)).
+* **A scene picked in the Govee app now shows in Home Assistant.** It needs your
+  Govee account login, and the app must reach the light through the cloud: turn
+  the phone's Bluetooth off, or nothing is reported. **Confirmed on the H2800
+  only**; reports from other models are welcome. From
+  [infy1995](https://github.com/infy1995)
+  ([pull request 19](https://github.com/fleshinachair/govee2mqtt-revived/pull/19)).
+* **Help for greyed-out devices with your own MQTT broker:** the
+  [FAQ](docs/FAQ.md#my-devices-appear-greyed-out--unavailable-in-home-assistant)
+  now covers broker access rules that stop the bridge hearing Home Assistant
+  restart (wez#572).
 
 ## New since the twenty-seventh pre-release
 

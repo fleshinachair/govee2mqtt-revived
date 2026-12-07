@@ -15,7 +15,16 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-eighth pre-release
+## Status: twenty-ninth pre-release
+
+On 2026-12-07: merged fork #19 (scene picked in the Govee app; confirmed on the
+H2800 only) and fork #20 (2FA code entered on the web page; its author is to try
+it through Home Assistant ingress). Open: fork #18 (H2800 settings and radar,
+changes asked for), fork #12 (waiting for the reporter).
+
+---
+
+## Earlier status: twenty-eighth pre-release
 
 On 2026-12-07: merged fork #17 (H607C, H60B0, H60B2 color after power-on) and
 removed the H6104 color trials, which the strip ignores over AWS IoT (fork #13,

@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-ninth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A Govee account with 2FA, on the Home Assistant add-on | When Govee asks for a code, enter it through the **Govee** panel in the sidebar | Whether the form loads and accepts the code there, and your devices appear afterwards |
+| A Govee account login and a light with scenes | With the phone's Bluetooth off, pick a scene in the Govee app | Your model, and whether **Scene Info** in Home Assistant names the scene |
+
 New in the twenty-eighth pre-release:
 
 | You have | Try | Tell us |
