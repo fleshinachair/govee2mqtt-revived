@@ -677,8 +677,10 @@ Neither Phase 1 nor a clean Phase 2a PR resolves these. Each needs a test.
   re-login could demand a new emailed code.
 - [x] #702 (account lockout): covered by the #703 port and the #536 fallback.
   Not reproduced.
-- [ ] The add-on 2FA flow needs a restart within about 15 minutes. Consider a
-  better one.
+- [x] The add-on 2FA flow needed a restart within about 15 minutes. The code
+  is now entered on the web page, with no restart. Run once against a real
+  account on 2026-12-07 (standalone, port 8057); not yet through Home Assistant
+  ingress.
 
 ### 3c. LAN
 

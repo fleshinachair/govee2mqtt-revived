@@ -302,7 +302,8 @@ async fn connect_iot_client(
     state: &StateHandle,
     acct: Option<LoginAccountResponse>,
 ) -> anyhow::Result<IotSession> {
-    let client = args.api_client()?;
+    // Not the one that signs in: see `GoveeUndocumentedApi::not_for_sign_in`
+    let client = args.api_client()?.not_for_sign_in();
     let acct = match acct {
         Some(a) => a,
         None => client.login_account_cached().await?,

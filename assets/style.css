@@ -87,3 +87,15 @@ body {
   width: 1.4rem;
   height: 1.4rem;
 }
+
+/* The form for Govee's emailed verification code */
+.gv-login-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.gv-login-row input {
+  flex: 1 1 12rem;
+  max-width: 16rem;
+}
