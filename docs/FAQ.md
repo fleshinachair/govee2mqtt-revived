@@ -60,6 +60,12 @@ integration's options, the birth message topic should be `homeassistant/status`
 When the bridge hears it, the add-on log says
 `Home Assistant status changed: online`.
 
+If that line never appears and you run your own MQTT broker with access rules,
+check that the bridge's broker user may **read** `homeassistant/status` (or your
+discovery prefix followed by `/status`). Write access to `homeassistant/#` is
+not enough, and a broker such as Mosquitto drops the subscription without an
+error ([wez#572](https://github.com/wez/govee2mqtt/issues/572)).
+
 Otherwise this usually means Home Assistant had trouble registering the device entity
 via MQTT. To troubleshoot:
 
