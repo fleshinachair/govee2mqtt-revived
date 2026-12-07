@@ -15,7 +15,19 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-seventh pre-release
+## Status: twenty-eighth pre-release
+
+On 2026-12-07: merged fork #17 (H607C, H60B0, H60B2 color after power-on) and
+removed the H6104 color trials, which the strip ignores over AWS IoT (fork #13,
+closed). Confirmed by testers: the H1250 switches (fork #16, closed) and the
+late-added lamp (fork #14, closed). Open: fork #18 (H2800 settings and radar,
+changes asked for), fork #19 (scene picked in the Govee app, to review), fork
+#12 (waiting for the reporter). A debug build is reported to fail on a
+`supportEnc` field in `deviceSettings`; release builds are not affected.
+
+---
+
+## Earlier status: twenty-seventh pre-release
 
 On 2026-12-05: H6104 color is sent as the strip's own `33 05 02` frame over AWS
 IoT `ptReal`, after a power frame, as a trial; waiting for the reporter (fork

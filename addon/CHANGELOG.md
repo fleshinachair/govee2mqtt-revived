@@ -1,5 +1,12 @@
 # Changelog
 
+## Twenty-eighth pre-release
+
+- H607C, H60B0, H60B2: a color sent while the lamp is off is no longer lost
+- H6104: removed the color trials, which the strip ignored
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-seventh pre-release
 
 - Second trial for H6104 colour, sent in the strip's own command format

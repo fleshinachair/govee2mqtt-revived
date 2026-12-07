@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-seventh pre-release
+# Govee to MQTT (Revived): twenty-eighth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -11,9 +11,13 @@ the web page matches the Home Assistant theme; Rhythm and Stippling
 palettes work on an H60B2; **Unavailable When Offline** marked offline H601C
 lights unavailable (the way back is untested); moving from wez's add-on kept all
 121 entities on one setup (on the tenth pre-release); on a Raspberry Pi it
-runs and every Tap-to-Run shortcut works, with a real Govee account; and on an
+runs and every Tap-to-Run shortcut works, with a real Govee account; on an
 H6104, brightness reads back correctly, whether set from Home Assistant, the
-Govee app or Alexa.
+Govee app or Alexa; the H1250's main light and ring switch separately; segment
+colour and `set-pixels` work over the LAN on an H706C;
+**Unavailable When LAN Stops Answering** marked an H706B unavailable and
+brought it back; and a lamp added while the bridge was running gained its name
+and effects without a restart.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -25,6 +29,23 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-seventh pre-release
+
+* **H607C, H60B0 and H60B2: the color you ask for is no longer lost when the
+  lamp is switched on.** Woken over the LAN, these lamps went back to their last
+  music mode or scene and ignored the color sent with the power-on. The bridge
+  now waits one second before sending it, for these three models only, when the
+  lamp is off and the command carries a color or color temperature. Tried by
+  its author on an H607C and an H60B0; the H60B2 and color temperature are
+  untried. From [Paulo Silveira](https://github.com/peas)
+  ([pull request 17](https://github.com/fleshinachair/govee2mqtt-revived/pull/17)).
+* **H6104 color: the two trials are removed.** The strip's owner tested both and
+  it ignores color sent over the cloud, so the bridge no longer sends it that
+  way. Its color appears to work only over Bluetooth, which the bridge does not
+  use. Power and brightness are unchanged. With thanks to Pissbirne (fork #13).
+* **Confirmed since earlier pre-releases:** the H1250 main light and ring
+  switches, both ways with the Govee app (SvKohn, fork #16).
 
 ## New since the twenty-sixth pre-release
 

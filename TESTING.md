@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the twenty-eighth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H607C, H60B0 or H60B2 with LAN control | Run a music mode, switch the lamp off, then turn it on with a color | Whether it comes on in that color, and the same with a color temperature |
+
 New in the twenty-seventh pre-release:
 
 | You have | Try | Tell us |
