@@ -430,19 +430,22 @@ pub async fn run_ingress_server(state: StateHandle, port: u16) -> anyhow::Result
     serve_ingress(state, listener).await
 }
 
-pub async fn run_http_server(state: StateHandle, addr: IpAddr, port: u16) -> anyhow::Result<()> {
-    let app = build_router(state);
+/// Takes the port, so that a failure to do so is known before anything else
+/// is started
+pub async fn bind_http_server(addr: IpAddr, port: u16) -> anyhow::Result<TcpListener> {
     let sa = SocketAddr::new(addr, port);
     let listener = TcpListener::bind(sa)
         .await
-        .with_context(|| format!("run_http_server: binding to port {port}"))?;
+        .with_context(|| format!("bind_http_server: binding to port {port}"))?;
     let addr = listener.local_addr()?;
     log::info!("http server addr is {addr:?}");
-    if let Err(err) = axum::serve(listener, app).await {
+    Ok(listener)
+}
+
+pub async fn serve_http(state: StateHandle, listener: TcpListener) {
+    if let Err(err) = axum::serve(listener, build_router(state)).await {
         log::error!("http server stopped: {err:#}");
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
