@@ -11,18 +11,20 @@
 
 use crate::hass_mqtt::light::effect_list;
 use crate::platform_api::DeviceType;
+use crate::service::account_login::LoginRefusal;
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
 use crate::service::state::StateHandle;
 use anyhow::Context;
-use axum::extract::{ConnectInfo, Request};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request};
 use axum::extract::{Path, Query, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
@@ -329,6 +331,70 @@ async fn diagnostics_report(State(state): State<StateHandle>) -> Response {
     Json(diagnostics::collect(&state).await).into_response()
 }
 
+/// Where the Govee account sign-in stands. Holds nothing secret.
+async fn login_status(State(state): State<StateHandle>) -> Response {
+    Json(state.account_login().status()).into_response()
+}
+
+/// Built here rather than with `response_with_code`, which logs its message:
+/// nothing about a verification code belongs in the log.
+fn login_reply(code: StatusCode, msg: &str) -> Response {
+    let mut response = Json(serde_json::json!({
+        "code": code.as_u16(),
+        "msg": msg,
+    }))
+    .into_response();
+    *response.status_mut() = code;
+    response
+}
+
+fn login_refused(refusal: LoginRefusal) -> Response {
+    let code = match refusal {
+        LoginRefusal::NotACode => StatusCode::BAD_REQUEST,
+        LoginRefusal::NotWaiting => StatusCode::CONFLICT,
+        LoginRefusal::TooSoon(_) => StatusCode::TOO_MANY_REQUESTS,
+    };
+    login_reply(code, &refusal.to_string())
+}
+
+#[derive(Deserialize)]
+struct SubmittedCode {
+    code: String,
+}
+
+/// Takes the verification code that Govee emailed. It comes in the body, as
+/// a URL would end up in the logs of whatever passes the request on.
+async fn login_submit_code(
+    State(state): State<StateHandle>,
+    body: Result<Json<SubmittedCode>, JsonRejection>,
+) -> Response {
+    // The rejection can quote the body, so it is not passed on
+    let Ok(Json(SubmittedCode { code })) = body else {
+        return login_refused(LoginRefusal::NotACode);
+    };
+    match state.account_login().submit_code(&code) {
+        Ok(()) => login_reply(StatusCode::ACCEPTED, "ok"),
+        Err(refusal) => login_refused(refusal),
+    }
+}
+
+/// Has Govee email another verification code. A JSON body is asked for,
+/// though nothing in it is used: a page on another site can post a form to
+/// this address, but cannot send JSON, and each email it caused would make the
+/// code the user is typing useless.
+async fn login_resend(
+    State(state): State<StateHandle>,
+    body: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    if body.is_err() {
+        return login_reply(StatusCode::BAD_REQUEST, "a JSON body is expected");
+    }
+    match state.account_login().request_resend() {
+        Ok(()) => login_reply(StatusCode::ACCEPTED, "ok"),
+        Err(refusal) => login_refused(refusal),
+    }
+}
+
 async fn redirect_to_index() -> Response {
     axum::response::Redirect::to("assets/index.html").into_response()
 }
@@ -368,6 +434,15 @@ fn build_router(state: StateHandle) -> Router {
         )
         .route("/api/oneclicks", get(list_one_clicks))
         .route("/api/oneclick/activate/{scene}", get(activate_one_click))
+        .route("/api/login", get(login_status))
+        .route(
+            "/api/login/code",
+            post(login_submit_code).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/login/resend",
+            post(login_resend).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/", get(redirect_to_index))
         .nest_service("/assets", ServeDir::new("assets"))
         .layer(middleware::map_response(check_for_newer))
@@ -449,6 +524,208 @@ pub async fn serve_http(state: StateHandle, listener: TcpListener) {
 }
 
 #[cfg(test)]
+mod login_test {
+    use super::*;
+    use crate::service::account_login::LoginAction;
+    use crate::undoc_api::TwoFactorPrompt;
+    use serde_json::{json, Value};
+
+    async fn serve() -> anyhow::Result<(String, StateHandle)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let state = std::sync::Arc::new(crate::service::state::State::new());
+        tokio::spawn(serve_http(state.clone(), listener));
+        Ok((base, state))
+    }
+
+    async fn post_code(base: &str, body: &Value) -> anyhow::Result<reqwest::Response> {
+        Ok(reqwest::Client::new()
+            .post(format!("{base}/api/login/code"))
+            .json(body)
+            .send()
+            .await?)
+    }
+
+    #[tokio::test]
+    async fn login_status_is_reported() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        let get = || async {
+            anyhow::Ok(
+                reqwest::get(format!("{base}/api/login"))
+                    .await?
+                    .json::<Value>()
+                    .await?,
+            )
+        };
+        assert_eq!(
+            get().await?,
+            json!({"state": "not_configured", "prompt": null, "resend_in": 0})
+        );
+
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeRejected);
+        assert_eq!(
+            get().await?,
+            json!({"state": "code_required", "prompt": "code_rejected", "resend_in": 0})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_code_is_taken_once() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        let body = json!({"code": "123456"});
+        assert_eq!(post_code(&base, &body).await?.status().as_u16(), 409);
+
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeSent);
+        assert_eq!(post_code(&base, &body).await?.status().as_u16(), 202);
+        // As a second browser tab would
+        let second = post_code(&base, &json!({"code": "654321"})).await?;
+        assert_eq!(second.status().as_u16(), 409);
+
+        match state.account_login().wait_for_action().await {
+            LoginAction::Code(code) => assert_eq!(code, "123456"),
+            LoginAction::Resend => panic!("expected the code"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn junk_is_refused() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeSent);
+        let client = reqwest::Client::new();
+        let url = format!("{base}/api/login/code");
+        let long = format!(r#"{{"code":"{}"}}"#, "7".repeat(10_000));
+
+        for (body, json) in [
+            ("MARKER not json", true),
+            (r#"{"other":"MARKER"}"#, true),
+            (r#"{"code":"<MARKER>"}"#, true),
+            (r#"{"code":"MARKÉR"}"#, true),
+            (r#"{"code":""}"#, true),
+            (long.as_str(), true),
+            // A number, which the parser's complaint would quote
+            (r#"{"code":7777123}"#, true),
+            // What a page on another site can post: no JSON type
+            ("code=123456", false),
+            (r#"{"code":"123456"}"#, false),
+        ] {
+            let request = client.post(&url).body(body.to_string());
+            let request = if json {
+                request.header("content-type", "application/json")
+            } else {
+                request.header("content-type", "application/x-www-form-urlencoded")
+            };
+            let response = request.send().await?;
+            let status = response.status().as_u16();
+            let text = response.text().await?;
+            assert!((400..500).contains(&status), "{status} for {body:.40}");
+            assert!(!text.contains("MARK"), "{text}");
+            assert!(!text.contains("7777"), "{text}");
+        }
+
+        // None of it was taken for a code
+        assert_eq!(
+            state.account_login().status().state,
+            crate::service::account_login::LoginPhase::CodeRequired
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_code_in_the_url_is_not_a_route() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeSent);
+        for path in ["/api/login/code/123456", "/api/login/code?code=123456"] {
+            let status = reqwest::get(format!("{base}{path}")).await?.status();
+            assert!(matches!(status.as_u16(), 404 | 405), "{path} gave {status}");
+        }
+        Ok(())
+    }
+
+    /// As a form on another site would send it
+    #[tokio::test]
+    async fn resend_wants_json() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeNotSent);
+        let client = reqwest::Client::new();
+        let url = format!("{base}/api/login/resend");
+
+        for request in [
+            client.post(&url),
+            client
+                .post(&url)
+                .header("content-type", "text/plain")
+                .body("{}"),
+            client
+                .post(&url)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("a=b"),
+        ] {
+            assert_eq!(request.send().await?.status().as_u16(), 400);
+        }
+        assert_eq!(state.account_login().status().resend_in, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resend_respects_the_cooldown() -> anyhow::Result<()> {
+        let (base, state) = serve().await?;
+        let resend = || async {
+            anyhow::Ok(
+                reqwest::Client::new()
+                    .post(format!("{base}/api/login/resend"))
+                    .json(&json!({}))
+                    .send()
+                    .await?
+                    .status()
+                    .as_u16(),
+            )
+        };
+        assert_eq!(resend().await?, 409);
+
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeSent);
+        assert_eq!(resend().await?, 429);
+
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeNotSent);
+        // The email just before still counts
+        assert_eq!(resend().await?, 429);
+
+        let (base, state) = serve().await?;
+        state
+            .account_login()
+            .code_required(TwoFactorPrompt::CodeNotSent);
+        let status = reqwest::Client::new()
+            .post(format!("{base}/api/login/resend"))
+            .json(&json!({}))
+            .send()
+            .await?
+            .status()
+            .as_u16();
+        assert_eq!(status, 202);
+        assert!(matches!(
+            state.account_login().wait_for_action().await,
+            LoginAction::Resend
+        ));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod ingress_test {
     use super::*;
 
@@ -477,6 +754,14 @@ mod ingress_test {
             "/api/device/x/power/on",
         ] {
             let response = reqwest::get(format!("{base}{path}")).await?;
+            assert_eq!(response.status().as_u16(), 403, "{path}");
+        }
+        for path in ["/api/login/code", "/api/login/resend"] {
+            let response = reqwest::Client::new()
+                .post(format!("{base}{path}"))
+                .json(&serde_json::json!({"code": "123456"}))
+                .send()
+                .await?;
             assert_eq!(response.status().as_u16(), 403, "{path}");
         }
         Ok(())
