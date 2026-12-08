@@ -581,8 +581,10 @@ const SCENE_PREFIX_RULES: &[ScenePrefixRules] = &[
     // starts with 0x0a. The lamp wants those bytes as they are: with the
     // generic 0x02 in front it plays a different animation. Scenes with no
     // parameters keep the generic form, which was not tried without it.
+    // The H2800 library is the same type. With 0x02 in front its "Siren"
+    // showed plain blue; unchanged, it matched the Govee app by eye.
     ScenePrefixRules {
-        skus: &["H607C"],
+        skus: &["H607C", "H2800"],
         line_prefix: 0xa3,
         header: None,
         prefixes: &[(&[0x0a], &[0x0a]), (&[], &[0x02])],
@@ -1872,6 +1874,18 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
         assert_eq!(
             rules.apply(vec![0x0a, 0x03, 0x2d, 0x00]),
             vec![0x0a, 0x03, 0x2d, 0x00]
+        );
+        // A scene with no parameters still gets the generic prefix
+        assert_eq!(rules.apply(vec![]), vec![0x02]);
+    }
+
+    #[test]
+    fn scene_prefix_rules_h2800_keep_type_6_parameters_verbatim() {
+        let rules = ScenePrefixRules::for_sku("H2800");
+        // Start of the "Cherry blossoms" parameters from the H2800 scene library
+        assert_eq!(
+            rules.apply(vec![0x0a, 0x04, 0x27, 0x00]),
+            vec![0x0a, 0x04, 0x27, 0x00]
         );
         // A scene with no parameters still gets the generic prefix
         assert_eq!(rules.apply(vec![]), vec![0x02]);
