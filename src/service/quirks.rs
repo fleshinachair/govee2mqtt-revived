@@ -1,3 +1,4 @@
+use crate::ble::ZoneToggle;
 use crate::platform_api::DeviceType;
 use crate::temperature::TemperatureUnits;
 use once_cell::sync::Lazy;
@@ -56,6 +57,72 @@ impl LocalSegmentProtocol {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneLightKind {
+    /// A colour group: `color` commands, no colour temperature
+    Rgb,
+    /// A white group: `color_temp` commands, clamped to this range
+    White { min_kelvin: u32, max_kelvin: u32 },
+}
+
+/// One zone light of a device: a group of segment positions shown as one
+/// light in Home Assistant.
+///
+/// The table describes the layout only. The frames are the group-mask
+/// `ptReal` frames and the status codec is the H2800's `aa a5` one. A device
+/// whose frames or status differ needs its own codec first, and its behaviour
+/// has to be measured on hardware before it gets an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoneLightSpec {
+    /// Last part of the topic and of the `unique_id`: `ambient`, `wall`, `desk`
+    pub slug: &'static str,
+    /// Entity name: `Ambient Light`
+    pub name: &'static str,
+    /// Segment positions `first..end`
+    pub first: u32,
+    pub end: u32,
+    pub kind: ZoneLightKind,
+    /// The zone's own on/off switch
+    pub toggle: ZoneToggle,
+}
+
+impl ZoneLightSpec {
+    pub fn positions(&self) -> std::ops::Range<u32> {
+        self.first..self.end
+    }
+}
+
+/// Measured on hardware: the H2800's three light sources
+pub const H2800_ZONE_LIGHTS: &[ZoneLightSpec] = &[
+    ZoneLightSpec {
+        slug: "ambient",
+        name: "Ambient Light",
+        first: 0,
+        end: 8,
+        kind: ZoneLightKind::Rgb,
+        toggle: ZoneToggle::Ambient,
+    },
+    ZoneLightSpec {
+        slug: "wall",
+        name: "Wall Light",
+        first: 8,
+        end: 16,
+        kind: ZoneLightKind::Rgb,
+        toggle: ZoneToggle::WallWash,
+    },
+    ZoneLightSpec {
+        slug: "desk",
+        name: "Desk Light",
+        first: 16,
+        end: 17,
+        kind: ZoneLightKind::White {
+            min_kelvin: 2700,
+            max_kelvin: 6500,
+        },
+        toggle: ZoneToggle::Desk,
+    },
+];
+
 #[derive(Clone, Debug)]
 pub struct Quirk {
     pub sku: Cow<'static, str>,
@@ -102,9 +169,9 @@ pub struct Quirk {
     /// (power-off memory `0x41`, ambient calibration `0x4b`, button
     /// indicator `0x48`, and mmWave radar `0x47`).
     pub hardware_settings: bool,
-    /// If true, the device is shown as three lights (ambient, wall, desk)
-    /// built on its local segments and 3-zone toggles.
-    pub zone_lights: bool,
+    /// The device is shown as one light per entry, built on its local
+    /// segments and 3-zone toggles. Empty for a device without zone lights.
+    pub zone_lights: &'static [ZoneLightSpec],
 }
 
 impl Quirk {
@@ -135,7 +202,7 @@ impl Quirk {
             power_on_colour_settle: None,
             zone_toggles: false,
             hardware_settings: false,
-            zone_lights: false,
+            zone_lights: &[],
         }
     }
 
@@ -262,8 +329,8 @@ impl Quirk {
         self
     }
 
-    pub fn with_zone_lights(mut self) -> Self {
-        self.zone_lights = true;
+    pub fn with_zone_lights(mut self, zones: &'static [ZoneLightSpec]) -> Self {
+        self.zone_lights = zones;
         self
     }
 
@@ -490,7 +557,7 @@ fn load_quirks() -> HashMap<String, Quirk> {
             .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 16)
             .with_zone_toggles()
             .with_hardware_settings()
-            .with_zone_lights(),
+            .with_zone_lights(H2800_ZONE_LIGHTS),
         // Lights from the list of LAN API enabled devices
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
@@ -672,6 +739,91 @@ mod test {
         }
         assert_eq!(settle("H61C3"), None);
         assert_eq!(settle("H7025"), None);
+    }
+
+    /// Every zone table in the quirk list is usable as it stands
+    #[test]
+    fn zone_light_tables_are_well_formed() {
+        let mut seen = 0;
+        for quirk in QUIRKS.values() {
+            let zones = quirk.zone_lights;
+            let mut slugs = std::collections::HashSet::new();
+            let mut toggles = vec![];
+            for zone in zones {
+                seen += 1;
+                assert!(
+                    !toggles.contains(&zone.toggle),
+                    "{}: toggle of {} used twice",
+                    quirk.sku,
+                    zone.slug
+                );
+                toggles.push(zone.toggle);
+                assert!(
+                    slugs.insert(zone.slug),
+                    "{}: slug {} twice",
+                    quirk.sku,
+                    zone.slug
+                );
+                assert!(
+                    zone.first < zone.end,
+                    "{}: {} is empty",
+                    quirk.sku,
+                    zone.slug
+                );
+                assert!(zone.end as usize <= crate::service::device::ZONE_LIGHT_POSITIONS);
+                assert!(zone
+                    .slug
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '_'));
+                if let ZoneLightKind::White {
+                    min_kelvin,
+                    max_kelvin,
+                } = zone.kind
+                {
+                    assert!(min_kelvin < max_kelvin);
+                }
+            }
+        }
+        assert_eq!(seen, 3, "only the H2800 has zone lights today");
+    }
+
+    #[test]
+    fn the_h2800_zone_table_is_the_measured_layout() {
+        let zones = resolve_quirk("H2800").unwrap().zone_lights;
+        let row = |z: &ZoneLightSpec| (z.slug, z.name, z.first, z.end, z.kind, z.toggle);
+        assert_eq!(
+            zones.iter().map(row).collect::<Vec<_>>(),
+            [
+                (
+                    "ambient",
+                    "Ambient Light",
+                    0,
+                    8,
+                    ZoneLightKind::Rgb,
+                    ZoneToggle::Ambient
+                ),
+                (
+                    "wall",
+                    "Wall Light",
+                    8,
+                    16,
+                    ZoneLightKind::Rgb,
+                    ZoneToggle::WallWash
+                ),
+                (
+                    "desk",
+                    "Desk Light",
+                    16,
+                    17,
+                    ZoneLightKind::White {
+                        min_kelvin: 2700,
+                        max_kelvin: 6500
+                    },
+                    ZoneToggle::Desk
+                ),
+            ]
+        );
+        assert!(resolve_quirk("H6061").unwrap().zone_lights.is_empty());
     }
 
     #[test]

@@ -2,12 +2,13 @@ use crate::hass_mqtt::climate::mqtt_set_temperature;
 use crate::hass_mqtt::command_routes::{
     device_id_segment, CommandTopic, AUTO_STOP_ROUTE, ENERGY_COUNTER_ROUTE, FAN_COMMAND_ROUTE,
     FAN_SET_PERCENTAGE_ROUTE, HUMIDIFIER_SET_MODE_ROUTE, HUMIDIFIER_SET_TARGET_ROUTE,
-    LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE, MUSIC_SENSITIVITY_CLEAR_ROUTE,
-    MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE, ONECLICK_ROUTE, ONETAP_ADJUST_ROUTE,
-    PURGE_CACHES_ROUTE, REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE,
-    SET_BRIGHTNESS_PREF_ROUTE, SET_GROUP_WHITE_ROUTE, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE,
-    SET_MOTION_DISTANCE_ROUTE, SET_MOTION_TIMEOUT_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE,
-    SET_POWER_MEMORY_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
+    LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE, LIGHT_ZONE_COMMAND_ROUTE,
+    MUSIC_SENSITIVITY_CLEAR_ROUTE, MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE,
+    ONECLICK_ROUTE, ONETAP_ADJUST_ROUTE, PURGE_CACHES_ROUTE, REQUEST_PLATFORM_DATA_ROUTE,
+    SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_BRIGHTNESS_PREF_ROUTE, SET_GROUP_WHITE_ROUTE,
+    SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE, SET_MOTION_DISTANCE_ROUTE,
+    SET_MOTION_TIMEOUT_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE, SET_POWER_MEMORY_ROUTE,
+    SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -79,6 +80,7 @@ macro_rules! mqtt_routes {
             HASS_ALT_STATUS_TOPIC => mqtt_homeassitant_status,
             LIGHT_COMMAND_ROUTE => mqtt_light_command,
             LIGHT_SEGMENT_COMMAND_ROUTE => mqtt_light_segment_command,
+            LIGHT_ZONE_COMMAND_ROUTE => crate::hass_mqtt::zone_light::mqtt_zone_light_command,
             SWITCH_COMMAND_ROUTE => mqtt_switch_command,
             ONECLICK_ROUTE => mqtt_oneclick,
             PURGE_CACHES_ROUTE => mqtt_purge_caches,
@@ -716,6 +718,13 @@ pub fn light_segment_state_topic(device: &ServiceDevice, segment: u32) -> String
     )
 }
 
+pub fn light_zone_state_topic(device: &ServiceDevice, slug: &str) -> String {
+    format!(
+        "gv2mqtt/light/{id}/zone/{slug}/state",
+        id = topic_safe_id(device)
+    )
+}
+
 /// All entities use the same topic so that we can mark unavailable
 /// via last-will
 pub fn availability_topic() -> String {
@@ -1314,12 +1323,41 @@ async fn mqtt_light_command(
     Params(IdParameter { id }): Params<IdParameter>,
     State(state): State<StateHandle>,
 ) -> anyhow::Result<()> {
-    let device = state.resolve_device_for_control(&id).await?;
+    let applied = apply_light_command(&payload, &id, &state).await?;
 
-    let command: HassLightCommand = serde_json::from_str(&payload)?;
+    // The H2800 does not say what its zone lights now show when the main
+    // light changes them, so ask it for its status
+    if let Some(device) = applied {
+        if wants_zone_status_refresh(&device) {
+            let count = state
+                .device_mut(&device.sku, &device.id)
+                .await
+                .note_mode_change();
+            state.request_status_after_mode_change(&device.id, count);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a main light command that went through leaves the status of the
+/// lamp's zone lights unknown
+fn wants_zone_status_refresh(device: &ServiceDevice) -> bool {
+    device.has_zone_light_entities()
+}
+
+/// Applies the command. Returns the device when a command other than `OFF`
+/// went through, which is the one whose result may need a status request.
+async fn apply_light_command(
+    payload: &str,
+    id: &str,
+    state: &StateHandle,
+) -> anyhow::Result<Option<ServiceDevice>> {
+    let device = state.resolve_device_for_control(id).await?;
+
+    let command: HassLightCommand = serde_json::from_str(payload)?;
     log::info!("Command for {device}: {payload}");
 
-    run_light_command(&state, &device, &command).await?;
+    let followup = run_light_command(state, &device, &command).await?;
 
     // Govee reports no status for a group, so what was last asked for stands
     // in for it. Without that, the light would stay "off" in Home Assistant
@@ -1329,14 +1367,16 @@ async fn mqtt_light_command(
             .assume_group_power(&device, command.state != "OFF")
             .await;
     }
-    Ok(())
+    Ok(followup)
 }
 
 async fn run_light_command(
     state: &StateHandle,
     device: &Coordinator,
     command: &HassLightCommand,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<ServiceDevice>> {
+    let followup =
+        (command.state != "OFF" && device.has_zone_light_entities()).then(|| (**device).clone());
     let is_light = device.device_type() == DeviceType::Light;
 
     if command.state == "OFF" {
@@ -1430,7 +1470,7 @@ async fn run_light_command(
                     log::error!("While transitioning brightness: {err:#}");
                 }
             });
-            return Ok(());
+            return Ok(followup);
         }
         if transition.is_some() {
             log::debug!(
@@ -1457,7 +1497,7 @@ async fn run_light_command(
             // A Music effect can carry one RGB colour in the same Platform API
             // struct; its presence disables autoColor. Ordinary scenes still
             // ignore colour and temperature, as before. Brightness is okay.
-            return Ok(());
+            return Ok(followup);
         }
 
         if let Some(color) = &command.color {
@@ -1494,7 +1534,7 @@ async fn run_light_command(
         }
     }
 
-    Ok(())
+    Ok(followup)
 }
 
 #[derive(Deserialize)]
@@ -2116,6 +2156,10 @@ mod tests {
                 "mqtt_light_segment_command",
             ),
             (
+                "gv2mqtt/light/:id/zone/:zone/command",
+                "mqtt_zone_light_command",
+            ),
+            (
                 "gv2mqtt/switch/:id/command/:instance",
                 "mqtt_switch_command",
             ),
@@ -2578,6 +2622,7 @@ mod tests {
             "gv2mqtt/AA:BB:CC:DD:EE:FF:11:22/set-music-palette",
             "gv2mqtt/light/AABBCCDDEEFF1122/command",
             "gv2mqtt/light/AABBCCDDEEFF1122/command/3",
+            "gv2mqtt/light/AABBCCDDEEFF1122/zone/wall/command",
             "gv2mqtt/switch/AABBCCDDEEFF1122/command/powerSwitch",
             "gv2mqtt/number/AABBCCDDEEFF1122/command/manual/1",
             "gv2mqtt/humidifier/AABBCCDDEEFF1122/set-mode",
@@ -2983,6 +3028,124 @@ mod tests {
             .await
             .expect("notify must not block")
             .expect("an absent device is skipped, not an error");
+    }
+
+    /// A zone light whose on/off state is not known returns `Ok` from
+    /// `notify_state` without blocking. The client has no broker connection,
+    /// so an attempted publish would fail: `Ok` shows none was attempted. The
+    /// test does not capture what is published.
+    #[tokio::test]
+    async fn a_zone_light_with_unknown_zone_state_publishes_nothing() {
+        const ID: &str = "H2:80:00:ZO:NE:00:00:21";
+        let state: StateHandle = Arc::new(crate::service::state::State::new());
+        let device = ServiceDevice::new("H2800", ID);
+        drop(state.device_mut("H2800", ID).await);
+        let light = crate::hass_mqtt::zone_light::ZoneLight::for_device(
+            &device,
+            &state,
+            device
+                .zone_light("desk")
+                .expect("the H2800 has a desk light"),
+        )
+        .expect("zone light");
+        // Never dropped, see `music_sensitivity_notify_skips_a_device_that_left_the_state_map`
+        let client = std::mem::ManuallyDrop::new(HassClient {
+            client: Client::with_auto_id().expect("mosquitto client"),
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), light.notify_state(&client))
+            .await
+            .expect("notify must not block")
+            .expect("unknown state is skipped, not an error");
+    }
+
+    /// A lamp with a LAN device on a loopback socket, and the socket
+    async fn light_with_loopback_lan(sku: &str, id: &str) -> (StateHandle, tokio::net::UdpSocket) {
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind loopback socket");
+        crate::lan_api::set_test_cmd_port(id, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(crate::service::state::State::new());
+        state
+            .device_mut(sku, id)
+            .await
+            .set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: id.to_string(),
+                sku: sku.to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        (state, sock)
+    }
+
+    /// The H2800 does not say what its zone lights show after a main light
+    /// command, so the bridge asks for its status, but only while the zone
+    /// lights exist as entities (it is reachable over LAN). Other lamps are
+    /// left alone.
+    #[test]
+    fn only_lamps_with_zone_light_entities_want_a_status_refresh() {
+        let mut h2800 = ServiceDevice::new("H2800", "H2:80:00:ZO:NE:00:00:22");
+        assert!(
+            !wants_zone_status_refresh(&h2800),
+            "no LAN device, so no zone light entities"
+        );
+        h2800.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: "H2:80:00:ZO:NE:00:00:22".to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        assert!(wants_zone_status_refresh(&h2800));
+
+        let mut h6061 = ServiceDevice::new("H6061", "H6:06:10:ZO:NE:00:00:23");
+        h6061.set_lan_device(crate::lan_api::LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: "H6:06:10:ZO:NE:00:00:23".to_string(),
+            sku: "H6061".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        assert!(!wants_zone_status_refresh(&h6061));
+    }
+
+    /// A command that fails asks for no status. The success path needs a
+    /// `LanClient`, which binds UDP 4002 and cannot be had in a unit test; it
+    /// is checked on the real lamp. Here the brightness is sent over the
+    /// loopback socket and then the status poll fails: no LAN client.
+    #[tokio::test]
+    async fn a_failed_main_light_command_asks_for_no_status() {
+        const H2800_ID: &str = "H2:80:00:ZO:NE:00:00:24";
+        let (state, _sock) = light_with_loopback_lan("H2800", H2800_ID).await;
+        let before = state
+            .device_by_id(H2800_ID)
+            .await
+            .unwrap()
+            .mode_change_count();
+
+        let result = mqtt_light_command(
+            Payload(r#"{"state":"ON","brightness":50}"#.to_string()),
+            Params(IdParameter {
+                id: H2800_ID.to_string(),
+            }),
+            State(state.clone()),
+        )
+        .await;
+
+        assert!(result.is_err(), "the status poll has no LAN client");
+        let after = state
+            .device_by_id(H2800_ID)
+            .await
+            .unwrap()
+            .mode_change_count();
+        assert_eq!(after, before);
     }
 
     #[tokio::test]
