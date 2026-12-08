@@ -1768,7 +1768,8 @@ fn index_scene_names_by_code(
     let mut ambiguous = HashSet::new();
     for scene in library.iter().flat_map(|category| &category.scenes) {
         for effect in &scene.light_effects {
-            if effect.scene_code == 0 || effect.scene_code == PLATFORM_API_SCENE_CODE {
+            // Code 0 is a scene like any other: the H2800's "Sunrise"
+            if effect.scene_code == PLATFORM_API_SCENE_CODE {
                 continue;
             }
             let name = platform_name_by_param
@@ -1973,6 +1974,17 @@ mod tests {
         assert_eq!(
             index_scene_names_by_code(&library, &[], &offered),
             HashMap::from([(212, "Forest".to_string())])
+        );
+    }
+
+    /// An H2800 reports `aa 05 04 00 00` for "Sunrise"
+    #[test]
+    fn scene_code_zero_is_named_too() {
+        let library = scene_library(&[("Sunrise", &[(1, 0)]), ("Sunset", &[(2, 1)])]);
+        let offered = offered_scenes(&["Sunrise", "Sunset"]);
+        assert_eq!(
+            index_scene_names_by_code(&library, &[], &offered),
+            HashMap::from([(0, "Sunrise".to_string()), (1, "Sunset".to_string())])
         );
     }
 
