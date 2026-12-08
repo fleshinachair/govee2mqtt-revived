@@ -51,6 +51,11 @@ pub struct LightConfig {
     pub max_kelvin: Option<u32>,
 
     pub payload_available: String,
+
+    /// `Some(false)` makes Home Assistant add the entity disabled. Only new
+    /// entities are affected: ones the user already has keep their state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_by_default: Option<bool>,
 }
 
 /// The effects offered for a device, to Home Assistant and on the web page:
@@ -283,6 +288,9 @@ impl DeviceLight {
                 max_kelvin,
                 optimistic: segment.is_some(),
                 icon,
+                // The zone lights replace the segments, but only where they exist
+                enabled_by_default: (segment.is_some() && device.has_zone_light_entities())
+                    .then_some(false),
             },
             device_id: device.id.to_string(),
             state: state.clone(),
@@ -399,6 +407,7 @@ mod test {
             min_kelvin: None,
             max_kelvin: None,
             payload_available: "online".to_string(),
+            enabled_by_default: None,
         }
     }
 
@@ -472,6 +481,58 @@ mod test {
             segment.light.command_topic.as_str(),
             format!("gv2mqtt/light/{id}/command/3")
         );
+    }
+
+    /// The 16 segment lights start disabled only where the zone lights exist
+    /// to replace them
+    #[tokio::test]
+    async fn segment_lights_start_disabled_where_zone_lights_exist() {
+        let json = |sku: &'static str, with_lan: bool, segment: Option<u32>| async move {
+            let mut device = ServiceDevice::new(sku, DEVICE_ID);
+            if with_lan {
+                device.set_lan_device(crate::lan_api::LanDevice {
+                    ip: "127.0.0.1".parse().unwrap(),
+                    device: DEVICE_ID.to_string(),
+                    sku: sku.to_string(),
+                    ble_version_hard: String::new(),
+                    ble_version_soft: String::new(),
+                    wifi_version_hard: String::new(),
+                    wifi_version_soft: String::new(),
+                });
+            }
+            let state: StateHandle = std::sync::Arc::new(crate::service::state::State::new());
+            state
+                .device_mut(&device.sku, &device.id)
+                .await
+                .set_scene_catalog(crate::service::state::SceneCatalogCache {
+                    platform_signature: None,
+                    categories: vec![],
+                });
+            serde_json::to_value(
+                &DeviceLight::for_device(&device, &state, segment)
+                    .await
+                    .unwrap()
+                    .light,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            json("H2800", true, Some(3)).await["enabled_by_default"],
+            false
+        );
+        assert!(json("H2800", true, None)
+            .await
+            .get("enabled_by_default")
+            .is_none());
+        // No LAN, no zone lights: the segments are all this lamp has
+        assert!(json("H2800", false, Some(3))
+            .await
+            .get("enabled_by_default")
+            .is_none());
+        assert!(json("H6061", true, Some(3))
+            .await
+            .get("enabled_by_default")
+            .is_none());
     }
 
     /// Via mireds, a 9000 K limit reached Home Assistant as 9009 K
