@@ -747,9 +747,8 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifyH2800RadarConfig(cfg) => {
                     device.set_radar_config_from_iot(cfg.0);
                 }
-                GoveeBlePacket::NotifySegmentColors(_) => {
-                    // A later change stores these. Matching here keeps the
-                    // "Taking no action" warning away until then.
+                GoveeBlePacket::NotifySegmentColors(report) => {
+                    device.set_segment_colors(&report);
                 }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);
@@ -1193,6 +1192,62 @@ mod test {
         let off = h2800_status(0, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
         merge_iot_packet(&mut device, "H2800", &off);
         assert_eq!(device.active_scene_name(), None);
+    }
+
+    #[test]
+    fn a_status_report_fills_the_segment_colours() {
+        // Captured from an H2800; the frames hold colours only
+        let packet: Packet = serde_json::from_str(
+            r#"{"sku":"H2800","device":"AA","state":{"onOff":1},
+                "op":{"command":[
+                  "qgUVAAAAAAAAAAAAAAAAAAAAALo=",
+                  "qqUBHv8AAGT/AABk/wAAZP8AAHQ=",
+                  "qqUCZP8AAGT/AABk/wAAZP8AAA0=",
+                  "qqUDZP8AAGT/AABk/wAAZP8AAAw=",
+                  "qqUEZP8AAGT/AABk/wAAZAAA/ws=",
+                  "qqUFZP8AAAAAAAAAAAAAAAAAAJE=",
+                  "qjYBAQEAAAAAAAAAAAAAAAAAAJ0="]}}"#,
+        )
+        .unwrap();
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:00:11");
+        merge_iot_packet(&mut device, "H2800", &packet);
+        let c = |brightness, r, g, b| crate::ble::SegmentColor {
+            brightness,
+            r,
+            g,
+            b,
+        };
+        assert_eq!(device.segment_color(0), Some(c(30, 255, 0, 0)));
+        assert_eq!(device.segment_color(15), Some(c(100, 0, 0, 255)));
+        assert_eq!(device.segment_color(16), Some(c(100, 255, 0, 0)));
+        assert_eq!(device.segment_color(17), None);
+        assert_eq!(device.zone_state.wall_wash, Some(true));
+    }
+
+    /// One bad page costs only itself
+    #[test]
+    fn bad_segment_pages_do_not_spoil_the_good_ones() {
+        // page 1 with a wrong checksum, a page numbered 6, then the real page 4
+        let packet: Packet = serde_json::from_str(
+            r#"{"sku":"H2800","device":"AA","state":{"onOff":1},
+                "op":{"command":[
+                  "qqUBHv8AAGT/AABk/wAAZP8AAHU=",
+                  "qqUGAAAAAAAAAAAAAAAAAAAAAAk=",
+                  "qqUEZP8AAGT/AABk/wAAZAAA/ws="]}}"#,
+        )
+        .unwrap();
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:00:11");
+        merge_iot_packet(&mut device, "H2800", &packet);
+        assert_eq!(device.segment_color(0), None);
+        assert_eq!(
+            device.segment_color(15),
+            Some(crate::ble::SegmentColor {
+                brightness: 100,
+                r: 0,
+                g: 0,
+                b: 255
+            })
+        );
     }
 
     /// A humidifier uses `aa 05` for its own modes

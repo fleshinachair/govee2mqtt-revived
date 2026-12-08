@@ -102,6 +102,9 @@ pub struct Quirk {
     /// (power-off memory `0x41`, ambient calibration `0x4b`, button
     /// indicator `0x48`, and mmWave radar `0x47`).
     pub hardware_settings: bool,
+    /// If true, the device is shown as three lights (ambient, wall, desk)
+    /// built on its local segments and 3-zone toggles.
+    pub zone_lights: bool,
 }
 
 impl Quirk {
@@ -132,6 +135,7 @@ impl Quirk {
             power_on_colour_settle: None,
             zone_toggles: false,
             hardware_settings: false,
+            zone_lights: false,
         }
     }
 
@@ -255,6 +259,11 @@ impl Quirk {
 
     pub fn with_hardware_settings(mut self) -> Self {
         self.hardware_settings = true;
+        self
+    }
+
+    pub fn with_zone_lights(mut self) -> Self {
+        self.zone_lights = true;
         self
     }
 
@@ -480,7 +489,8 @@ fn load_quirks() -> HashMap<String, Quirk> {
             .with_color_temp_range(2700, 6500)
             .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 16)
             .with_zone_toggles()
-            .with_hardware_settings(),
+            .with_hardware_settings()
+            .with_zone_lights(),
         // Lights from the list of LAN API enabled devices
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
