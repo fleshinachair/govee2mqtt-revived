@@ -134,5 +134,9 @@ off does not. The colour temperature of the desk light is shown only after the
 bridge has set it, because the lamp does not report it. A change made in the
 Govee app can take a while to show in Home Assistant.
 
+A desk light change during a scene starts that scene again over LAN about a
+second later, from its beginning. A colour zone change or any other command in
+that second cancels the restart.
+
 See [Configuration → LAN API Control](CONFIG.md#lan-api-control) for all
 available settings.

@@ -2012,6 +2012,92 @@ impl State {
         });
     }
 
+    /// The H2800 ends its scene when a white zone changes. Starts the scene
+    /// again over LAN, a moment later, from its beginning. `generation` is the
+    /// control generation of the zone command that ended the scene; any later
+    /// command through the bridge cancels the restart, as it owns the decision.
+    pub fn restore_scene_after_zone_change(self: &Arc<Self>, device_id: &str, generation: u64) {
+        let state = self.clone();
+        let device_id = device_id.to_string();
+        tokio::spawn(async move {
+            sleep(crate::hass_mqtt::zone_light::ZONE_SCENE_RESTORE_DELAY).await;
+            let Some(device) = state.device_by_id(&device_id).await else {
+                return;
+            };
+            // Taken after the sleep, not across it: it would block the
+            // commands.
+            let permit = match state.acquire_device_update_permit(&device).await {
+                Ok(permit) => permit,
+                Err(err) => {
+                    log::warn!("Restarting the scene of {device}: {err:#}");
+                    return;
+                }
+            };
+            if state.control_generation(&device_id).await != generation {
+                // A later command owns the decision. It takes its generation
+                // before it waits for the permit, so it may still be waiting
+                // behind this task: the permit is handed out in order, so
+                // going to the back of the queue lets it run first.
+                drop(permit);
+                let _permit = match state.acquire_device_update_permit(&device).await {
+                    Ok(permit) => permit,
+                    Err(err) => {
+                        log::warn!("Restarting the scene of {device}: {err:#}");
+                        return;
+                    }
+                };
+                // If it did not chain from the pending restore, the name
+                // shown for it is gone.
+                let withdrawn = state
+                    .device_mut(&device.sku, &device.id)
+                    .await
+                    .withdraw_pending_scene_restore(generation);
+                if withdrawn {
+                    if let Err(err) = state.notify_of_state_change(&device_id).await {
+                        log::warn!("Publishing the state of {device} after a cancelled scene restart: {err:#}");
+                    }
+                }
+                return;
+            }
+            let _permit = permit;
+            let name = {
+                let mut canonical = state.device_mut(&device.sku, &device.id).await;
+                canonical.take_pending_scene_restore()
+            };
+            let Some(name) = name else {
+                return;
+            };
+            if let Err(err) = state.restart_scene_over_lan(&device_id, &name).await {
+                log::warn!("Restarting scene '{name}' of {device_id}: {err:#}");
+            }
+            // Also when it was given up: the shown scene name falls back to
+            // the truth
+            if let Err(err) = state.notify_of_state_change(&device_id).await {
+                log::warn!("Publishing the state of {device} after a scene restart: {err:#}");
+            }
+        });
+    }
+
+    /// Starts the scene again, if the lamp is on with no scene and can be
+    /// reached over LAN. `Ok` also when there was nothing to do.
+    async fn restart_scene_over_lan(&self, device_id: &str, name: &str) -> anyhow::Result<()> {
+        let Some(device) = self.device_by_id(device_id).await else {
+            return Ok(());
+        };
+        let on = device.device_state().map(|s| s.on) == Some(true);
+        if !on || device.active_scene_name().is_some() {
+            return Ok(());
+        }
+        let Some(lan_dev) = device.lan_device.as_ref() else {
+            return Ok(());
+        };
+        lan_dev.set_scene_by_name(name).await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_active_scene(Some(name));
+        Ok(())
+    }
+
     /// Fetches the scene catalog from the Govee API (no caching).
     async fn fetch_scene_catalog(&self, device: &Device) -> anyhow::Result<SceneCatalogCache> {
         let platform_client = self.get_platform_client().await;
@@ -3721,6 +3807,130 @@ mod tests {
         assert_eq!(after.segment_color(7), None);
         assert_eq!(after.segment_color(16), None);
         assert_eq!(after.active_scene_name(), None);
+    }
+
+    #[tokio::test]
+    async fn a_later_command_that_did_not_chain_withdraws_the_shown_scene() {
+        use crate::hass_mqtt::zone_light::ZONE_SCENE_RESTORE_DELAY;
+        const ID: &str = "H2:80:00:ZO:NE:00:00:07";
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .device_mut("H2800", ID)
+            .await
+            .set_lan_device_status(LanDeviceStatus {
+                on: true,
+                brightness: 50,
+                color: DeviceColor::default(),
+                color_temperature_kelvin: 0,
+                mode: None,
+            });
+        state
+            .resolve_device_for_control_without_poll(ID)
+            .await
+            .unwrap();
+        // Generation 1 set the pending restore; a later command (2) did not
+        state
+            .device_mut("H2800", ID)
+            .await
+            .set_pending_scene_restore("Aurora", 1);
+        state
+            .resolve_device_for_control_without_poll(ID)
+            .await
+            .unwrap();
+        let shown = |device: Device| device.device_state().unwrap().scene;
+        assert_eq!(
+            shown(state.device_by_id(ID).await.unwrap()).as_deref(),
+            Some("Aurora")
+        );
+
+        state.restore_scene_after_zone_change(ID, 1);
+        tokio::time::sleep(ZONE_SCENE_RESTORE_DELAY + Duration::from_millis(100)).await;
+
+        let after = state.device_by_id(ID).await.unwrap();
+        assert_eq!(after.pending_scene_restore(Duration::from_secs(60)), None);
+        assert_eq!(shown(after), None);
+    }
+
+    #[tokio::test]
+    async fn a_later_zone_command_keeps_the_pending_scene_it_chained_from() {
+        use crate::hass_mqtt::zone_light::ZONE_SCENE_RESTORE_DELAY;
+        const ID: &str = "H2:80:00:ZO:NE:00:00:04";
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .device_mut("H2800", ID)
+            .await
+            .set_pending_scene_restore("Aurora", 2);
+        // Two commands: generations 1 and 2
+        for _ in 0..2 {
+            state
+                .resolve_device_for_control_without_poll(ID)
+                .await
+                .unwrap();
+        }
+        assert_eq!(state.control_generation(ID).await, 2);
+
+        state.restore_scene_after_zone_change(ID, 1);
+        tokio::time::sleep(ZONE_SCENE_RESTORE_DELAY + Duration::from_millis(100)).await;
+        // The task found the value owned by the later command: left alone
+        assert_eq!(
+            state
+                .device_mut("H2800", ID)
+                .await
+                .take_pending_scene_restore()
+                .as_deref(),
+            Some("Aurora")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lamp_that_is_off_or_shows_a_scene_gets_no_restore() {
+        use crate::hass_mqtt::zone_light::ZONE_SCENE_RESTORE_DELAY;
+        const OFF: &str = "H2:80:00:ZO:NE:00:00:05";
+        const SCENE: &str = "H2:80:00:ZO:NE:00:00:06";
+        let (state, sock) = h2800_on_loopback(OFF).await;
+
+        // No known state: not on
+        state
+            .device_mut("H2800", OFF)
+            .await
+            .set_pending_scene_restore("Aurora", 1);
+        state
+            .resolve_device_for_control_without_poll(OFF)
+            .await
+            .unwrap();
+        state.restore_scene_after_zone_change(OFF, 1);
+        tokio::time::sleep(ZONE_SCENE_RESTORE_DELAY + Duration::from_millis(100)).await;
+        let after = state.device_by_id(OFF).await.unwrap();
+        assert_eq!(after.pending_scene_restore(Duration::from_secs(60)), None);
+        assert_eq!(after.active_scene_name(), None);
+        assert_no_datagram(&sock).await;
+
+        // On, and a scene is shown
+        crate::lan_api::set_test_cmd_port(SCENE, sock.local_addr().unwrap().port());
+        {
+            let mut device = state.device_mut("H2800", SCENE).await;
+            device.set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: SCENE.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            device.assume_lamp_on();
+            device.set_active_scene(Some("Sunset"));
+            device.set_pending_scene_restore("Aurora", 1);
+        }
+        state
+            .resolve_device_for_control_without_poll(SCENE)
+            .await
+            .unwrap();
+        state.restore_scene_after_zone_change(SCENE, 1);
+        tokio::time::sleep(ZONE_SCENE_RESTORE_DELAY + Duration::from_millis(100)).await;
+        let after = state.device_by_id(SCENE).await.unwrap();
+        assert_eq!(after.active_scene_name(), Some("Sunset"));
+        assert_no_datagram(&sock).await;
     }
 
     #[tokio::test]

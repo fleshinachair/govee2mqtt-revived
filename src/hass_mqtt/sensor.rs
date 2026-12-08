@@ -837,7 +837,8 @@ impl EntityInstance for SceneInfoSensor {
             return Ok(());
         };
 
-        let active = device.active_scene_name();
+        // Published state: keeps the name while a scene is being restarted
+        let active = device.shown_scene_name();
         let scene_name = active.unwrap_or("None").to_string();
 
         let catalog = self
