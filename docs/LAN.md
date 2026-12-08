@@ -120,6 +120,11 @@ is a restart of the bridge. The layout of the zones (which segments, which
 name, which kind of light) is part of the device table in
 `src/service/quirks.rs`.
 
+Where the zone lights exist, the 16 segment lights start disabled on new
+installations, because the zone lights cover the same lamp. Enable them in Home
+Assistant if you want them. An installation that already has them keeps them as
+they are.
+
 A colour or brightness change ends a running scene. Switching a light on or
 off does not. The colour temperature of the desk light is shown only after the
 bridge has set it, because the lamp does not report it. A change made in the

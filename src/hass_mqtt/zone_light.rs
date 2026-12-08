@@ -216,6 +216,7 @@ impl ZoneLight {
                 min_kelvin,
                 max_kelvin,
                 payload_available: "online".to_string(),
+                enabled_by_default: None,
             },
             device_id: device.id.to_string(),
             zone,
