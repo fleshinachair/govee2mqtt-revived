@@ -747,6 +747,10 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifyH2800RadarConfig(cfg) => {
                     device.set_radar_config_from_iot(cfg.0);
                 }
+                GoveeBlePacket::NotifySegmentColors(_) => {
+                    // A later change stores these. Matching here keeps the
+                    // "Taking no action" warning away until then.
+                }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);
                 }
