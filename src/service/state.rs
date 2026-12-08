@@ -1705,6 +1705,57 @@ impl State {
         Ok(())
     }
 
+    /// Sends one H2800 zone light command, over LAN only, and records what it
+    /// did. There is no LAN power-on: with the lamp off, the zone-on frame
+    /// itself turns it on, with only that zone lit.
+    pub async fn device_send_zone_light(
+        self: &Arc<Self>,
+        device: &Device,
+        zone: &crate::service::quirks::ZoneLightSpec,
+        plan: &crate::hass_mqtt::zone_light::ZoneLightPlan,
+    ) -> anyhow::Result<()> {
+        let lan_dev = device.lan_device.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("{device} is not reachable over LAN; its zone lights are LAN-only")
+        })?;
+        let frames = plan.frames(&device.sku, zone)?;
+        if !frames.is_empty() {
+            log::info!(
+                "Using LAN API to send {device} a {} zone light command",
+                zone.slug
+            );
+            lan_dev.send_real(frames).await?;
+        }
+
+        let mut canonical = self.device_mut(&device.sku, &device.id).await;
+        for (toggled, on) in &plan.toggles {
+            canonical.set_zone_toggle(*toggled, *on);
+        }
+        if plan.wakes_lamp {
+            // The zone-on frame turned the lamp on; without this the lamp
+            // stays recorded as off and the zone reads as off
+            canonical.assume_lamp_on();
+            for other in device.zone_lights() {
+                if other.slug != zone.slug {
+                    canonical.set_zone_toggle(other.toggle, false);
+                }
+            }
+        }
+        let positions = zone.positions();
+        if let Some((r, g, b)) = plan.rgb {
+            canonical.assume_segment_rgb(positions.clone(), r, g, b);
+        }
+        if let Some(percent) = plan.brightness {
+            canonical.assume_segment_brightness(positions, percent);
+        }
+        if let Some(kelvin) = plan.kelvin {
+            canonical.set_zone_kelvin(zone.slug, kelvin);
+        }
+        if plan.ends_scene() {
+            canonical.set_active_scene(None);
+        }
+        Ok(())
+    }
+
     /// A per-light picture (H706 family), over LAN.
     pub async fn device_set_pixel_picture(
         self: &Arc<Self>,
@@ -3572,6 +3623,168 @@ mod tests {
                 .hardware_settings
                 .radar_config,
             Some(expected_after_timeout)
+        );
+    }
+
+    /// An H2800 whose LAN packets go to the returned loopback socket
+    async fn h2800_on_loopback(id: &str) -> (StateHandle, tokio::net::UdpSocket) {
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(id, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .device_mut("H2800", id)
+            .await
+            .set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: id.to_string(),
+                sku: "H2800".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        (state, sock)
+    }
+
+    async fn assert_no_datagram(sock: &tokio::net::UdpSocket) {
+        let mut buf = [0u8; 2048];
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                sock.recv_from(&mut buf)
+            )
+            .await
+            .is_err(),
+            "no second datagram expected"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_zone_light_command_is_one_lan_packet() {
+        use crate::ble::{SegmentColor, ZoneToggle};
+        use crate::hass_mqtt::zone_light::ZoneLightPlan;
+        const ID: &str = "H2:80:00:ZO:NE:00:00:01";
+        let (state, sock) = h2800_on_loopback(ID).await;
+        state
+            .device_mut("H2800", ID)
+            .await
+            .set_active_scene(Some("Aurora"));
+        let device = state.device_by_id(ID).await.unwrap();
+        let plan = ZoneLightPlan {
+            wakes_lamp: false,
+            toggles: vec![(ZoneToggle::WallWash, true)],
+            rgb: Some((1, 2, 3)),
+            kelvin: None,
+            brightness: Some(40),
+        };
+
+        state
+            .device_send_zone_light(&device, device.zone_light("wall").unwrap(), &plan)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            plan.frames("H2800", device.zone_light("wall").unwrap())
+                .unwrap()
+        );
+        assert_no_datagram(&sock).await;
+        let after = state.device_by_id(ID).await.unwrap();
+        assert_eq!(after.zone_state.wall_wash, Some(true));
+        let lit = Some(SegmentColor {
+            brightness: 40,
+            r: 1,
+            g: 2,
+            b: 3,
+        });
+        assert_eq!(after.segment_color(8), lit);
+        assert_eq!(after.segment_color(15), lit);
+        assert_eq!(after.segment_color(7), None);
+        assert_eq!(after.segment_color(16), None);
+        assert_eq!(after.active_scene_name(), None);
+    }
+
+    #[tokio::test]
+    async fn a_zone_only_command_keeps_the_scene_and_a_missing_lan_device_sends_nothing() {
+        use crate::ble::ZoneToggle;
+        use crate::hass_mqtt::zone_light::ZoneLightPlan;
+        const ID: &str = "H2:80:00:ZO:NE:00:00:02";
+        let (state, sock) = h2800_on_loopback(ID).await;
+        state
+            .device_mut("H2800", ID)
+            .await
+            .set_active_scene(Some("Aurora"));
+        let device = state.device_by_id(ID).await.unwrap();
+        let off = ZoneLightPlan {
+            toggles: vec![(ZoneToggle::Desk, false)],
+            ..Default::default()
+        };
+
+        state
+            .device_send_zone_light(&device, device.zone_light("desk").unwrap(), &off)
+            .await
+            .unwrap();
+
+        recv_lan_pt_real(&sock).await;
+        assert_no_datagram(&sock).await;
+        let after = state.device_by_id(ID).await.unwrap();
+        assert_eq!(after.active_scene_name(), Some("Aurora"));
+        assert_eq!(after.zone_state.desk, Some(false));
+
+        // A second H2800 with no LAN device
+        let no_lan = Device::new("H2800", "H2:80:00:ZO:NE:00:00:03");
+        let err = state
+            .device_send_zone_light(&no_lan, no_lan.zone_light("desk").unwrap(), &off)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("LAN-only"), "{err:#}");
+        assert_no_datagram(&sock).await;
+    }
+
+    #[tokio::test]
+    async fn a_zone_light_that_wakes_the_lamp_sends_one_packet_and_records_the_other_zones_off() {
+        use crate::ble::ZoneToggle;
+        use crate::hass_mqtt::zone_light::ZoneLightPlan;
+        const ID: &str = "H2:80:00:ZO:NE:00:00:04";
+        let (state, sock) = h2800_on_loopback(ID).await;
+        {
+            let mut d = state.device_mut("H2800", ID).await;
+            for zone in ZoneToggle::ALL {
+                d.set_zone_toggle(zone, true);
+            }
+        }
+        let device = state.device_by_id(ID).await.unwrap();
+        let plan = ZoneLightPlan {
+            wakes_lamp: true,
+            toggles: vec![(ZoneToggle::Desk, true)],
+            brightness: Some(30),
+            ..Default::default()
+        };
+
+        state
+            .device_send_zone_light(&device, device.zone_light("desk").unwrap(), &plan)
+            .await
+            .unwrap();
+
+        // One ptReal: the Desk toggle frame, then the brightness frame, and
+        // no `turn` command
+        let frames = recv_lan_pt_real(&sock).await;
+        assert_eq!(
+            frames,
+            plan.frames("H2800", device.zone_light("desk").unwrap())
+                .unwrap()
+        );
+        assert_eq!(frames.len(), 2);
+        assert_no_datagram(&sock).await;
+        assert_eq!(
+            state.device_by_id(ID).await.unwrap().zone_state,
+            crate::service::device::ZoneState {
+                ambient: Some(false),
+                wall_wash: Some(false),
+                desk: Some(true),
+            }
         );
     }
 

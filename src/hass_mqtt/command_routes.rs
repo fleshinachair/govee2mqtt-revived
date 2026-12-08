@@ -25,6 +25,7 @@ macro_rules! command_routes {
 command_routes! {
     LIGHT_COMMAND_ROUTE = "gv2mqtt/light/:id/command";
     LIGHT_SEGMENT_COMMAND_ROUTE = "gv2mqtt/light/:id/command/:segment";
+    LIGHT_ZONE_COMMAND_ROUTE = "gv2mqtt/light/:id/zone/:zone/command";
     SWITCH_COMMAND_ROUTE = "gv2mqtt/switch/:id/command/:instance";
     ONECLICK_ROUTE = "gv2mqtt/oneclick";
     PURGE_CACHES_ROUTE = "gv2mqtt/purge-caches";
@@ -404,6 +405,7 @@ mod test {
                     ("mode_name", "manual"),
                     ("work_mode", "1"),
                     ("units", "C"),
+                    ("zone", "wall"),
                 ],
             )?;
             assert_eq!(
