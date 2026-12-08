@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirtieth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H2800 with LAN control and no Govee API key | Choose several scenes in Home Assistant, including Siren | Whether each looks as it does in the Govee app |
+| H2800 with a Govee account login | With the phone's Bluetooth off, pick Sunrise in the Govee app | Whether **Scene Info** in Home Assistant names it |
+
 New in the twenty-ninth pre-release:
 
 | You have | Try | Tell us |

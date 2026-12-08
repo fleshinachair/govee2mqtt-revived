@@ -1,5 +1,13 @@
 # Changelog
 
+## Thirtieth pre-release
+
+- H2800: scenes sent over the local network now look right
+- H2800: "Sunrise" picked in the Govee app now shows its name
+- Translated option names are matched by Govee's own key
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Twenty-ninth pre-release
 
 - Enter the Govee verification code on the web page, with no restart; the Govee

@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): twenty-ninth pre-release
+# Govee to MQTT (Revived): thirtieth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,23 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the twenty-ninth pre-release
+
+* **H2800: scenes sent over the local network now look right.** "Siren" came out
+  as plain blue. This is the route used without a Govee API key; with one,
+  scenes go through Govee's cloud and were not affected. Tried by its author on
+  one H2800, where "Siren" then matched the Govee app by eye. From
+  [infy1995](https://github.com/infy1995)
+  ([pull request 22](https://github.com/fleshinachair/govee2mqtt-revived/pull/22)).
+* **The H2800's "Sunrise" scene, picked in the Govee app, now shows its name.**
+  Govee numbers it 0, which the bridge skipped. Tried by its author on an H2800.
+  From [infy1995](https://github.com/infy1995)
+  ([pull request 21](https://github.com/fleshinachair/govee2mqtt-revived/pull/21)).
+* **Option names that Govee sends translated are now matched by Govee's own
+  key**, so that options such as on and off are still found. No one has reported
+  this going wrong. Pointed out by
+  [Florian Horner](https://github.com/florianhorner) (wez#645).
 
 ## New since the twenty-eighth pre-release
 

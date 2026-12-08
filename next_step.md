@@ -15,7 +15,18 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: twenty-ninth pre-release
+## Status: thirtieth pre-release
+
+On 2026-12-08: merged fork #21 and #22 (H2800 scene code 0; scene parameters over
+LAN), and preferred Govee's own key for translated option names (wez#645). Added
+a weekly list of what is new in govee2mqtt-extended
+(`scripts/watch-extended.sh`). Open: fork #18 (H2800 settings and radar, changes
+asked for), fork #23 (H2800 segment colors, held until #18 is in), fork #12
+(waiting for the reporter).
+
+---
+
+## Earlier status: twenty-ninth pre-release
 
 On 2026-12-07: merged fork #19 (scene picked in the Govee app; confirmed on the
 H2800 only) and fork #20 (2FA code entered on the web page; its author is to try
