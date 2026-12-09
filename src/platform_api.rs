@@ -731,8 +731,9 @@ impl GoveeApiClient {
 struct GetDeviceScenesResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(default, deserialize_with = "lenient_code")]
     pub code: u32,
-    #[serde(rename = "msg")]
+    #[serde(rename = "msg", default, deserialize_with = "lenient_message")]
     pub message: String,
     pub payload: GetDeviceScenesResponsePayload,
 }
@@ -785,8 +786,9 @@ struct ControlDeviceCapability {
 struct ControlDeviceResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(default, deserialize_with = "lenient_code")]
     pub code: u32,
-    #[serde(rename = "msg")]
+    #[serde(rename = "msg", default, deserialize_with = "lenient_message")]
     pub message: String,
 
     pub capability: ControlDeviceResponseCapability,
@@ -820,8 +822,9 @@ struct GetDeviceStateRequestPayload {
 struct GetDeviceStateResponse {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(default, deserialize_with = "lenient_code")]
     pub code: u32,
-    #[serde(rename = "msg")]
+    #[serde(rename = "msg", default, deserialize_with = "lenient_message")]
     pub message: String,
     pub payload: HttpDeviceState,
 }
@@ -1315,9 +1318,34 @@ pub(crate) fn from_json_with_policy<T: serde::de::DeserializeOwned, S: AsRef<[u8
     })
 }
 
+/// The text of a reply's `msg`. Since 2026-12-08 Govee sends `"msg": null`
+/// with a good scene list for a group (wez/govee2mqtt#760), and the text is
+/// only ever used in logs, so null or absent reads as empty.
+fn lenient_message<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// As [`lenient_message`], for a `code` that is null or absent. Nothing reads
+/// it from a reply that reached the parser, because an embedded status other
+/// than 200 is turned into an error before then.
+fn lenient_code<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<u32>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct EmbeddedRequestStatus {
-    #[serde(rename = "message", alias = "msg")]
+    #[serde(
+        rename = "message",
+        alias = "msg",
+        default,
+        deserialize_with = "lenient_message"
+    )]
     _message: String,
     #[serde(alias = "code")]
     status: u16,
@@ -1592,6 +1620,66 @@ pub(crate) mod test {
     fn get_device_scenes() {
         let resp: GetDeviceScenesResponse = from_json(&SCENE_LIST).unwrap();
         k9::assert_matches_snapshot!(format!("{resp:#?}"));
+    }
+
+    /// Since 2026-12-08 Govee answers the scene list of a group (`GeneralGroup`,
+    /// the DreamView groups) with `"msg": null` and no `code`, next to a good
+    /// list. wez/govee2mqtt#760
+    #[test]
+    fn a_scene_list_with_null_msg_and_no_code_is_read() {
+        let body = r#"{"requestId":"uuid","msg":null,"payload":{"sku":"GeneralGroup",
+            "device":"11263859","capabilities":[{"type":"devices.capabilities.dynamic_scene",
+            "instance":"lightScene","parameters":{"dataType":"ENUM","options":[
+            {"name":"Bonfire","value":{"id":5,"paramId":0}}]}}]}}"#;
+        let resp: GetDeviceScenesResponse = from_json(body).unwrap();
+        assert_eq!(resp.payload.sku, "GeneralGroup");
+        assert_eq!(resp.payload.capabilities.len(), 1);
+
+        // The same with the fields present but null, and with msg missing
+        for envelope in [
+            r#""code":null,"msg":null"#,
+            r#""code":200"#,
+            r#""msg":"success","code":200"#,
+        ] {
+            let body = format!(
+                r#"{{"requestId":"uuid",{envelope},"payload":{{"sku":"GeneralGroup","device":"1","capabilities":[]}}}}"#
+            );
+            let parsed: anyhow::Result<GetDeviceScenesResponse> = from_json(&body);
+            parsed.unwrap_or_else(|err| panic!("{envelope}: {err:#}"));
+        }
+    }
+
+    /// The control and state replies share the envelope, and a command that
+    /// worked must not be reported as failed over the text of its reply.
+    #[test]
+    fn control_and_state_replies_with_null_msg_are_read() {
+        let control = r#"{"requestId":"uuid","msg":null,"capability":{
+            "type":"devices.capabilities.on_off","instance":"powerSwitch","value":1,
+            "state":{"status":"success"}}}"#;
+        let parsed: ControlDeviceResponse = from_json(control).unwrap();
+        assert!(parsed.message.is_empty());
+
+        let state = r#"{"requestId":"uuid","msg":null,"code":null,"payload":{
+            "sku":"H6000","device":"1","capabilities":[]}}"#;
+        let parsed: GetDeviceStateResponse = from_json(state).unwrap();
+        assert_eq!(parsed.code, 0);
+    }
+
+    /// A refusal still has to read as a refusal when its `msg` is null, so that
+    /// a 400 means "no scenes from here" and not a failure to read the reply.
+    #[test]
+    fn a_refusal_with_null_msg_keeps_its_status() {
+        let url =
+            reqwest::Url::parse("https://example.invalid/router/api/v1/device/scenes").unwrap();
+        let body = br#"{"requestId":"uuid","msg":null,"code":400,
+            "payload":{"sku":"GeneralGroup","device":"1"}}"#;
+        let err = parse_json_body_with_policy::<GetDeviceScenesResponse>(&url, body, false)
+            .expect_err("a 400 is not a scene list");
+        assert_eq!(
+            HttpRequestFailed::from_err(&err).map(|e| e.status),
+            Some(reqwest::StatusCode::BAD_REQUEST),
+            "{err:#}"
+        );
     }
 
     const GET_DEVICE_STATE_EXAMPLE: &str = include_str!("../test-data/get_device_state.json");

@@ -232,8 +232,12 @@ pub async fn enumerate_entities_for_device(
     }
 
     if d.device_type() != DeviceType::Light {
-        if let Some(scenes) = SceneModeSelect::new(d, state).await? {
-            entities.add(scenes);
+        // A scene list that cannot be had is no reason to drop the rest of the
+        // device: the lights above do the same (wez/govee2mqtt#760)
+        match SceneModeSelect::new(d, state).await {
+            Ok(Some(scenes)) => entities.add(scenes),
+            Ok(None) => {}
+            Err(err) => log::warn!("No scene list for {d}, so no Mode/Scene select: {err:#}"),
         }
     }
 
