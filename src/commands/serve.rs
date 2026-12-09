@@ -534,6 +534,11 @@ impl ServeCommand {
                         "  5) The hardware version of the device is too old to enable the LAN API."
                     );
                 }
+            } else if device.is_ble_only_device() == Some(true) {
+                log::info!(
+                    "  Bluetooth only: this bridge cannot read or control it, \
+                    so it gets no entities in Home Assistant."
+                );
             } else if device.http_device_info.is_none() {
                 log::warn!("  Unknown device type. Cannot map to Home Assistant.");
                 if state.get_platform_client().await.is_none() {
