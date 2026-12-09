@@ -1346,6 +1346,12 @@ impl Device {
             .map(|info| info.entry.device_ext.device_settings.wifi_name.is_none())
     }
 
+    /// A group made in the Govee app, which only the Platform API lists. Govee
+    /// reports no status for one, over any route.
+    pub fn is_group(&self) -> bool {
+        matches!(self.sku.as_str(), "GeneralGroup" | "SameModeGroup")
+    }
+
     pub fn is_controllable(&self) -> bool {
         !matches!(self.is_ble_only_device(), Some(true))
     }
@@ -1590,6 +1596,14 @@ mod test {
         assert!(!group.is_named_in(""));
         assert!(!group.is_named_in(" , "));
         assert!(!group.is_named_in("H6159,14092649"));
+    }
+
+    /// Groups report no status, so the web page says so instead of waiting
+    #[test]
+    fn only_the_groups_made_in_the_app_are_groups() {
+        assert!(Device::new("GeneralGroup", "11263859").is_group());
+        assert!(Device::new("SameModeGroup", "14092648").is_group());
+        assert!(!Device::new("H6006", "AA:BB:CC:DD:EE:FF:11:22").is_group());
     }
 
     #[test]

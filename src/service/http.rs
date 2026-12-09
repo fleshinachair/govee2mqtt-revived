@@ -95,6 +95,10 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
         pub api_available: bool,
         pub lan_active: bool,
         pub cloud_online: Option<bool>,
+        /// False for a Bluetooth-only device, which this bridge cannot reach
+        pub controllable: bool,
+        /// A group made in the Govee app, for which Govee reports no status
+        pub group: bool,
     }
 
     let devices: Vec<_> = devices
@@ -116,6 +120,8 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
                 api_available,
                 lan_active: ip.is_some(),
                 cloud_online,
+                controllable: d.is_controllable(),
+                group: d.is_group(),
                 sku: d.sku,
                 id: d.id,
             }
