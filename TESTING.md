@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-second pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Bluetooth-only devices, or a group made in the Govee app | Open the bridge's web page | Whether each is labelled, and has no controls that cannot work |
+| A light set to a colour temperature | Look at its tile on the web page | Whether the tile is white, as in Home Assistant, not an old colour |
+
 New in the thirty-first pre-release:
 
 | You have | Try | Tell us |

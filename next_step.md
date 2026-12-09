@@ -15,7 +15,18 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-first pre-release
+## Status: thirty-second pre-release
+
+On 2026-12-09: web page labels Bluetooth-only devices and groups and shows a
+colour temperature in the tile; the problem report and startup log describe a
+Bluetooth-only device as the bridge sees it (fork #25). Open: fork #18 (H2800
+settings and radar, changes asked for), fork #23 (H2800 segment colors, held
+until #18 is in), fork #12 and #26 (waiting for the reporters), fork #25
+(waiting for the test version).
+
+---
+
+## Earlier status: thirty-first pre-release
 
 On 2026-12-09: Govee began answering the scene list of group devices with
 `"msg": null` (wez#760); the reply is now read, and a failed scene list no

@@ -1,5 +1,14 @@
 # Changelog
 
+## Thirty-second pre-release
+
+- The web page says "Bluetooth only" for such devices and hides controls that cannot work
+- The web page says Govee reports no status for groups
+- The web page tile shows a colour temperature when there is one
+- The problem report and startup log describe Bluetooth-only devices as the bridge sees them
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-first pre-release
 
 - Groups whose scene list Govee answers with an empty message are no longer left out of Home Assistant

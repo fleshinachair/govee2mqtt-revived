@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-first pre-release
+# Govee to MQTT (Revived): thirty-second pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -30,6 +30,19 @@ cannot recover by itself, and relies on being restarted.
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
 
+## New since the thirty-first pre-release
+
+* **The web page is clearer about Bluetooth-only devices and groups.** A
+  Bluetooth-only device was shown as a light with controls that could not work;
+  it now says "Bluetooth only" and has none. A group made in the Govee app was
+  shown as waiting for a first reading, though Govee reports no status for
+  groups; it now says so. The tile shows a colour temperature when there is one,
+  as Home Assistant does, instead of a stale colour beside it. The problem report
+  no longer marks a device as Bluetooth-only when Govee's cloud lists it (an
+  H7093 that works over the LAN was marked), and at startup a Bluetooth-only
+  device is logged as such, not as "Unknown device type". Reported by
+  [jknysz](https://github.com/jknysz) (fork issue 25).
+
 ## New since the thirtieth pre-release
 
 * **A bad reply from Govee no longer hides a group.** Since 8 December Govee
@@ -38,9 +51,11 @@ References such as `wez#739` are issues and pull requests in
   version refused the reply, so the group was missing from Home Assistant, with
   "Skipping entities for device" in the log. The reply is now read, and a scene
   list that cannot be fetched costs a device only its Mode/Scene dropdown. The
-  same goes for the replies to commands and status requests. Tried against the
-  reply Govee sends in automated tests, but not yet with a real group. Reported
-  by [jknysz](https://github.com/jknysz) (fork issue 25, wez#760).
+  same goes for the replies to commands and status requests. Tried in automated
+  tests against the reply Govee sends, and with real groups by
+  [patrichkof](https://github.com/patrichkof) and
+  [jknysz](https://github.com/jknysz). Reported by jknysz (fork issue 25,
+  wez#760).
 
 ## New since the twenty-ninth pre-release
 
