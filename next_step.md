@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirtieth pre-release
+## Status: thirty-first pre-release
+
+On 2026-12-09: Govee began answering the scene list of group devices with
+`"msg": null` (wez#760); the reply is now read, and a failed scene list no
+longer drops the rest of the device. Open: fork #18 (H2800 settings and radar,
+changes asked for), fork #23 (H2800 segment colors, held until #18 is in), fork
+#12 (waiting for the reporter), fork #25 (waiting for the test version).
+
+---
+
+## Earlier status: thirtieth pre-release
 
 On 2026-12-08: merged fork #21 and #22 (H2800 scene code 0; scene parameters over
 LAN), and preferred Govee's own key for translated option names (wez#645). Added

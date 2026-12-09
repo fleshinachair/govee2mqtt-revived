@@ -1,5 +1,12 @@
 # Changelog
 
+## Thirty-first pre-release
+
+- Groups whose scene list Govee answers with an empty message are no longer left out of Home Assistant
+- A scene list that cannot be fetched costs a device only its Mode/Scene dropdown
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirtieth pre-release
 
 - H2800: scenes sent over the local network now look right

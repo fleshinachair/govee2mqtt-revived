@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-first pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A Govee API key and a group made in the Govee app (DreamView or group control) | Restart the bridge | Whether the group appears in Home Assistant, and whether its scenes are listed |
+
 New in the thirtieth pre-release:
 
 | You have | Try | Tell us |
