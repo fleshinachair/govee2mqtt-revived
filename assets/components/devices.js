@@ -196,8 +196,17 @@ export class DeviceList extends LitElement {
   }
 
   _set_power_on(e) {
-    const device_id = e.target.dataset.id;
-    const on = e.target.checked;
+    this._power(e.target.dataset.id, e.target.checked);
+  }
+
+  // The tile beside a name does what the power switch does
+  _toggle_power(e) {
+    const device_id = e.currentTarget.dataset.id;
+    const item = this.deviceList?.find((d) => d.id === device_id);
+    this._power(device_id, !this._shown(device_id, 'power', Boolean(item?.state?.on)));
+  }
+
+  _power(device_id, on) {
     this._hold(device_id, 'power', on);
     this._send(device_id, 'power', `power/${on ? 'on' : 'off'}`);
   }
@@ -271,7 +280,12 @@ export class DeviceList extends LitElement {
     const state = item.state;
     let style = nothing;
 
-    if (state && (state.light_on ?? state.on) && !NO_COLOR.has(item.device_type)) {
+    // A switch just flipped shows at once, as the power switch does
+    const reported = Boolean(state?.on);
+    const power = this._shown(item.id, 'power', reported);
+    const lit = power !== reported ? power : Boolean(state?.light_on ?? state?.on);
+
+    if (state && lit && !NO_COLOR.has(item.device_type)) {
       let {r, g, b} = state.color;
       if (state.kelvin > 0) {
         // A colour temperature wins, as it does in Home Assistant: some
@@ -285,10 +299,21 @@ export class DeviceList extends LitElement {
       style = `background-color: rgb(${r}, ${g}, ${b}); color: ${dark ? '#000' : '#fff'}`;
     }
 
+    const picture = html`<svg viewBox="0 0 24 24" aria-hidden="true">${svg`<path fill="currentColor" d=${path}></path>`}</svg>`;
+
+    // Nothing to switch on a sensor, or on a device this bridge cannot reach
+    if (item.controllable === false || NO_POWER.has(item.device_type)) {
+      return html`<span class="device-icon" style=${style}>${picture}</span>`;
+    }
     return html`
-      <span class="device-icon" style=${style}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">${svg`<path fill="currentColor" d=${path}></path>`}</svg>
-      </span>`;
+      <button
+        type="button"
+        class="device-icon"
+        style=${style}
+        data-id=${item.id}
+        title="Switch ${power ? 'off' : 'on'}"
+        aria-label="Switch ${item.name} ${power ? 'off' : 'on'}"
+        @click=${this._toggle_power}>${picture}</button>`;
   }
 
   _summarize_state(item) {
