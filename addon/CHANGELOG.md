@@ -1,5 +1,11 @@
 # Changelog
 
+## Thirty-third pre-release
+
+- The tile beside a device's name on the web page switches it on and off
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-second pre-release
 
 - The web page says "Bluetooth only" for such devices and hides controls that cannot work

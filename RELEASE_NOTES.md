@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-second pre-release
+# Govee to MQTT (Revived): thirty-third pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,14 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-second pre-release
+
+* **On the bridge's web page, the tile beside a device's name now switches it on
+  and off**, like the power switch beside it, and shows the change at once. A
+  sensor, or a device this bridge cannot reach, keeps a plain tile. Not yet
+  tried in a browser by anyone. Suggested by [jknysz](https://github.com/jknysz)
+  (fork issue 25).
 
 ## New since the thirty-first pre-release
 

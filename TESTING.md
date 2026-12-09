@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-third pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Any light | On the bridge's web page, click the tile beside its name, then click it again | Whether the light switches, whether the tile changes at once, and whether the power switch beside it agrees |
+
 New in the thirty-second pre-release:
 
 | You have | Try | Tell us |

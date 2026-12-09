@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-second pre-release
+## Status: thirty-third pre-release
+
+On 2026-12-09: the tile beside a name on the web page switches the device on
+and off (suggested in fork #25). Open: fork #18 (H2800 settings and radar,
+changes asked for), fork #23 (H2800 segment colors, held until #18 is in), fork
+#12 and #26 (waiting for the reporters), fork #25 (waiting for the test
+version).
+
+---
+
+## Earlier status: thirty-second pre-release
 
 On 2026-12-09: web page labels Bluetooth-only devices and groups and shows a
 colour temperature in the tile; the problem report and startup log describe a
