@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-fourth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Any light with its Status sensor shown in Home Assistant | After a day, look at the database size under Settings, System, Storage, or at the sensor's history | Whether the Status sensor still adds many rows |
+| H1270 | Switch main and halo on and off from Home Assistant | Whether each switch stays where you put it |
+
 New in the thirty-third pre-release:
 
 | You have | Try | Tell us |

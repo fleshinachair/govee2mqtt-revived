@@ -1,5 +1,12 @@
 # Changelog
 
+## Thirty-fourth pre-release
+
+- The Status sensor no longer fills Home Assistant's database with attributes that change every poll
+- H1270: the main and halo switches no longer flip back after a command
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-third pre-release
 
 - The tile beside a device's name on the web page switches it on and off

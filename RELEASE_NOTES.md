@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-third pre-release
+# Govee to MQTT (Revived): thirty-fourth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -30,12 +30,32 @@ cannot recover by itself, and relies on being restarted.
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
 
+## New since the thirty-third pre-release
+
+* **The Status sensor no longer fills Home Assistant's database.** Each reading
+  carried the time the device was last read, so every poll made a new set of
+  attributes of several kilobytes, and Home Assistant stored each one. Users
+  reported one light taking over 8 GB. The times are left out, so the attributes
+  change only when the device does. The sensor's state, entity id and other
+  attributes are unchanged. **A history that has already grown is not shrunk by
+  this.** In Home Assistant, under Developer tools, Actions, run
+  `recorder.purge_entities` with the entity ids of the Status sensors (they end
+  in `_status`) and `keep_days: 0`; running `recorder.purge` with `repack: true`
+  afterwards gives the space back. Reported by
+  [MiguelCosta](https://github.com/MiguelCosta) (wez#758).
+* **The H1270's main and halo switches no longer flip back for a moment after a
+  command from Home Assistant.** The bridge told Home Assistant the new state at
+  once, but another packet arriving before the lamp's own report republished the
+  old one. Tried by its author on an H1270. From
+  [danieldubrovski](https://github.com/danieldubrovski)
+  ([pull request 27](https://github.com/fleshinachair/govee2mqtt-revived/pull/27)).
+
 ## New since the thirty-second pre-release
 
 * **On the bridge's web page, the tile beside a device's name now switches it on
   and off**, like the power switch beside it, and shows the change at once. A
-  sensor, or a device this bridge cannot reach, keeps a plain tile. Not yet
-  tried in a browser by anyone. Suggested by [jknysz](https://github.com/jknysz)
+  sensor, or a device this bridge cannot reach, keeps a plain tile. Tried in
+  a browser by the maintainer. Suggested by [jknysz](https://github.com/jknysz)
   (fork issue 25).
 
 ## New since the thirty-first pre-release

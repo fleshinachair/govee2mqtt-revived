@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-third pre-release
+## Status: thirty-fourth pre-release
+
+On 2026-12-10: the Status sensor no longer publishes the times a device was read,
+which made Home Assistant store a new set of attributes on every poll
+(wez#758); merged fork #27 (H1270 switches flipping back). Open: fork #18 (H2800
+settings and radar, changes asked for), fork #23 (H2800 segment colors, held
+until #18 is in), fork #25 and #26 (waiting for the reporters).
+
+---
+
+## Earlier status: thirty-third pre-release
 
 On 2026-12-09: the tile beside a name on the web page switches the device on
 and off (suggested in fork #25). Open: fork #18 (H2800 settings and radar,
