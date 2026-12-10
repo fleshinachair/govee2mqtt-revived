@@ -41,6 +41,9 @@ fn brightness_report_range(sku: &str) -> Option<(u32, u32)> {
     match sku {
         // wez/govee2mqtt#756: 1% reads as 20, 50% as 136, 100% as 254
         "H6104" => Some((20, 254)),
+        // Reads 50% as 136 and 100% as 254, the same as the H6104. Found in
+        // lasswellt/govee-homeassistant (issue 307)
+        "H6054" => Some((20, 254)),
         _ => None,
     }
 }
@@ -1513,6 +1516,16 @@ mod test {
                 background: false
             })
         );
+    }
+
+    #[test]
+    fn h6054_brightness_is_mapped_like_the_h6104() {
+        // Set 50 reads back 136 and set 100 reads back 254
+        assert_eq!(reported_brightness_percent("H6054", 136), 50);
+        assert_eq!(reported_brightness_percent("H6054", 254), 100);
+        assert_eq!(reported_brightness_percent("H6054", 0), 0);
+        // Other models are left alone
+        assert_eq!(reported_brightness_percent("H6072", 50), 50);
     }
 
     /// wez/govee2mqtt#756, with the reporter's readings
