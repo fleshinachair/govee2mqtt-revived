@@ -2113,6 +2113,7 @@ mod tests {
                 "mqtt_set_temperature",
             ),
             ("gv2mqtt/:id/set-mode-scene", "mqtt_set_mode_scene"),
+            ("gv2mqtt/:id/set-hdmi-source", "mqtt_set_hdmi_source"),
             ("gv2mqtt/:id/set-music-palette", "mqtt_set_music_palette"),
             ("gv2mqtt/fan/:id/set-percentage", "mqtt_fan_set_percentage"),
             ("gv2mqtt/fan/:id/command", "mqtt_fan_command"),

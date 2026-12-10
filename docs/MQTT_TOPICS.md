@@ -36,6 +36,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/set-temperature/<instance>/<units>` | A temperature. `<units>` is the scale it is in, as advertised in discovery |
 | `gv2mqtt/<id>/set-auto-stop` | `ON` or `OFF`. Retain it, so that it survives a restart |
 | `gv2mqtt/<id>/set-mode-scene` | A scene name |
+| `gv2mqtt/<id>/set-hdmi-source` | The name of an HDMI input the sync box lists, such as `HDMI 1` |
 | `gv2mqtt/<id>/scene-next` | Anything |
 | `gv2mqtt/<id>/scene-prev` | Anything |
 | `gv2mqtt/<id>/set-music-sensitivity` | `0` to `100` |
@@ -71,6 +72,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/auto-stop/state` | `ON` or `OFF` |
 | `gv2mqtt/<id>/notify-work-mode` | The current work mode |
 | `gv2mqtt/<id>/notify-mode-scene` | The current scene of a device that is not a light |
+| `gv2mqtt/<id>/notify-hdmi-source` | The HDMI input a sync box is on, by name |
 | `gv2mqtt/<id>/notify-music-sensitivity` | The stored sensitivity, or `None` |
 | `gv2mqtt/<id>/scene-catalog` | The scenes by category, as JSON. Retained |
 | `gv2mqtt/energy/<id>/counter` | The saved energy counter. Retained |
