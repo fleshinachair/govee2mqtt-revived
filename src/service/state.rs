@@ -644,6 +644,35 @@ impl State {
         anyhow::bail!("Unable to control light power state for {device}");
     }
 
+    /// Choose the HDMI input of a sync box, by the name Govee gives it
+    pub async fn device_set_hdmi_source(
+        self: &Arc<Self>,
+        device: &Device,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let info = device.http_device_info.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{device} is not listed by the Platform API, so it has no HDMI input to choose"
+            )
+        })?;
+        let (capability, inputs) = info
+            .hdmi_source_inputs()
+            .ok_or_else(|| anyhow::anyhow!("{device} has no HDMI input to choose"))?;
+        let value = inputs
+            .iter()
+            .find(|(input, _)| input.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| anyhow::anyhow!("{device} has no HDMI input called {name:?}"))?;
+        let client = self.get_platform_client().await.ok_or_else(|| {
+            anyhow::anyhow!("Choosing the HDMI input of {device} needs a Govee API key")
+        })?;
+
+        log::info!("Using Platform API to set {device} HDMI input to {name}");
+        let result = client.control_device(info, capability, value).await?;
+        self.apply_platform_control_result(device, &result).await;
+        Ok(())
+    }
+
     pub async fn device_power_on(
         self: &Arc<Self>,
         device: &Device,

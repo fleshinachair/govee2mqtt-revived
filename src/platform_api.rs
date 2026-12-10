@@ -928,11 +928,33 @@ where
     Ok(devices)
 }
 
+/// The instance with which a sync box (the H6604) chooses its HDMI input
+pub const HDMI_SOURCE_INSTANCE: &str = "hdmiSource";
+
 impl HttpDeviceInfo {
     pub fn capability_by_instance(&self, instance: &str) -> Option<&DeviceCapability> {
         self.capabilities
             .iter()
             .find(|c| c.instance.eq_ignore_ascii_case(instance))
+    }
+
+    /// The HDMI inputs of a sync box: the capability that chooses between them,
+    /// and each input's name with the value Govee takes for it. `None` for a
+    /// device that has none, or whose list is empty.
+    pub fn hdmi_source_inputs(&self) -> Option<(&DeviceCapability, Vec<(String, JsonValue)>)> {
+        let capability = self.capabilities.iter().find(|c| {
+            matches!(c.kind, DeviceCapabilityKind::Mode)
+                && c.instance.eq_ignore_ascii_case(HDMI_SOURCE_INSTANCE)
+        })?;
+        let Some(DeviceParameters::Enum { options }) = &capability.parameters else {
+            return None;
+        };
+        let inputs: Vec<(String, JsonValue)> = options
+            .iter()
+            .filter(|option| !option.name.is_empty())
+            .map(|option| (option.name.clone(), option.value.clone()))
+            .collect();
+        (!inputs.is_empty()).then_some((capability, inputs))
     }
 
     pub fn supports_rgb(&self) -> bool {

@@ -9,7 +9,7 @@ use crate::hass_mqtt::instance::EntityList;
 use crate::hass_mqtt::light::DeviceLight;
 use crate::hass_mqtt::number::{has_adjustable_range, MusicSensitivityNumber, WorkModeNumber};
 use crate::hass_mqtt::scene::SceneConfig;
-use crate::hass_mqtt::select::{SceneModeSelect, WorkModeSelect};
+use crate::hass_mqtt::select::{HdmiSourceSelect, SceneModeSelect, WorkModeSelect};
 use crate::hass_mqtt::sensor::{
     BatterySensor, CapabilitySensor, DeviceStatusDiagnostic, EnergyMonitoringSensor,
     GlobalFixedDiagnostic, KettleHeatingState, KettleKeepWarmRemaining, KettlePlacedOnBase,
@@ -17,7 +17,9 @@ use crate::hass_mqtt::sensor::{
 };
 use crate::hass_mqtt::switch::{AutoStopSwitch, CapabilitySwitch};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
-use crate::platform_api::{DeviceCapability, DeviceCapabilityKind, DeviceType};
+use crate::platform_api::{
+    DeviceCapability, DeviceCapabilityKind, DeviceType, HDMI_SOURCE_INSTANCE,
+};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{availability_topic, oneclick_topic, purge_cache_topic};
 use crate::service::quirks::sku_supports_video_mode;
@@ -281,6 +283,16 @@ pub async fn enumerate_entities_for_device(
                     entities.add(ButtonConfig::clear_music_sensitivity_for_device(d)?);
                 }
 
+                // The HDMI input of a sync box. Its inputs also reach the light's
+                // effect list, which says nothing about which one is chosen.
+                DeviceCapabilityKind::Mode
+                    if cap.instance.eq_ignore_ascii_case(HDMI_SOURCE_INSTANCE) =>
+                {
+                    if let Some(select) = HdmiSourceSelect::new(d, info, state) {
+                        entities.add(select);
+                    }
+                }
+
                 DeviceCapabilityKind::ColorSetting
                 | DeviceCapabilityKind::SegmentColorSetting
                 | DeviceCapabilityKind::MusicSetting
@@ -446,6 +458,45 @@ mod test {
             event_state: None,
         };
         device
+    }
+
+    /// The capability a sync box (the H6604) lists for its HDMI inputs
+    fn hdmi_source_capability() -> DeviceCapability {
+        crate::platform_api::from_json(
+            serde_json::json!({
+                "type": "devices.capabilities.mode",
+                "instance": "hdmiSource",
+                "parameters": {
+                    "dataType": "ENUM",
+                    "options": [
+                        {"name": "HDMI 1", "value": 1},
+                        {"name": "HDMI 2", "value": 2},
+                        {"name": "HDMI 3", "value": 3},
+                        {"name": "HDMI 4", "value": 4}
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    /// A sync box gains exactly one entity for its HDMI inputs, and a device
+    /// without them none
+    #[tokio::test]
+    async fn a_sync_box_gains_an_hdmi_input_select() {
+        let without = entity_count(&device_with_capabilities("H9999", vec![])).await;
+        let with = device_with_capabilities("H9999", vec![hdmi_source_capability()]);
+
+        assert_eq!(entity_count(&with).await, without + 1);
+        let entities = enumerate_for_device(&with).await;
+        let id = crate::service::hass::topic_safe_id(&with);
+        let wanted = format!("gv2mqtt-{id}-hdmiSource");
+        assert!(
+            entities.unique_ids().contains(&wanted.as_str()),
+            "the select keeps one fixed unique id: {:?}",
+            entities.unique_ids()
+        );
     }
 
     /// An `AirPurifier` gains exactly one entity over the same capabilities

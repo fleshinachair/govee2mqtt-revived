@@ -5,8 +5,8 @@ use crate::hass_mqtt::command_routes::{
     LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE, MUSIC_SENSITIVITY_CLEAR_ROUTE,
     MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE, ONECLICK_ROUTE, PURGE_CACHES_ROUTE,
     REQUEST_PLATFORM_DATA_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_GROUP_WHITE_ROUTE,
-    SET_MODE_SCENE_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE, SET_TEMPERATURE_ROUTE,
-    SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
+    SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE,
+    SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -14,7 +14,7 @@ use crate::hass_mqtt::enumerator::{
 use crate::hass_mqtt::humidifier::{mqtt_device_set_work_mode, mqtt_humidifier_set_target};
 use crate::hass_mqtt::instance::EntityList;
 use crate::hass_mqtt::number::mqtt_number_command;
-use crate::hass_mqtt::select::mqtt_set_mode_scene;
+use crate::hass_mqtt::select::{mqtt_set_hdmi_source, mqtt_set_mode_scene};
 use crate::lan_api::DeviceColor;
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
@@ -93,6 +93,7 @@ macro_rules! mqtt_routes {
             HUMIDIFIER_SET_TARGET_ROUTE => mqtt_humidifier_set_target,
             SET_TEMPERATURE_ROUTE => mqtt_set_temperature,
             SET_MODE_SCENE_ROUTE => mqtt_set_mode_scene,
+            SET_HDMI_SOURCE_ROUTE => mqtt_set_hdmi_source,
             SET_MUSIC_PALETTE_ROUTE => mqtt_set_music_palette,
             FAN_SET_PERCENTAGE_ROUTE => crate::hass_mqtt::fan::mqtt_fan_set_percentage,
             FAN_COMMAND_ROUTE => crate::hass_mqtt::fan::mqtt_fan_command,
