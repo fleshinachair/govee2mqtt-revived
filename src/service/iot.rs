@@ -483,8 +483,49 @@ struct Packet {
     cmd: Option<String>,
     /// This is an embedded json string
     msg: Option<String>,
+    #[serde(deserialize_with = "state_with_repeated_keys")]
     state: StateUpdate,
     op: Option<OpData>,
+}
+
+/// Reads the `state` object even when it repeats a key. The H7171 kettle sends
+/// `"sta"` twice (`{"stc":..}` and `{"setTem":..}`), and the derived reader
+/// refuses a repeated field, which lost the whole packet. Repeated objects are
+/// merged, and for anything else the later value wins.
+fn state_with_repeated_keys<'de, D>(deserializer: D) -> Result<StateUpdate, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct Merged;
+
+    impl<'de> serde::de::Visitor<'de> for Merged {
+        type Value = serde_json::Map<String, serde_json::Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut map = serde_json::Map::new();
+            while let Some((key, value)) = access.next_entry::<String, serde_json::Value>()? {
+                match (map.get_mut(&key), value) {
+                    (Some(serde_json::Value::Object(have)), serde_json::Value::Object(more)) => {
+                        have.extend(more);
+                    }
+                    (_, value) => {
+                        map.insert(key, value);
+                    }
+                }
+            }
+            Ok(map)
+        }
+    }
+
+    let map = deserializer.deserialize_map(Merged)?;
+    serde_json::from_value(serde_json::Value::Object(map)).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize, Debug)]
@@ -1362,6 +1403,28 @@ mod energy_test {
         assert_eq!(packet.state.uptime_seconds(), None);
         assert!(!packet.state.answers_other_client());
         assert_eq!(packet.state.on_off, Some(0));
+    }
+
+    #[test]
+    fn a_state_that_repeats_a_key_is_still_read() {
+        // The H7171 kettle (firmware 1.00.11) sends "sta" twice. Reported by
+        // a tester on the Home Assistant forum.
+        let packet: Packet = from_json(
+            r#"{"sku":"H7171","device":"x","cmd":"status",
+               "state":{"onOff":1,"sta":{"stc":"19_0_41_235980"},"result":1,
+                        "sta":{"setTem":20200}}}"#,
+        )
+        .unwrap();
+        assert_eq!(packet.state.on_off, Some(1));
+        // Both halves are kept
+        assert_eq!(packet.state.uptime_seconds(), Some(235980));
+        let sta = packet.state.sta.as_ref().unwrap();
+        assert_eq!(sta.get("setTem").and_then(|v| v.as_i64()), Some(20200));
+    }
+
+    #[test]
+    fn a_state_that_is_not_an_object_is_an_error_not_a_panic() {
+        assert!(from_json::<Packet, _>(r#"{"sku":"H7171","state":5}"#).is_err());
     }
 
     #[test]
