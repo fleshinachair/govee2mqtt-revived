@@ -564,6 +564,20 @@ impl Device {
         self.element_state.replace(params);
     }
 
+    /// Record a main/halo command as sent, so that a status packet arriving
+    /// before the device's own `aa 30` report does not republish the old
+    /// value. Without a reported state there is nothing to amend: the other
+    /// element's state is unknown, and inventing it would be worse.
+    pub fn set_element_toggle(&mut self, element: u8, on: bool) {
+        if let Some(state) = self.element_state.as_mut() {
+            match element {
+                0 => state.main = on,
+                1 => state.background = on,
+                _ => {}
+            }
+        }
+    }
+
     pub fn set_zone_state(&mut self, zones: NotifyZoneState) {
         self.zone_state = ZoneState {
             ambient: Some(zones.ambient),
@@ -1466,6 +1480,39 @@ mod test {
             ]
         }))
         .unwrap()
+    }
+
+    /// A main/halo command updates the cached state at once, so a status
+    /// packet that arrives before the `aa 30` report does not flip the
+    /// switch back in Home Assistant.
+    #[test]
+    fn element_toggle_amends_the_reported_state() {
+        let mut device = Device::new("H1270", "AA:BB:CC:DD:EE:FF:12:70");
+
+        // Nothing reported yet: the other element is unknown, so stay unknown
+        device.set_element_toggle(0, false);
+        assert_eq!(device.element_state, None);
+
+        device.set_element_state(NotifyElementState {
+            main: true,
+            background: true,
+        });
+        device.set_element_toggle(0, false);
+        assert_eq!(
+            device.element_state,
+            Some(NotifyElementState {
+                main: false,
+                background: true
+            })
+        );
+        device.set_element_toggle(1, false);
+        assert_eq!(
+            device.element_state,
+            Some(NotifyElementState {
+                main: false,
+                background: false
+            })
+        );
     }
 
     /// wez/govee2mqtt#756, with the reporter's readings
