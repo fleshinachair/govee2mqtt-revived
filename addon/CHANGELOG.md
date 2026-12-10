@@ -1,5 +1,14 @@
 # Changelog
 
+## Thirty-fifth pre-release
+
+- Sync boxes such as the H6604 get an HDMI Input dropdown (not tried on a real box)
+- The H7171 kettle's cloud status is read again
+- H6054: the right brightness is shown
+- H7073: colour control (not tried on a real lamp)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-fourth pre-release
 
 - The Status sensor no longer fills Home Assistant's database with attributes that change every poll

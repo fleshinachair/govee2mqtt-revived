@@ -66,6 +66,15 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-fifth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A sync box (H6604) with an API key | Pick each HDMI input from the new `HDMI Input` dropdown | Whether the box changes input, and whether the dropdown follows when you change it on the box. If not, use Report a problem on the web page |
+| H7171 kettle | Look at the log after a few minutes | Whether the decoding error that came about once a minute is gone |
+| H6054 | Set brightness to 50% and 100% in Home Assistant | Whether the slider shows what you set |
+| H7073 with the account sign-in | Change the colour in Home Assistant | Whether the lamp follows |
+
 New in the thirty-fourth pre-release:
 
 | You have | Try | Tell us |

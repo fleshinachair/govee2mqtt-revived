@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-fourth pre-release
+# Govee to MQTT (Revived): thirty-fifth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,31 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-fourth pre-release
+
+* **A sync box gets an HDMI Input dropdown.** Govee lists the HDMI inputs of a
+  sync box such as the H6604, and reports which one is chosen. The bridge now
+  adds an `HDMI Input` select that switches the input through the Platform API
+  and shows the one Govee reports. The inputs were already in the light's
+  effect list, which says nothing about the one in use. Needs an API key. **Not
+  tried on a real box**: an H6604 owner who can try it is very welcome. Asked
+  for in wez#479 and wez#588; the finding that Govee offers it came from
+  [lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant).
+* **The H7171 kettle's cloud status is read again.** Its status message holds
+  the key `sta` twice, and the bridge threw the whole message away, logging a
+  decoding error about once a minute. Both parts are kept now. Reported on the
+  Home Assistant forum by a tester who moved over from wez's add-on.
+* **H6054 shows the right brightness.** It takes a percentage but reports a
+  number from 20 to 254, so Home Assistant showed it at full from about 40%.
+  The H6104 had the same fault and was fixed the same way; the H6054 now uses
+  that mapping. Found in lasswellt/govee-homeassistant. Not tried on an
+  H6054.
+* **H7073 gets colour.** Govee's list gives it only power, brightness and
+  scenes, but its cloud status carries a colour, so it now gets colour and
+  brightness control over the account connection (needs the account sign-in).
+  No colour temperature is offered. Found in lasswellt/govee-homeassistant.
+  **Not tried on an H7073.**
 
 ## New since the thirty-third pre-release
 

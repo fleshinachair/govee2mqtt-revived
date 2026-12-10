@@ -15,7 +15,18 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-fourth pre-release
+## Status: thirty-fifth pre-release
+
+On 2026-12-10: sync boxes get an HDMI Input select (wez#479, wez#588; untried on a
+real box); the H7171 kettle's repeated `sta` key no longer drops its cloud
+status; H6054 brightness mapped as the H6104's; H7073 colour quirk. Ideas still
+unbuilt from lasswellt/govee-homeassistant: H60A6 LAN power-off reboot on
+firmware 1.00.48, H605B/H6099/H66A0 DreamView quirks, H2A41 movie mode (no
+evidence). Open: fork #18, #23, #25, #26.
+
+---
+
+## Earlier status: thirty-fourth pre-release
 
 On 2026-12-10: the Status sensor no longer publishes the times a device was read,
 which made Home Assistant store a new set of attributes on every poll
