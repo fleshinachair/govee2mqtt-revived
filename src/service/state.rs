@@ -876,6 +876,9 @@ impl State {
                         if let Some(info) = &device.undoc_device_info {
                             log::info!("Using IoT API to set {device} {instance} to {on}");
                             iot.send_real(&info.entry, command.base64()).await?;
+                            self.device_mut(&device.sku, &device.id)
+                                .await
+                                .set_element_toggle(element, on);
                             return Ok(());
                         }
                     }
