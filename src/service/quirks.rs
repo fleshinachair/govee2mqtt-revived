@@ -310,6 +310,15 @@ fn load_quirks() -> HashMap<String, Quirk> {
         // never confirmed, so its state is only published after the 5 s
         // confirmation deadline. Otherwise the same as the LAN fallback.
         Quirk::lan_api_capable_light("H60A6", BULB).with_color_temp_range(2700, 6500),
+        // The Platform API lists only power, brightness and scenes for the
+        // H7073, but its AWS IoT status carries a colour, and a tester drove
+        // the colour over IoT (lasswellt/govee-homeassistant, issue 240).
+        // Colour temperature is left out: Govee lists none and no range is
+        // known.
+        Quirk::device("H7073", DeviceType::Light, BULB)
+            .with_rgb()
+            .with_brightness()
+            .with_iot_api_support(true),
         Quirk::lan_api_capable_light("H610A", STRIP),
         // At the time of writing, the metadata
         // returned by Govee is completely bogus for this
@@ -710,6 +719,16 @@ mod test {
             // ble_only would stop any entity from being created
             assert!(!quirk.ble_only, "{sku}");
         }
+    }
+
+    #[test]
+    fn h7073_gets_colour_over_iot_but_no_colour_temperature() {
+        let quirk = resolve_quirk("H7073").expect("H7073 quirk");
+        assert_eq!(quirk.device_type, DeviceType::Light);
+        assert!(quirk.supports_rgb);
+        assert!(quirk.supports_brightness);
+        assert!(quirk.iot_api_supported);
+        assert_eq!(quirk.color_temp_range, None);
     }
 
     #[test]
