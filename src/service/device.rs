@@ -787,6 +787,19 @@ impl Device {
             .is_some_and(|info| info.entry.device_topic().is_ok())
     }
 
+    /// AWS IoT can read this device's `ptReal` registers (`aa ...` queries
+    /// and change-ACK readbacks). Reads are not control, so devices listed in
+    /// `GOVEE_NO_IOT_CONTROL` keep them.
+    pub fn pt_real_readable(&self) -> bool {
+        self.has_iot_topic()
+    }
+
+    /// A `ptReal` write has a transport: LAN, or AWS IoT unless the device
+    /// is listed in `GOVEE_NO_IOT_CONTROL`.
+    pub fn pt_real_writable(&self) -> bool {
+        self.lan_device.is_some() || (self.has_iot_topic() && self.iot_api_supported())
+    }
+
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)

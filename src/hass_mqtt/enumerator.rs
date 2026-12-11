@@ -262,16 +262,17 @@ pub async fn enumerate_entities_for_device(
         }
     }
 
-    // Hardware settings require LAN or AWS IoT control (Platform-only mode
-    // cannot write `ptReal` registers). Motion/radar settings additionally
-    // require AWS IoT control so the full `aa 47 01` frame (user schedule and
-    // unit-specific opaque bytes) can be read back before any write.
-    if d.supports_hardware_settings() && (d.lan_device.is_some() || iot_control_available) {
+    // Hardware settings need a write path: LAN, or AWS IoT unless the device
+    // is listed in `GOVEE_NO_IOT_CONTROL` (Platform-only mode cannot write
+    // `ptReal` registers). The motion settings rewrite the whole `aa 47 01`
+    // frame, which holds the schedule saved by the Govee app, so they also
+    // need an AWS IoT readback path. Reads stay allowed for listed devices.
+    if d.supports_hardware_settings() && d.pt_real_writable() {
         entities.add(PowerMemorySelect::new(d, state)?);
         entities.add(BrightnessPrefNumber::new(d, state)?);
         entities.add(ButtonConfig::onetap_adjust_for_device(d)?);
         entities.add(CapabilitySwitch::button_indicator(d, state).await?);
-        if iot_control_available {
+        if d.pt_real_readable() {
             entities.add(CapabilitySwitch::motion_mode(d, state).await?);
             entities.add(MotionDistanceSelect::new(d, state)?);
             entities.add(MotionTimeoutNumber::new(d, state)?);

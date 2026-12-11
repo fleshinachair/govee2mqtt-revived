@@ -809,7 +809,8 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
 }
 
 fn settings_change_ack_readbacks(device: &Device, packet: &Packet) -> Vec<String> {
-    if !device.supports_hardware_settings() || !device.iot_api_supported() {
+    // Readbacks are reads, so devices listed in `GOVEE_NO_IOT_CONTROL` keep them.
+    if !device.supports_hardware_settings() {
         return vec![];
     }
     let Some(op) = &packet.op else {

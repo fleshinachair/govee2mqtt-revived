@@ -434,10 +434,10 @@ impl State {
     /// periodic polls are sent (subsequent changes arrive via unsolicited IoT
     /// pushes and change-ACK readbacks, while optimistic LAN writes clear the
     /// confirmed flag until IoT confirms them).
+    ///
+    /// These are reads, so they also run for devices listed in
+    /// `GOVEE_NO_IOT_CONTROL`, which only keeps writes off AWS IoT.
     pub async fn poll_pt_real_status(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
-        if !device.iot_api_supported() {
-            return Ok(());
-        }
         let needs_status_snapshot =
             device.lan_device.is_some() && device.zone_status_hydration_needed();
 
@@ -1173,12 +1173,11 @@ impl State {
             return Ok(settled);
         }
 
-        if device.iot_api_supported() {
-            if let Some((iot, entry)) = self.iot_device(device).await {
-                iot.request_status_update(entry)
-                    .await
-                    .context("iot.request_status_update(recalibration)")?;
-            }
+        // A status request is a read, which `GOVEE_NO_IOT_CONTROL` allows.
+        if let Some((iot, entry)) = self.iot_device(device).await {
+            iot.request_status_update(entry)
+                .await
+                .context("iot.request_status_update(recalibration)")?;
         }
 
         Ok(true)
@@ -1334,6 +1333,10 @@ impl State {
         label: &str,
         apply: F,
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            device.pt_real_writable(),
+            "Unable to {label} for {device}: no LAN or IoT path available"
+        );
         let current = self.device_by_id(&device.id).await;
         let existing = current
             .as_ref()
@@ -1343,14 +1346,16 @@ impl State {
             .as_ref()
             .map(|d| d.radar_config_refresh_due())
             .unwrap_or_else(|| device.radar_config_refresh_due());
-        let iot_configured = device.has_iot_topic() && device.iot_api_supported();
+        // Reading over AWS IoT is allowed for devices listed in
+        // `GOVEE_NO_IOT_CONTROL`; the write itself then goes over LAN.
+        let readable = device.pt_real_readable();
 
         // Only wait for a fresh `aa 47 01` IoT readback when the cache is
         // empty or older than the freshness window; normal edits rely on the
         // cached config kept fresh by `a3 5e 01` change-ACK readbacks so we do
         // not hold the device permit for 2 s on every motion adjustment.
         let needs_refresh = existing.is_none() || refresh_due;
-        let fresh = if iot_configured && needs_refresh {
+        let fresh = if readable && needs_refresh {
             self.refresh_radar_config_via_iot(device, Duration::from_secs(2))
                 .await
         } else {
@@ -1370,10 +1375,10 @@ impl State {
                 // Never synthesize a default schedule: `aa 47 01` carries both
                 // the user's app schedule and unit-specific opaque bytes that
                 // must be read back from the device before any write.
-                if !iot_configured {
+                if !readable {
                     anyhow::bail!(
-                        "H2800 motion settings for {device} require AWS IoT control so the \
-                         current schedule and firmware fields can be read before writing"
+                        "H2800 motion settings for {device} require AWS IoT so the current \
+                         schedule and the fields the Govee app saved can be read before writing"
                     );
                 }
                 if self.iot_device(device).await.is_some() {
@@ -4190,10 +4195,11 @@ mod tests {
         );
     }
 
-    /// Listing a zone-toggle device in `GOVEE_NO_IOT_CONTROL` must bypass AWS
-    /// IoT for both zone and gradient toggles and fall through to Platform API.
+    /// Listing a device in `GOVEE_NO_IOT_CONTROL` keeps every write off AWS
+    /// IoT (zone and gradient toggles fall through to the Platform API,
+    /// hardware settings to LAN), while reads over AWS IoT carry on.
     #[tokio::test]
-    async fn zone_and_gradient_toggles_respect_no_iot_control() {
+    async fn no_iot_control_reads_over_iot_but_writes_only_over_lan() {
         use std::sync::atomic::Ordering;
 
         struct RestoreNoIotControl(Option<String>);
@@ -4296,11 +4302,10 @@ mod tests {
             );
         }
 
-        // With `GOVEE_NO_IOT_CONTROL` and LAN available, the 4 LAN-safe
-        // hardware settings appear, while the 3 IoT-dependent radar entities
-        // remain omitted.
-        let mut lan_no_iot = no_lan_no_platform.clone();
-        lan_no_iot.set_lan_device(crate::lan_api::LanDevice {
+        // With `GOVEE_NO_IOT_CONTROL`, LAN, and an IoT topic, every entity can
+        // be written over LAN, and the motion settings can be read over IoT
+        // first, so all 7 hardware entities and the 4 toggles are announced.
+        let lan_device = crate::lan_api::LanDevice {
             ip: "127.0.0.1".parse().unwrap(),
             device: H2800_NO_IOT_ID.to_string(),
             sku: "H2800".to_string(),
@@ -4308,10 +4313,12 @@ mod tests {
             ble_version_soft: String::new(),
             wifi_version_hard: String::new(),
             wifi_version_soft: String::new(),
-        });
+        };
+        let mut lan_with_topic = no_lan_no_platform.clone();
+        lan_with_topic.set_lan_device(lan_device.clone());
         let mut lan_entities = crate::hass_mqtt::instance::EntityList::new();
         crate::hass_mqtt::enumerator::enumerate_entities_for_device(
-            &lan_no_iot,
+            &lan_with_topic,
             &state,
             &mut lan_entities,
         )
@@ -4320,48 +4327,70 @@ mod tests {
         let lan_uids: std::collections::BTreeSet<&str> =
             lan_entities.unique_ids().into_iter().collect();
         for suffix in [
+            "ambientLightToggle",
+            "wallWashingLightToggle",
+            "deskLightToggle",
+            "gradientToggle",
             "power-memory",
             "brightness-pref",
             "onetap-adjust",
             "buttonIndicator",
+            "motionMode",
+            "motion-distance",
+            "motion-timeout",
         ] {
             let uid = format!("gv2mqtt-{id}-{suffix}");
             assert!(
                 lan_uids.contains(uid.as_str()),
-                "GOVEE_NO_IOT_CONTROL with LAN must still expose {uid}"
-            );
-        }
-        for suffix in ["motionMode", "motion-distance", "motion-timeout"] {
-            let uid = format!("gv2mqtt-{id}-{suffix}");
-            assert!(
-                !lan_uids.contains(uid.as_str()),
-                "GOVEE_NO_IOT_CONTROL must omit radar entity {uid} even with LAN"
+                "GOVEE_NO_IOT_CONTROL with LAN and an IoT topic must expose {uid}"
             );
         }
 
-        // `GOVEE_NO_IOT_CONTROL` must also suppress IoT polling, writes,
-        // recalibration refreshes, and change-ACK readbacks.
-        state
+        // With LAN but no IoT topic, nothing can be read first, so the motion
+        // settings are not announced; the blind settings still are.
+        let mut lan_no_topic = Device::new("H2800", H2800_NO_IOT_ID);
+        lan_no_topic.set_undoc_device_info(
+            test_undoc_entry_with_settings("H2800", H2800_NO_IOT_ID, "{}"),
+            None,
+        );
+        lan_no_topic.set_lan_device(lan_device.clone());
+        assert!(!lan_no_topic.pt_real_readable());
+        let mut no_topic_entities = crate::hass_mqtt::instance::EntityList::new();
+        crate::hass_mqtt::enumerator::enumerate_entities_for_device(
+            &lan_no_topic,
+            &state,
+            &mut no_topic_entities,
+        )
+        .await
+        .expect("enumeration with LAN and no topic must succeed");
+        let no_topic_uids: std::collections::BTreeSet<&str> =
+            no_topic_entities.unique_ids().into_iter().collect();
+        for suffix in ["power-memory", "brightness-pref", "onetap-adjust"] {
+            let uid = format!("gv2mqtt-{id}-{suffix}");
+            assert!(no_topic_uids.contains(uid.as_str()), "must expose {uid}");
+        }
+        for suffix in ["motionMode", "motion-distance", "motion-timeout"] {
+            let uid = format!("gv2mqtt-{id}-{suffix}");
+            assert!(!no_topic_uids.contains(uid.as_str()), "must omit {uid}");
+        }
+
+        // Reads still go over AWS IoT for a listed device. The test client is
+        // not linked to a broker, so each publish fails, and the error shows
+        // that the read was attempted.
+        let err = state
             .poll_pt_real_status(&device)
             .await
-            .expect("poll_pt_real_status must be a no-op under GOVEE_NO_IOT_CONTROL");
-        assert!(state
-            .refresh_status_after_recalibration(&device, Some(50))
-            .await
-            .expect("recalibration refresh must skip IoT under GOVEE_NO_IOT_CONTROL"));
-        let err = state.device_set_power_memory(&device, 1).await.expect_err(
-            "hardware settings write without LAN must not use IoT under GOVEE_NO_IOT_CONTROL",
-        );
+            .expect_err("listed devices still read hardware settings over IoT");
         assert!(
-            err.to_string().contains("no LAN or IoT path available"),
+            format!("{err:#}").contains("iot.send_real(hardware settings)"),
             "unexpected error: {err:#}"
         );
         let err = state
-            .device_set_motion_mode(&device, true)
+            .refresh_status_after_recalibration(&device, Some(50))
             .await
-            .expect_err("motion mode must refuse without IoT control under GOVEE_NO_IOT_CONTROL");
+            .expect_err("listed devices still read status over IoT");
         assert!(
-            err.to_string().contains("require AWS IoT control"),
+            format!("{err:#}").contains("iot.request_status_update(recalibration)"),
             "unexpected error: {err:#}"
         );
         let ack_queries = crate::service::iot::settings_change_ack_readbacks_from_json(
@@ -4375,9 +4404,90 @@ mod tests {
             }"#,
         )
         .unwrap();
+        assert_eq!(
+            ack_queries,
+            crate::ble::query_h2800_radar_config().base64(),
+            "change-ACK readbacks are reads and stay on for listed devices"
+        );
+
+        // Writes never go over AWS IoT for a listed device without LAN.
+        let err = state.device_set_power_memory(&device, 1).await.expect_err(
+            "hardware settings write without LAN must not use IoT under GOVEE_NO_IOT_CONTROL",
+        );
         assert!(
-            ack_queries.is_empty(),
-            "change-ACK readback must be suppressed under GOVEE_NO_IOT_CONTROL"
+            err.to_string().contains("no LAN or IoT path available"),
+            "unexpected error: {err:#}"
+        );
+        let err = state
+            .device_set_motion_mode(&device, true)
+            .await
+            .expect_err("motion mode write without LAN must not use IoT");
+        assert!(
+            err.to_string().contains("no LAN or IoT path available"),
+            "unexpected error: {err:#}"
+        );
+
+        // With LAN, the motion settings are written over LAN from the copy
+        // read over IoT, keeping the schedule.
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(H2800_NO_IOT_ID, sock.local_addr().unwrap().port());
+        let custom = crate::ble::H2800RadarConfig {
+            enabled: false,
+            start_hour: 8,
+            start_minute: 30,
+            duration_hours: 10,
+            duration_minutes: 15,
+            days_mask: 0x9f,
+            distance_code: crate::ble::H2800RadarConfig::DISTANCE_80CM,
+            delay_seconds: 45,
+            ..crate::ble::H2800RadarConfig::default()
+        };
+        {
+            let mut d = state.device_mut("H2800", H2800_NO_IOT_ID).await;
+            d.set_lan_device(lan_device);
+            d.set_radar_config_from_iot(custom);
+        }
+        let device = state.device_by_id(H2800_NO_IOT_ID).await.unwrap();
+        state
+            .device_set_motion_mode(&device, true)
+            .await
+            .expect("listed device with LAN writes motion settings over LAN");
+        let after_on = crate::ble::H2800RadarConfig {
+            enabled: true,
+            ..custom
+        };
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku("H2800", &crate::ble::SetH2800RadarConfig(after_on))
+                .unwrap()
+                .base64()
+        );
+
+        // When the copy is old, the bridge tries to read it again over IoT.
+        // If that gets no answer, the cached copy is written.
+        {
+            let mut d = state.device_mut("H2800", H2800_NO_IOT_ID).await;
+            d.hardware_settings.radar_config_read_at =
+                Some(chrono::Utc::now() - chrono::Duration::minutes(10));
+        }
+        let device = state.device_by_id(H2800_NO_IOT_ID).await.unwrap();
+        state
+            .device_set_motion_distance(&device, crate::ble::H2800RadarConfig::DISTANCE_150CM)
+            .await
+            .expect("a failed readback falls back to the cached copy");
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetH2800RadarConfig(crate::ble::H2800RadarConfig {
+                    distance_code: crate::ble::H2800RadarConfig::DISTANCE_150CM,
+                    ..after_on
+                })
+            )
+            .unwrap()
+            .base64()
         );
     }
 
