@@ -229,6 +229,9 @@ count against Govee's request limit. LAN control, where a device has it, is
 still used first. A few model-specific features, such as the separate lights of
 the H1270 and H1250, are only possible over AWS IoT and still use it.
 
+A listed device is still read over AWS IoT. The H2800's hardware and motion
+settings are then written only over LAN, and are not offered without LAN.
+
 ## Wrong number of segments
 
 Govee reports too many or too few segments for some lights. You can give the

@@ -85,9 +85,9 @@ async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Res
         }
     }
 
-    if device.supports_zone_toggles() {
-        if let Err(err) = state.poll_zone_status(device).await {
-            log::error!("while polling zone status for {device}: {err:#}");
+    if device.supports_zone_toggles() || device.supports_hardware_settings() {
+        if let Err(err) = state.poll_pt_real_status(device).await {
+            log::error!("while polling ptReal status for {device}: {err:#}");
         }
     }
 

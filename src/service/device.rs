@@ -1,7 +1,7 @@
 use crate::ble::{
-    LightModeReport, NotifyElementState, NotifyEnergyMonitoring, NotifyHumidifierNightlightParams,
-    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifyZoneState,
-    ZoneToggle,
+    ButtonIndicatorConfig, H2800RadarConfig, LightModeReport, NotifyElementState,
+    NotifyEnergyMonitoring, NotifyHumidifierNightlightParams, NotifyKettleBaseStatus,
+    NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifyZoneState, ZoneToggle,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -174,6 +174,34 @@ impl ZoneState {
     }
 }
 
+/// Cached hardware settings and radar state reported over AWS IoT or written
+/// optimistically over LAN `ptReal`.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HardwareSettingsState {
+    /// Power-Off Memory mode (`0` = previous status, `1` = stay on, `2` = stay off)
+    pub power_memory: Option<u8>,
+    /// True once `power_memory` has been confirmed by an IoT `aa 41` report
+    pub power_memory_confirmed: bool,
+    /// Ambient Brightness Preference (`1..=100`)
+    pub brightness_pref: Option<u8>,
+    /// True once `brightness_pref` has been confirmed by an IoT `aa 4b` report
+    pub brightness_pref_confirmed: bool,
+    /// Physical button indicator LED config (`aa 48` / `33 48`), including opaque schedule bytes
+    pub button_indicator: Option<ButtonIndicatorConfig>,
+    /// True once `button_indicator` has been confirmed by an IoT `aa 48` report
+    pub button_indicator_confirmed: bool,
+    /// Monotonic counter incremented on every `aa 48` IoT readback (not on local writes)
+    pub button_indicator_read_seq: u64,
+    /// H2800 Motion Mode / mmWave radar config (`aa 47 01` / `33 47 01`)
+    pub radar_config: Option<H2800RadarConfig>,
+    /// True once `radar_config` has been confirmed by an IoT `aa 47 01` report
+    pub radar_config_confirmed: bool,
+    /// Monotonic counter incremented on every `aa 47 01` IoT readback (not on local writes)
+    pub radar_config_read_seq: u64,
+    /// Timestamp of the last genuine `aa 47 01` IoT readback
+    pub radar_config_read_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Device {
     pub sku: String,
@@ -204,8 +232,8 @@ pub struct Device {
     pub last_iot_device_status_update: Option<DateTime<Utc>>,
 
     /// When an IoT packet last carried an explicit `state.mode`.
-    /// `last_iot_device_status_update` is re-stamped by every IoT packet,
-    /// including mode-less ones whose merge carries the cached mode
+    /// `last_iot_device_status_update` is re-stamped by every light-state-bearing
+    /// IoT packet, including mode-less ones whose merge carries the cached mode
     /// forward, so it cannot serve as the mode observation time.
     /// Stamped by the IoT subscriber merge (see service/iot.rs).
     pub last_iot_mode_update: Option<DateTime<Utc>>,
@@ -217,8 +245,15 @@ pub struct Device {
     pub element_state: Option<NotifyElementState>,
     /// Last reported or optimistically toggled 3-zone states (`aa 36`)
     pub zone_state: ZoneState,
+    /// True once `zone_state` has been confirmed by an IoT `aa 36` report
+    pub zone_state_confirmed: bool,
     /// Last reported or optimistically toggled gradient state (`aa 05 15` / `aa a3`)
     pub gradient_state: Option<bool>,
+    /// True once `gradient_state` has been confirmed by an IoT `aa 05 15` / `aa a3` report
+    pub gradient_state_confirmed: bool,
+    /// Last reported or written hardware settings (power-off memory, ambient
+    /// calibration, button indicator, and radar schedule)
+    pub hardware_settings: HardwareSettingsState,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -236,7 +271,7 @@ pub struct Device {
     /// has been restored, see restore_energy_counter
     pub energy_counter_restored: bool,
     pub last_energy_monitoring_poll: Option<DateTime<Utc>>,
-    pub last_zone_status_poll: Option<DateTime<Utc>>,
+    pub last_pt_real_status_poll: Option<DateTime<Utc>>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -394,7 +429,13 @@ impl EnergyCounterState {
 }
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
-const ZONE_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
+const PT_REAL_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
+/// How long a motion settings (`aa 47 01`) readback is trusted before a write
+/// from Home Assistant reads the frame again. A change made in the Govee app
+/// over Bluetooth never reaches the bridge, so this bounds how old a copy can
+/// be written back. Each bridge write is confirmed by a readback, so a burst of
+/// edits stays inside the window and does not wait.
+const RADAR_CONFIG_FRESH_FOR: chrono::Duration = chrono::Duration::seconds(60);
 
 /// How long a LAN device may go without answering before it counts as gone.
 /// It is asked about every 30 seconds, so one lost reply is not enough.
@@ -587,22 +628,81 @@ impl Device {
             wall_wash: Some(zones.wall_wash),
             desk: Some(zones.desk),
         };
+        self.zone_state_confirmed = true;
     }
 
     pub fn set_zone_toggle(&mut self, zone: ZoneToggle, on: bool) {
         self.zone_state.set(zone, on);
+        self.zone_state_confirmed = false;
     }
 
     pub fn clear_zone_toggle(&mut self, zone: ZoneToggle) {
         self.zone_state.clear(zone);
+        self.zone_state_confirmed = false;
     }
 
     pub fn set_gradient_state(&mut self, on: bool) {
         self.gradient_state.replace(on);
+        self.gradient_state_confirmed = false;
+    }
+
+    pub fn set_gradient_state_from_iot(&mut self, on: bool) {
+        self.gradient_state.replace(on);
+        self.gradient_state_confirmed = true;
     }
 
     pub fn clear_gradient_state(&mut self) {
         self.gradient_state = None;
+        self.gradient_state_confirmed = false;
+    }
+
+    pub fn set_power_memory(&mut self, mode: u8) {
+        self.hardware_settings.power_memory.replace(mode);
+        self.hardware_settings.power_memory_confirmed = false;
+    }
+
+    pub fn set_power_memory_from_iot(&mut self, mode: u8) {
+        self.hardware_settings.power_memory.replace(mode);
+        self.hardware_settings.power_memory_confirmed = true;
+    }
+
+    pub fn set_brightness_pref(&mut self, pref: u8) {
+        self.hardware_settings.brightness_pref.replace(pref);
+        self.hardware_settings.brightness_pref_confirmed = false;
+    }
+
+    pub fn set_brightness_pref_from_iot(&mut self, pref: u8) {
+        self.hardware_settings.brightness_pref.replace(pref);
+        self.hardware_settings.brightness_pref_confirmed = true;
+    }
+
+    pub fn set_button_indicator(&mut self, cfg: ButtonIndicatorConfig) {
+        self.hardware_settings.button_indicator.replace(cfg);
+        self.hardware_settings.button_indicator_confirmed = false;
+    }
+
+    pub fn set_button_indicator_from_iot(&mut self, cfg: ButtonIndicatorConfig) {
+        self.hardware_settings.button_indicator.replace(cfg);
+        self.hardware_settings.button_indicator_confirmed = true;
+        self.hardware_settings.button_indicator_read_seq = self
+            .hardware_settings
+            .button_indicator_read_seq
+            .wrapping_add(1);
+    }
+
+    pub fn set_radar_config(&mut self, cfg: H2800RadarConfig) {
+        self.hardware_settings.radar_config.replace(cfg);
+        self.hardware_settings.radar_config_confirmed = false;
+    }
+
+    pub fn set_radar_config_from_iot(&mut self, cfg: H2800RadarConfig) {
+        self.hardware_settings.radar_config.replace(cfg);
+        self.hardware_settings.radar_config_confirmed = true;
+        self.hardware_settings.radar_config_read_seq =
+            self.hardware_settings.radar_config_read_seq.wrapping_add(1);
+        self.hardware_settings
+            .radar_config_read_at
+            .replace(Utc::now());
     }
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {
@@ -671,8 +771,8 @@ impl Device {
         self.last_energy_monitoring_poll.replace(Utc::now());
     }
 
-    pub fn set_last_zone_status_poll(&mut self) {
-        self.last_zone_status_poll.replace(Utc::now());
+    pub fn set_last_pt_real_status_poll(&mut self) {
+        self.last_pt_real_status_poll.replace(Utc::now());
     }
 
     pub fn supports_energy_monitoring(&self) -> bool {
@@ -683,18 +783,51 @@ impl Device {
         resolve_quirk(&self.sku).is_some_and(|quirk| quirk.zone_toggles)
     }
 
+    pub fn supports_hardware_settings(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.hardware_settings)
+    }
+
+    pub fn has_iot_topic(&self) -> bool {
+        self.undoc_device_info
+            .as_ref()
+            .is_some_and(|info| info.entry.device_topic().is_ok())
+    }
+
+    /// AWS IoT can read this device's `ptReal` registers (`aa ...` queries
+    /// and change-ACK readbacks). Reads are not control, so devices listed in
+    /// `GOVEE_NO_IOT_CONTROL` keep them.
+    pub fn pt_real_readable(&self) -> bool {
+        self.has_iot_topic()
+    }
+
+    /// A `ptReal` write has a transport: LAN, or AWS IoT unless the device
+    /// is listed in `GOVEE_NO_IOT_CONTROL`.
+    pub fn pt_real_writable(&self) -> bool {
+        self.lan_device.is_some() || (self.has_iot_topic() && self.iot_api_supported())
+    }
+
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
     }
 
     pub fn zone_status_hydration_needed(&self) -> bool {
-        self.zone_state.is_incomplete() || self.gradient_state.is_none()
+        self.supports_zone_toggles()
+            && (self.zone_state.is_incomplete()
+                || !self.zone_state_confirmed
+                || self.gradient_state.is_none()
+                || !self.gradient_state_confirmed)
     }
 
-    pub fn zone_status_poll_due(&self) -> bool {
-        self.last_zone_status_poll
-            .is_none_or(|last| Utc::now() - last >= ZONE_STATUS_POLL_INTERVAL)
+    pub fn pt_real_status_poll_due(&self) -> bool {
+        self.last_pt_real_status_poll
+            .is_none_or(|last| Utc::now() - last >= PT_REAL_STATUS_POLL_INTERVAL)
+    }
+
+    pub fn radar_config_refresh_due(&self) -> bool {
+        self.hardware_settings
+            .radar_config_read_at
+            .is_none_or(|last| Utc::now() - last >= RADAR_CONFIG_FRESH_FOR)
     }
 
     /// Discards the energy monitoring readings once they are too old
@@ -1473,6 +1606,18 @@ impl Device {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn radar_config_refresh_due_after_a_minute() {
+        let mut device = super::Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(device.radar_config_refresh_due());
+        device.hardware_settings.radar_config_read_at =
+            Some(super::Utc::now() - chrono::Duration::seconds(50));
+        assert!(!device.radar_config_refresh_due());
+        device.hardware_settings.radar_config_read_at =
+            Some(super::Utc::now() - chrono::Duration::seconds(70));
+        assert!(device.radar_config_refresh_due());
+    }
+
     fn power_state(value: u32) -> HttpDeviceState {
         serde_json::from_value(serde_json::json!({
             "sku": "H605C",
