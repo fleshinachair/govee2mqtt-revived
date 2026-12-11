@@ -1678,6 +1678,51 @@ mod energy_test {
     }
 
     #[test]
+    fn h2800_empty_state_settings_reply_keeps_light_state_and_scene_report_applies() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+        device.set_scene_names_by_code([(33305u16, "Neon City".to_string())].into_iter().collect());
+        let old_stamp = Utc::now() - chrono::Duration::minutes(10);
+        let cached = DeviceStatus {
+            on: true,
+            brightness: 42,
+            color: DeviceColor { r: 1, g: 2, b: 3 },
+            color_temperature_kelvin: 0,
+            mode: Some(7),
+        };
+        device.iot_device_status = Some(cached.clone());
+        device.last_iot_device_status_update = Some(old_stamp);
+
+        // A settings reply with `"state": {}` is decoded, but leaves the
+        // cached light state, its stamp, and the scene alone.
+        let settings_pkt: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-settings.json")).unwrap();
+        merge_iot_packet(&mut device, "H2800", &settings_pkt);
+        assert_eq!(device.iot_device_status, Some(cached.clone()));
+        assert_eq!(device.last_iot_device_status_update, Some(old_stamp));
+        assert_eq!(device.hardware_settings.power_memory, Some(2));
+        assert!(device.hardware_settings.button_indicator.is_some());
+        assert_eq!(device.active_scene_name(), None);
+        assert_eq!(device.last_iot_mode_update, None);
+
+        // A scene report (`aa 05 04`, "Neon City") in the same kind of packet
+        // still names the scene, and still leaves the light state alone.
+        let scene_pkt: Packet = from_json(
+            r#"{
+                "sku": "H2800",
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "cmd": "ptReal",
+                "state": {},
+                "op": { "command": ["qgUEGYIAAAAAAAAAAAAAAAAAADA="] }
+            }"#,
+        )
+        .unwrap();
+        merge_iot_packet(&mut device, "H2800", &scene_pkt);
+        assert_eq!(device.active_scene_name(), Some("Neon City"));
+        assert_eq!(device.iot_device_status, Some(cached));
+        assert_eq!(device.last_iot_device_status_update, Some(old_stamp));
+    }
+
+    #[test]
     fn h2800_iot_decodes_hardware_settings_and_ignores_non_settings_subpages() {
         let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
 
