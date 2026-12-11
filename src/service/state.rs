@@ -1382,8 +1382,9 @@ impl State {
             }
             None => {
                 // Never synthesize a default schedule: `aa 47 01` carries both
-                // the user's app schedule and unit-specific opaque bytes that
-                // must be read back from the device before any write.
+                // the user's app schedule and other bytes the Govee app saved
+                // with it, which must be read back from the device before any
+                // write.
                 if !readable {
                     anyhow::bail!(
                         "H2800 motion settings for {device} require AWS IoT so the current \
@@ -4651,7 +4652,7 @@ mod tests {
         };
         let fresh_from_app = crate::ble::H2800RadarConfig {
             reserved_head: [0, 0, 0, 1, 0],
-            reserved_mid: 5,
+            next_weekday: 5,
             start_hour: 9,
             duration_hours: 12,
             ..stale

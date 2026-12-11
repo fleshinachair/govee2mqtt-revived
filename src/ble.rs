@@ -1357,7 +1357,9 @@ pub struct NotifyButtonIndicator(pub ButtonIndicatorConfig);
 /// - bytes 9..=10: `start_hour` (`0..=23`), `start_minute` (`0..=59`)
 /// - bytes 11..=12: `duration_hours`, `duration_minutes` (`end - start`, not end clock time)
 /// - byte 13: weekday repeat bitmask (`0x00` or `0x80 | (Mon<<0 .. Sun<<6)`)
-/// - byte 14: opaque byte preserved verbatim (observed as `0x00`, `0x05`, or `0x07`)
+/// - byte 14: weekday of the schedule's next activation (`1` = Mon .. `7` = Sun;
+///   `0` also seen), written by the Govee app when the schedule is saved and
+///   preserved verbatim
 /// - byte 15: `distance_code` (`2` = 80cm, `3` = 1.5m)
 /// - bytes 16..=17: `delay_seconds` (u16 LE; firmware accepts `30..=900` s)
 /// - byte 18: opaque trailing byte preserved verbatim
@@ -1379,7 +1381,7 @@ pub struct H2800RadarConfig {
     pub duration_hours: u8,
     pub duration_minutes: u8,
     pub days_mask: u8,
-    pub reserved_mid: u8,
+    pub next_weekday: u8,
     pub distance_code: u8,
     pub delay_seconds: u16,
     pub reserved_tail: u8,
@@ -1409,7 +1411,7 @@ impl H2800RadarConfig {
             self.duration_hours,
             self.duration_minutes,
             self.days_mask,
-            self.reserved_mid,
+            self.next_weekday,
             self.distance_code,
             dlo,
             dhi,
@@ -1419,7 +1421,7 @@ impl H2800RadarConfig {
 
     fn decode_frame(data: &[u8], expected_head: u8) -> anyhow::Result<Self> {
         let Ok(
-            &[head, 0x47, 0x01, r3, r4, r5, r6, r7, enabled @ (0 | 1), start_hour, start_minute, duration_hours, duration_minutes, days_mask, reserved_mid, distance_code, dlo, dhi, reserved_tail, _xor],
+            &[head, 0x47, 0x01, r3, r4, r5, r6, r7, enabled @ (0 | 1), start_hour, start_minute, duration_hours, duration_minutes, days_mask, next_weekday, distance_code, dlo, dhi, reserved_tail, _xor],
         ) = <&[u8; 20]>::try_from(data)
         else {
             anyhow::bail!("unexpected layout for H2800 radar config frame");
@@ -1443,7 +1445,7 @@ impl H2800RadarConfig {
             duration_hours,
             duration_minutes,
             days_mask,
-            reserved_mid,
+            next_weekday,
             distance_code,
             delay_seconds: u16::from_le_bytes([dlo, dhi]),
             reserved_tail,
@@ -3319,9 +3321,10 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
             GoveeBlePacket::NotifyH2800RadarConfig(NotifyH2800RadarConfig(expected_off))
         );
 
-        // Live hardware frame from another H2800 unit with non-zero opaque bytes
-        // (byte 6 = 0x01, byte 14 = 0x05) and days_mask = 0x00 must decode and
-        // preserve all opaque bytes unchanged across mutations.
+        // Live hardware frame from another H2800 unit with a non-zero opaque
+        // byte 6 = 0x01, next-activation weekday byte 14 = 0x05 (Friday) and
+        // days_mask = 0x00 must decode and preserve those bytes unchanged
+        // across mutations.
         let unit2_bytes = vec![
             0xaa, 0x47, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x17, 0x3b, 0x00,
             0x05, 0x02, 0x78, 0x00, 0x00, 0xbf,
@@ -3334,7 +3337,7 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
             duration_hours: 23,
             duration_minutes: 59,
             days_mask: 0x00,
-            reserved_mid: 0x05,
+            next_weekday: 0x05,
             distance_code: H2800RadarConfig::DISTANCE_80CM,
             delay_seconds: 120,
             reserved_tail: 0x00,

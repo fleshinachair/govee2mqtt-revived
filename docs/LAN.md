@@ -84,8 +84,8 @@ For those who want the full picture:
   from Home Assistant. The H2800 `Button Indicator` and motion radar entities
   (`Motion Mode`, `Motion Distance`, and `Motion Timeout`) require AWS IoT so
   the bridge can read back the indicator schedule and the full `aa 47 01` frame
-  (user schedule and unit-specific firmware bytes) before writing, and are
-  omitted in LAN-only setups. Note also that edits made in the Govee phone app directly
+  (user schedule and the other bytes the Govee app saved with it) before
+  writing, and are omitted in LAN-only setups. Note also that edits made in the Govee phone app directly
   over Bluetooth (when the phone is within BLE range) do not notify AWS IoT, so
   previously confirmed entities stay unchanged in Home Assistant until the next
   status push, write, or restart (radar edits from Home Assistant still re-read
