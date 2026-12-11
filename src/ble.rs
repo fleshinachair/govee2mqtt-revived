@@ -1298,9 +1298,10 @@ pub struct TriggerOneTapAdjust {}
 /// Physical button indicator LED configuration (`33 48 <0|1> <tail...>` write,
 /// `aa 48 <0|1> <tail...>` readback).
 ///
-/// Some H2800 units populate bytes `3..=18` with a schedule (e.g. bytes
-/// `7..=8 = 17 3b` for `23:59`). Preserving `tail` verbatim across
-/// read-modify-write avoids clearing that schedule when toggling the LED.
+/// Bytes `3..=18` hold the indicator schedule saved by the Govee app (for
+/// example `17 3b` = 23:59 at bytes `7..=8`). A write of `33 48 <on>` with a
+/// zeroed tail clears it, so `tail` is read back first and written back
+/// verbatim.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct ButtonIndicatorConfig {
     pub on: bool,

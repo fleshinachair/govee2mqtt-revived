@@ -1230,6 +1230,14 @@ impl State {
         device: &Device,
         on: bool,
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            device.pt_real_writable(),
+            "Unable to set button indicator to {on} for {device}: no LAN or IoT path available"
+        );
+        // The cached copy may be one the bridge wrote itself, but every such
+        // write started from a readback, so the app's indicator schedule in
+        // `tail` always comes from the lamp. Never write from a default: a
+        // zeroed tail clears that schedule.
         let existing = self
             .device_by_id(&device.id)
             .await
@@ -1239,30 +1247,31 @@ impl State {
         let mut cfg = match existing {
             Some(cfg) => cfg,
             None => {
-                let iot_configured = device.has_iot_topic() && device.iot_api_supported();
-                if iot_configured {
-                    match self
-                        .refresh_button_indicator_via_iot(device, Duration::from_secs(2))
-                        .await
-                    {
-                        Some(fresh) => fresh,
-                        None => {
-                            if self.iot_device(device).await.is_some() {
-                                anyhow::bail!(
-                                    "button indicator settings have not been read from {device} \
-                                     yet; requested current settings over IoT — retry shortly to \
-                                     preserve any indicator schedule"
-                                );
-                            }
+                if !device.pt_real_readable() {
+                    anyhow::bail!(
+                        "button indicator settings for {device} require AWS IoT so the \
+                         indicator schedule saved by the Govee app can be read before writing"
+                    );
+                }
+                match self
+                    .refresh_button_indicator_via_iot(device, Duration::from_secs(2))
+                    .await
+                {
+                    Some(fresh) => fresh,
+                    None => {
+                        if self.iot_device(device).await.is_some() {
                             anyhow::bail!(
-                                "button indicator settings have not been read from {device} yet \
-                                 and AWS IoT is not connected; refusing to overwrite any \
-                                 indicator schedule"
+                                "button indicator settings have not been read from {device} \
+                                 yet; requested current settings over IoT — retry shortly to \
+                                 preserve the indicator schedule"
                             );
                         }
+                        anyhow::bail!(
+                            "button indicator settings have not been read from {device} yet \
+                             and AWS IoT is not connected; refusing to overwrite the \
+                             indicator schedule"
+                        );
                     }
-                } else {
-                    crate::ble::ButtonIndicatorConfig::default()
                 }
             }
         };
@@ -4055,11 +4064,11 @@ mod tests {
     }
 
     /// Without AWS IoT (LAN-only), all radar mutations (`Motion Mode`,
-    /// `Motion Distance`, `Motion Timeout`) must be refused with zero LAN
-    /// packets so neither the user's app schedule nor unit-specific opaque
-    /// bytes can ever be overwritten.
+    /// `Motion Distance`, `Motion Timeout`) and Button Indicator writes must
+    /// be refused with zero LAN packets, so neither schedule saved by the
+    /// Govee app can be overwritten.
     #[tokio::test]
-    async fn h2800_without_iot_refuses_all_radar_writes() {
+    async fn h2800_without_iot_refuses_radar_and_button_indicator_writes() {
         const H2800_ID: &str = "H2:80:00:NO:IO:T0:00:01";
         let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
             .await
@@ -4106,13 +4115,21 @@ mod tests {
             err.to_string().contains("require AWS IoT"),
             "unexpected error: {err:#}"
         );
+        let err = state
+            .device_set_button_indicator(&device, true)
+            .await
+            .expect_err("button indicator must be refused without AWS IoT readback");
+        assert!(
+            err.to_string().contains("require AWS IoT"),
+            "unexpected error: {err:#}"
+        );
 
         let mut buf = [0u8; 64];
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
                 .await
                 .is_err(),
-            "refused no-IoT radar edits must emit zero LAN UDP packets"
+            "refused no-IoT radar and indicator edits must emit zero LAN UDP packets"
         );
     }
 
@@ -4426,6 +4443,30 @@ mod tests {
             err.to_string().contains("no LAN or IoT path available"),
             "unexpected error: {err:#}"
         );
+        let err = state
+            .device_set_button_indicator(&device, true)
+            .await
+            .expect_err("button indicator write without LAN must not use IoT");
+        assert!(
+            err.to_string().contains("no LAN or IoT path available"),
+            "unexpected error: {err:#}"
+        );
+        let indicator_ack = Base64HexBytes::with_bytes(vec![0x33, 0x48, 0x00]).base64();
+        let ack_queries = crate::service::iot::settings_change_ack_readbacks_from_json(
+            &device,
+            &format!(
+                r#"{{
+                    "sku": "H2800",
+                    "device": "H2:80:00:NO:IO:TC:00:01",
+                    "cmd": "ptReal",
+                    "state": {{}},
+                    "op": {{ "command": ["{}"] }}
+                }}"#,
+                indicator_ack[0]
+            ),
+        )
+        .unwrap();
+        assert_eq!(ack_queries, crate::ble::query_button_indicator().base64());
 
         // With LAN, the motion settings are written over LAN from the copy
         // read over IoT, keeping the schedule.
@@ -4488,6 +4529,57 @@ mod tests {
             )
             .unwrap()
             .base64()
+        );
+
+        // The Button Indicator is written over LAN from the copy read over
+        // IoT, keeping the schedule the Govee app saved after the on/off byte.
+        let indicator_tail = [0, 0, 0, 0, 0x17, 0x3b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        {
+            let mut d = state.device_mut("H2800", H2800_NO_IOT_ID).await;
+            d.set_button_indicator_from_iot(crate::ble::ButtonIndicatorConfig {
+                on: true,
+                tail: indicator_tail,
+            });
+        }
+        let device = state.device_by_id(H2800_NO_IOT_ID).await.unwrap();
+        state
+            .device_set_button_indicator(&device, false)
+            .await
+            .expect("listed device with LAN writes the indicator over LAN");
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            Base64HexBytes::encode_for_sku(
+                "H2800",
+                &crate::ble::SetButtonIndicator(crate::ble::ButtonIndicatorConfig {
+                    on: false,
+                    tail: indicator_tail,
+                })
+            )
+            .unwrap()
+            .base64()
+        );
+
+        // With no copy read yet, the bridge asks over IoT and, without an
+        // answer, refuses instead of writing a zeroed schedule.
+        {
+            let mut d = state.device_mut("H2800", H2800_NO_IOT_ID).await;
+            d.hardware_settings.button_indicator = None;
+        }
+        let device = state.device_by_id(H2800_NO_IOT_ID).await.unwrap();
+        let err = state
+            .device_set_button_indicator(&device, true)
+            .await
+            .expect_err("no indicator write before a readback");
+        assert!(
+            err.to_string().contains("have not been read"),
+            "unexpected error: {err:#}"
+        );
+        let mut buf = [0u8; 64];
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "a refused indicator write must emit zero LAN UDP packets"
         );
     }
 

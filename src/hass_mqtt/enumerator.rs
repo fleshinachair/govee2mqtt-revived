@@ -265,14 +265,16 @@ pub async fn enumerate_entities_for_device(
     // Hardware settings need a write path: LAN, or AWS IoT unless the device
     // is listed in `GOVEE_NO_IOT_CONTROL` (Platform-only mode cannot write
     // `ptReal` registers). The motion settings rewrite the whole `aa 47 01`
-    // frame, which holds the schedule saved by the Govee app, so they also
-    // need an AWS IoT readback path. Reads stay allowed for listed devices.
+    // frame, which holds the schedule saved by the Govee app, and the Button
+    // Indicator rewrites the indicator schedule after its on/off byte, so
+    // those also need an AWS IoT readback path. Reads stay allowed for
+    // listed devices.
     if d.supports_hardware_settings() && d.pt_real_writable() {
         entities.add(PowerMemorySelect::new(d, state)?);
         entities.add(BrightnessPrefNumber::new(d, state)?);
         entities.add(ButtonConfig::onetap_adjust_for_device(d)?);
-        entities.add(CapabilitySwitch::button_indicator(d, state).await?);
         if d.pt_real_readable() {
+            entities.add(CapabilitySwitch::button_indicator(d, state).await?);
             entities.add(CapabilitySwitch::motion_mode(d, state).await?);
             entities.add(MotionDistanceSelect::new(d, state)?);
             entities.add(MotionTimeoutNumber::new(d, state)?);
@@ -846,27 +848,27 @@ mod test {
             .chain(std::iter::once(crate::ble::GRADIENT_TOGGLE_INSTANCE))
             .map(|suffix| format!("gv2mqtt-{id}-{suffix}"))
             .collect();
-        let lan_safe_config_ids: Vec<String> = [
-            "power-memory",
-            "brightness-pref",
-            "onetap-adjust",
+        let lan_safe_config_ids: Vec<String> = ["power-memory", "brightness-pref", "onetap-adjust"]
+            .iter()
+            .map(|suffix| format!("gv2mqtt-{id}-{suffix}"))
+            .collect();
+        let readback_config_ids: Vec<String> = [
             "buttonIndicator",
+            "motionMode",
+            "motion-distance",
+            "motion-timeout",
         ]
         .iter()
         .map(|suffix| format!("gv2mqtt-{id}-{suffix}"))
         .collect();
-        let radar_config_ids: Vec<String> = ["motionMode", "motion-distance", "motion-timeout"]
-            .iter()
-            .map(|suffix| format!("gv2mqtt-{id}-{suffix}"))
-            .collect();
 
         let lan_entities = enumerate_for_device(&lan_only).await;
         // 1 status + 1 request-platform-data + 3 scene (next/prev/info) + 1 main light
         // + 4 synthetic switches (ambient/wall_wash/desk/gradient)
-        // + 4 LAN-safe config entities (power-memory, brightness-pref, onetap-adjust,
-        //   button-indicator; the 3 radar entities require AWS IoT for readback)
-        // + 16 segment lights = 30
-        assert_eq!(lan_entities.len(), 30);
+        // + 3 LAN-safe config entities (power-memory, brightness-pref, onetap-adjust;
+        //   button-indicator and the 3 radar entities require AWS IoT for readback)
+        // + 16 segment lights = 29
+        assert_eq!(lan_entities.len(), 29);
         let lan_ids: std::collections::BTreeSet<&str> =
             lan_entities.unique_ids().into_iter().collect();
         assert_eq!(lan_ids.len(), lan_entities.len());
@@ -883,10 +885,10 @@ mod test {
         {
             assert!(lan_ids.contains(uid.as_str()), "missing LAN entity {uid}");
         }
-        for uid in &radar_config_ids {
+        for uid in &readback_config_ids {
             assert!(
                 !lan_ids.contains(uid.as_str()),
-                "LAN-only H2800 must not advertise radar entity {uid} without IoT readback"
+                "LAN-only H2800 must not advertise {uid} without IoT readback"
             );
         }
 
@@ -941,7 +943,7 @@ mod test {
         );
         let platform_only_ids: std::collections::BTreeSet<&str> =
             platform_only_entities.unique_ids().into_iter().collect();
-        for uid in lan_safe_config_ids.iter().chain(radar_config_ids.iter()) {
+        for uid in lan_safe_config_ids.iter().chain(readback_config_ids.iter()) {
             assert!(
                 !platform_only_ids.contains(uid.as_str()),
                 "Platform-only H2800 must not advertise {uid}"
@@ -985,7 +987,7 @@ mod test {
         for uid in zone_and_gradient_ids
             .iter()
             .chain(lan_safe_config_ids.iter())
-            .chain(radar_config_ids.iter())
+            .chain(readback_config_ids.iter())
         {
             assert!(
                 iot_only_ids.contains(uid.as_str()),
