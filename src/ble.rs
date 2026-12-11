@@ -697,8 +697,10 @@ const SCENE_PREFIX_RULES: &[ScenePrefixRules] = &[
     // starts with 0x0a. The lamp wants those bytes as they are: with the
     // generic 0x02 in front it plays a different animation. Scenes with no
     // parameters keep the generic form, which was not tried without it.
+    // The H2800 library is the same type. With 0x02 in front its "Siren"
+    // showed plain blue; unchanged, it matched the Govee app by eye.
     ScenePrefixRules {
-        skus: &["H607C"],
+        skus: &["H607C", "H2800"],
         line_prefix: 0xa3,
         header: None,
         prefixes: &[(&[0x0a], &[0x0a]), (&[], &[0x02])],
@@ -1594,6 +1596,38 @@ pub enum GoveeBlePacket {
 #[derive(Debug)]
 pub struct Base64HexBytes(HexBytes);
 
+/// What a light says it is showing, from the `aa 05 <mode> …` frame of its
+/// status report.
+///
+/// A scene is `aa 05 04 <code>`, with the code in the byte order
+/// [`SetSceneCode`] sends it in. Seen on an H2800: `aa 05 04 19 82` while
+/// playing the scene with code 33305 (0x8219), picked in the Govee app. A
+/// scene set through the Platform API reads as code 100 there instead,
+/// whichever scene it is. A solid colour is `aa 05 15` on the H2800, H607C
+/// and H7020.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightModeReport {
+    Scene(u16),
+    Other(u8),
+}
+
+impl LightModeReport {
+    fn parse(frame: &[u8]) -> Option<Self> {
+        if frame.len() != 20 {
+            return None;
+        }
+        let (checksum, body) = frame.split_last()?;
+        if calculate_checksum(body) != *checksum {
+            return None;
+        }
+        match body {
+            [0xaa, 0x05, 0x04, lo, hi, ..] => Some(Self::Scene(u16::from_le_bytes([*lo, *hi]))),
+            [0xaa, 0x05, mode, ..] => Some(Self::Other(*mode)),
+            _ => None,
+        }
+    }
+}
+
 impl Base64HexBytes {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0 .0
@@ -1601,6 +1635,19 @@ impl Base64HexBytes {
 
     pub fn decode_for_sku(&self, sku: &str) -> GoveeBlePacket {
         MGR.decode_for_sku(sku, &self.0 .0)
+    }
+
+    /// Only meaningful for lights: other devices use `aa 05` for their own
+    /// settings.
+    pub fn light_mode_report(&self) -> Option<LightModeReport> {
+        LightModeReport::parse(&self.0 .0)
+    }
+
+    /// Whether this is a `33 05` mode command. A light that was just given a
+    /// new mode, by the Govee app for one, pushes that command back with its
+    /// contents zeroed, so it says that the mode changed but not to what.
+    pub fn is_mode_command(&self) -> bool {
+        matches!(self.0 .0.as_slice(), [0x33, 0x05, ..])
     }
 
     pub fn encode_for_sku<T: 'static>(sku: &str, value: &T) -> anyhow::Result<Self> {
@@ -1619,16 +1666,6 @@ impl Base64HexBytes {
     pub fn with_bytes(bytes: Vec<u8>) -> Self {
         Self(HexBytes(finish(bytes)))
     }
-}
-
-/// Frames that switch a strip such as the H6104 on and set one colour, for
-/// `ptReal`. It takes colour as a mode, `33 05 02 <r> <g> <b> <tint>`, where a
-/// tint of zero means a colour rather than white. A colour mode on its own may
-/// leave a strip that is off dark, so the power frame goes first.
-pub fn power_on_and_mode_color_frames(r: u8, g: u8, b: u8) -> Vec<String> {
-    let mut frames = Base64HexBytes::with_bytes(vec![0x33, 0x01, 0x01]).base64();
-    frames.extend(Base64HexBytes::with_bytes(vec![0x33, 0x05, 0x02, r, g, b, 0x00]).base64());
-    frames
 }
 
 /// Raw frame that switches an Envisual/DreamView TV backlight (e.g. H6098) into
@@ -2219,6 +2256,18 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
     }
 
     #[test]
+    fn scene_prefix_rules_h2800_keep_type_6_parameters_verbatim() {
+        let rules = ScenePrefixRules::for_sku("H2800");
+        // Start of the "Cherry blossoms" parameters from the H2800 scene library
+        assert_eq!(
+            rules.apply(vec![0x0a, 0x04, 0x27, 0x00]),
+            vec![0x0a, 0x04, 0x27, 0x00]
+        );
+        // A scene with no parameters still gets the generic prefix
+        assert_eq!(rules.apply(vec![]), vec![0x02]);
+    }
+
+    #[test]
     fn scene_prefix_rules_h60b0_drop_the_wrapper_header() {
         let rules = ScenePrefixRules::for_sku("H60B0");
         // Start of the "Ocean" parameters from the H60B0 scene library
@@ -2274,6 +2323,47 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
             decode_base64("H7170", "qhkENToyNjoxAAAAWHABEJx6AGg="),
             GoveeBlePacket::Generic(_)
         ));
+    }
+
+    fn frame(base64: &str) -> Base64HexBytes {
+        serde_json::from_value(serde_json::Value::String(base64.to_string())).unwrap()
+    }
+
+    #[test]
+    fn light_mode_report() {
+        // Captured from an H2800 playing "Neon City" (code 33305), then
+        // "Leisure" (33309), then showing a solid colour
+        assert_eq!(
+            frame("qgUEGYIAAAAAAAAAAAAAAAAAADA=").light_mode_report(),
+            Some(LightModeReport::Scene(33305))
+        );
+        assert_eq!(
+            frame("qgUEHYIAAAAAAAAAAAAAAAAAADQ=").light_mode_report(),
+            Some(LightModeReport::Scene(33309))
+        );
+        assert_eq!(
+            frame("qgUVAAAAAAAAAAAAAAAAAAAAALo=").light_mode_report(),
+            Some(LightModeReport::Other(0x15))
+        );
+        // Another part of the same status report
+        assert_eq!(
+            frame("qhEAHg8PAP8yAAAAAAAAAAAAAGg=").light_mode_report(),
+            None
+        );
+        // A wrong checksum, and a frame that is cut short
+        assert_eq!(
+            frame("qgUEGYIAAAAAAAAAAAAAAAAAADE=").light_mode_report(),
+            None
+        );
+        assert_eq!(frame("qgUEGYI=").light_mode_report(), None);
+    }
+
+    #[test]
+    fn mode_command_echo() {
+        // What an H2800 pushes when the Govee app picks a scene
+        assert!(frame("MwUAAAAAAAAAAAAAAAAAAAAAADY=").is_mode_command());
+        assert!(!frame("owoAAAAAAAAAAAAAAAAAAAAAAKk=").is_mode_command());
+        assert!(!frame("qgUEGYIAAAAAAAAAAAAAAAAAADA=").is_mode_command());
     }
 
     #[test]

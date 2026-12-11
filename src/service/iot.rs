@@ -1,6 +1,6 @@
 use crate::ble::{Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, NotifyHumidifierMode};
 use crate::lan_api::{DeviceColor, DeviceStatus};
-use crate::platform_api::from_json;
+use crate::platform_api::{from_json, DeviceType};
 use crate::service::device::{reported_brightness_percent, Device};
 use crate::service::state::StateHandle;
 use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
@@ -302,7 +302,8 @@ async fn connect_iot_client(
     state: &StateHandle,
     acct: Option<LoginAccountResponse>,
 ) -> anyhow::Result<IotSession> {
-    let client = args.api_client()?;
+    // Not the one that signs in: see `GoveeUndocumentedApi::not_for_sign_in`
+    let client = args.api_client()?.not_for_sign_in();
     let acct = match acct {
         Some(a) => a,
         None => client.login_account_cached().await?,
@@ -482,8 +483,49 @@ struct Packet {
     cmd: Option<String>,
     /// This is an embedded json string
     msg: Option<String>,
+    #[serde(deserialize_with = "state_with_repeated_keys")]
     state: StateUpdate,
     op: Option<OpData>,
+}
+
+/// Reads the `state` object even when it repeats a key. The H7171 kettle sends
+/// `"sta"` twice (`{"stc":..}` and `{"setTem":..}`), and the derived reader
+/// refuses a repeated field, which lost the whole packet. Repeated objects are
+/// merged, and for anything else the later value wins.
+fn state_with_repeated_keys<'de, D>(deserializer: D) -> Result<StateUpdate, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct Merged;
+
+    impl<'de> serde::de::Visitor<'de> for Merged {
+        type Value = serde_json::Map<String, serde_json::Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut map = serde_json::Map::new();
+            while let Some((key, value)) = access.next_entry::<String, serde_json::Value>()? {
+                match (map.get_mut(&key), value) {
+                    (Some(serde_json::Value::Object(have)), serde_json::Value::Object(more)) => {
+                        have.extend(more);
+                    }
+                    (_, value) => {
+                        map.insert(key, value);
+                    }
+                }
+            }
+            Ok(map)
+        }
+    }
+
+    let map = deserializer.deserialize_map(Merged)?;
+    serde_json::from_value(serde_json::Value::Object(map)).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize, Debug)]
@@ -590,6 +632,22 @@ impl Packet {
         let device = self.device()?;
         Some((sku, device))
     }
+
+    /// Whether a light is saying that its mode was changed: it pushes the
+    /// `33 05` command it was given, with the contents zeroed. Seen on an
+    /// H2800 after a scene was picked in the Govee app, and after one was set
+    /// through the Platform API. The new mode is only in a status report.
+    ///
+    /// A colour or colour temperature picked in the Govee app arrives as a
+    /// `colorwc` packet instead, which carries the colour but not the mode
+    /// either.
+    fn announces_mode_change(&self) -> bool {
+        self.cmd.as_deref() == Some("colorwc")
+            || self
+                .op
+                .as_ref()
+                .is_some_and(|op| op.command.iter().any(Base64HexBytes::is_mode_command))
+    }
 }
 
 /// Merge one IoT packet into the device's cached IoT status.
@@ -641,7 +699,13 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     }
 
     if let Some(op) = &packet.op {
+        let is_light = matches!(device.device_type(), DeviceType::Light);
         for cmd in &op.command {
+            if is_light {
+                if let Some(report) = cmd.light_mode_report() {
+                    device.set_reported_light_mode(report);
+                }
+            }
             let decoded = cmd.decode_for_sku(sku);
             log::debug!("Decoded: {decoded:?} for {sku}");
             match decoded {
@@ -832,9 +896,12 @@ async fn run_iot_subscriber(
                     Ok(packet) => {
                         log::debug!("{packet:?}");
                         if let Some((sku, device_id)) = packet.sku_and_device() {
-                            let (readback_queries, entry) = {
+                            let (mode_change, readback_queries, entry) = {
                                 let mut device = state.device_mut(sku, device_id).await;
                                 merge_iot_packet(&mut device, sku, &packet);
+                                let mode_change = (packet.announces_mode_change()
+                                    && matches!(device.device_type(), DeviceType::Light))
+                                .then(|| device.note_mode_change());
                                 let queries = readback_dedup.filter(
                                     device_id,
                                     settings_change_ack_readbacks(&device, &packet),
@@ -848,8 +915,11 @@ async fn run_iot_subscriber(
                                         .as_ref()
                                         .map(|info| info.entry.clone())
                                 };
-                                (queries, entry)
+                                (mode_change, queries, entry)
                             };
+                            if let Some(count) = mode_change {
+                                state.request_status_after_mode_change(device_id, count);
+                            }
                             if let (Some(entry), Some(iot)) = (entry, state.get_iot_client().await)
                             {
                                 if iot.is_device_compatible(&entry) {
@@ -1038,6 +1108,84 @@ mod test {
         let state = device.device_state().expect("device state");
         assert_eq!(state.mode, Some(5));
         assert_eq!(state.mode_updated, Some(observed));
+    }
+
+    fn h2800_status(on_off: u8, mode_frame: &str) -> Packet {
+        serde_json::from_value(serde_json::json!({
+            "proType": 2,
+            "sku": "H2800",
+            "device": "AA:BB:CC:DD:EE:FF:00:11",
+            "cmd": "status",
+            "type": 0,
+            "state": {
+                "onOff": on_off,
+                "brightness": 99,
+                "color": {"r": 255, "g": 0, "b": 0},
+                "colorTemInKelvin": 0,
+                "mode": 7,
+                "result": 1
+            },
+            "op": {"command": [mode_frame, "qhEAHg8PAP8yAAAAAAAAAAAAAGg="]}
+        }))
+        .unwrap()
+    }
+
+    /// The frames are an H2800's: `aa 05 04 19 82` after "Neon City" was
+    /// picked in the Govee app, and `aa 05 15` while it showed a solid colour.
+    #[test]
+    fn status_names_the_scene_picked_in_the_govee_app() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:00:11");
+        device.set_scene_names_by_code([(33305, "Neon City".to_string())].into_iter().collect());
+
+        let scene: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-scene-status.json")).unwrap();
+        merge_iot_packet(&mut device, "H2800", &scene);
+        assert_eq!(device.active_scene_name(), Some("Neon City"));
+
+        let solid_colour = h2800_status(1, "qgUVAAAAAAAAAAAAAAAAAAAAALo=");
+        merge_iot_packet(&mut device, "H2800", &solid_colour);
+        assert_eq!(device.active_scene_name(), None);
+
+        // The light keeps reporting its last scene while it is off
+        let off = h2800_status(0, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
+        merge_iot_packet(&mut device, "H2800", &off);
+        assert_eq!(device.active_scene_name(), None);
+    }
+
+    /// A humidifier uses `aa 05` for its own modes
+    #[test]
+    fn mode_frame_of_another_kind_of_device_is_not_a_scene() {
+        let mut device = Device::new("H7160", "AA:BB:CC:DD:EE:FF:00:11");
+        device.set_scene_names_by_code([(1, "Sleep".to_string())].into_iter().collect());
+        let packet: Packet = serde_json::from_value(serde_json::json!({
+            "sku": "H7160",
+            "device": "AA:BB:CC:DD:EE:FF:00:11",
+            "state": {"onOff": 1},
+            "op": {"command": ["qgUEAQAAAAAAAAAAAAAAAAAAAKo="]}
+        }))
+        .unwrap();
+        merge_iot_packet(&mut device, "H7160", &packet);
+        assert_eq!(device.active_scene_name(), None);
+    }
+
+    /// What an H2800 pushed when a scene was picked in the Govee app: the
+    /// scene command it was sent, with the contents zeroed.
+    #[test]
+    fn zeroed_mode_command_announces_a_mode_change() {
+        let push: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-scene-push.json")).unwrap();
+        assert!(push.announces_mode_change());
+
+        // What it pushed when a colour was picked in the Govee app
+        let colour: Packet =
+            from_json(include_str!("../../test-data/h2800-iot-colour-push.json")).unwrap();
+        assert!(colour.announces_mode_change());
+
+        let status = h2800_status(1, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
+        assert!(!status.announces_mode_change());
+        let no_frames: Packet =
+            serde_json::from_str(r#"{"sku":"H2800","device":"AA","state":{"onOff":1}}"#).unwrap();
+        assert!(!no_frames.announces_mode_change());
     }
 }
 
@@ -1376,6 +1524,28 @@ mod energy_test {
         assert_eq!(packet.state.uptime_seconds(), None);
         assert!(!packet.state.answers_other_client());
         assert_eq!(packet.state.on_off, Some(0));
+    }
+
+    #[test]
+    fn a_state_that_repeats_a_key_is_still_read() {
+        // The H7171 kettle (firmware 1.00.11) sends "sta" twice. Reported by
+        // a tester on the Home Assistant forum.
+        let packet: Packet = from_json(
+            r#"{"sku":"H7171","device":"x","cmd":"status",
+               "state":{"onOff":1,"sta":{"stc":"19_0_41_235980"},"result":1,
+                        "sta":{"setTem":20200}}}"#,
+        )
+        .unwrap();
+        assert_eq!(packet.state.on_off, Some(1));
+        // Both halves are kept
+        assert_eq!(packet.state.uptime_seconds(), Some(235980));
+        let sta = packet.state.sta.as_ref().unwrap();
+        assert_eq!(sta.get("setTem").and_then(|v| v.as_i64()), Some(20200));
+    }
+
+    #[test]
+    fn a_state_that_is_not_an_object_is_an_error_not_a_panic() {
+        assert!(from_json::<Packet, _>(r#"{"sku":"H7171","state":5}"#).is_err());
     }
 
     #[test]

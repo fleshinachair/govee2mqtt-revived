@@ -5,19 +5,21 @@ use crate::lan_api::{
     Client as LanClient, DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice,
 };
 use crate::platform_api::{
-    rate_limit_of, DeviceCapability, DeviceType, GoveeApiClient, MusicModeSettings,
+    rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient,
+    MusicModeSettings,
 };
+use crate::service::account_login::AccountLogin;
 use crate::service::coordinator::Coordinator;
 use crate::service::device::Device;
 use crate::service::hass::{topic_safe_id, HassClient};
 use crate::service::iot::IotClient;
 use crate::service::poll_backoff::PollBackoff;
 use crate::temperature::{TemperatureScale, TemperatureValue};
-use crate::undoc_api::{DeviceEntry, GoveeUndocumentedApi};
+use crate::undoc_api::{DeviceEntry, GoveeUndocumentedApi, LightEffectCategory};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{
@@ -57,6 +59,7 @@ pub struct State {
     platform_client: Mutex<Option<GoveeApiClient>>,
     platform_poll_backoff: Mutex<PollBackoff>,
     undoc_client: Mutex<Option<GoveeUndocumentedApi>>,
+    account_login: AccountLogin,
     iot_client: Mutex<Option<IotClient>>,
     hass_client: Mutex<Option<HassClient>>,
     hass_discovery_prefix: Mutex<String>,
@@ -354,6 +357,11 @@ impl State {
 
     pub async fn set_undoc_client(&self, client: GoveeUndocumentedApi) {
         self.undoc_client.lock().await.replace(client);
+    }
+
+    /// Where the Govee account sign-in stands
+    pub fn account_login(&self) -> &AccountLogin {
+        &self.account_login
     }
 
     #[allow(dead_code)]
@@ -675,6 +683,35 @@ impl State {
         anyhow::bail!("Unable to control light power state for {device}");
     }
 
+    /// Choose the HDMI input of a sync box, by the name Govee gives it
+    pub async fn device_set_hdmi_source(
+        self: &Arc<Self>,
+        device: &Device,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let info = device.http_device_info.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{device} is not listed by the Platform API, so it has no HDMI input to choose"
+            )
+        })?;
+        let (capability, inputs) = info
+            .hdmi_source_inputs()
+            .ok_or_else(|| anyhow::anyhow!("{device} has no HDMI input to choose"))?;
+        let value = inputs
+            .iter()
+            .find(|(input, _)| input.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| anyhow::anyhow!("{device} has no HDMI input called {name:?}"))?;
+        let client = self.get_platform_client().await.ok_or_else(|| {
+            anyhow::anyhow!("Choosing the HDMI input of {device} needs a Govee API key")
+        })?;
+
+        log::info!("Using Platform API to set {device} HDMI input to {name}");
+        let result = client.control_device(info, capability, value).await?;
+        self.apply_platform_control_result(device, &result).await;
+        Ok(())
+    }
+
     pub async fn device_power_on(
         self: &Arc<Self>,
         device: &Device,
@@ -809,7 +846,7 @@ impl State {
             return Ok(());
         }
 
-        if device.iot_color_supported() {
+        if device.iot_api_supported() {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color temperature");
@@ -902,6 +939,9 @@ impl State {
                         if let Some(info) = &device.undoc_device_info {
                             log::info!("Using IoT API to set {device} {instance} to {on}");
                             iot.send_real(&info.entry, command.base64()).await?;
+                            self.device_mut(&device.sku, &device.id)
+                                .await
+                                .set_element_toggle(element, on);
                             return Ok(());
                         }
                     }
@@ -1497,19 +1537,11 @@ impl State {
             return Ok(());
         }
 
-        if device.iot_color_supported() {
+        if device.iot_api_supported() {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
-                    match device.iot_color_frames(r, g, b) {
-                        Some(frames) => {
-                            log::info!("Using IoT API ptReal to set {device} color");
-                            iot.send_real(&info.entry, frames).await?;
-                        }
-                        None => {
-                            log::info!("Using IoT API to set {device} color");
-                            iot.set_color_rgb(&info.entry, r, g, b).await?;
-                        }
-                    }
+                    log::info!("Using IoT API to set {device} color");
+                    iot.set_color_rgb(&info.entry, r, g, b).await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
@@ -1840,12 +1872,61 @@ impl State {
         // check stabilizes. A still-empty result is left uncached so a device whose
         // metadata hasn't loaded yet isn't pinned to "no scenes".
         if !catalog.categories.is_empty() {
-            self.device_mut(&device.sku, &device.id)
-                .await
-                .set_scene_catalog(catalog.clone());
+            let names_by_code = self.scene_names_by_code(&device, &catalog.categories).await;
+            let mut canonical = self.device_mut(&device.sku, &device.id).await;
+            canonical.set_scene_catalog(catalog.clone());
+            canonical.set_scene_names_by_code(names_by_code);
         }
 
         Ok(catalog.categories)
+    }
+
+    /// Which scene of the catalog each scene code stands for, for reading the
+    /// scene a light reports. Both lists come from the response cache, as
+    /// fetching the catalog has just asked for them.
+    async fn scene_names_by_code(
+        &self,
+        device: &Device,
+        categories: &[SceneCatalogCategory],
+    ) -> HashMap<u16, String> {
+        let Ok(library) = GoveeUndocumentedApi::get_scenes_for_device(&device.sku).await else {
+            return HashMap::new();
+        };
+        let platform_scenes = match (
+            self.get_platform_client().await,
+            device.http_device_info.as_ref(),
+        ) {
+            (Some(client), Some(info)) => client.get_scene_caps(info).await.unwrap_or_default(),
+            _ => vec![],
+        };
+        index_scene_names_by_code(&library, &platform_scenes, categories)
+    }
+
+    /// A light has announced a change of mode without saying what to: ask it
+    /// for its status, which names the scene. Several changes in a row lead
+    /// to one request, after the last of them.
+    pub fn request_status_after_mode_change(self: &Arc<Self>, device_id: &str, count: u64) {
+        let state = self.clone();
+        let device_id = device_id.to_string();
+        tokio::spawn(async move {
+            sleep(MODE_CHANGE_SETTLE).await;
+            let Some(device) = state.device_by_id(&device_id).await else {
+                return;
+            };
+            if device.mode_change_count() != count {
+                return;
+            }
+            // Not `poll_iot_api`: that marks the device as polled, which
+            // would put off the regular poll of a light that is read through
+            // the Platform API
+            let Some((iot, entry)) = state.iot_device(&device).await else {
+                return;
+            };
+            log::debug!("Asking {device} for its status after a mode change");
+            if let Err(err) = iot.request_status_update(entry).await {
+                log::warn!("Asking {device} for its status after a mode change: {err:#}");
+            }
+        });
     }
 
     /// Fetches the scene catalog from the Govee API (no caching).
@@ -2132,6 +2213,74 @@ async fn scene_media_by_name(sku: &str) -> HashMap<String, (Vec<String>, Option<
     media
 }
 
+/// How long to wait after a light announces a change of mode before asking for
+/// its status. Longer than the time a status report is distrusted for after a
+/// command from the bridge (`SCENE_COMMAND_SETTLE` in device.rs).
+const MODE_CHANGE_SETTLE: Duration = Duration::from_secs(3);
+
+/// The code an H2800 reports for every scene set through the Platform API,
+/// which is how the bridge sets scenes first. A library scene with this code
+/// is not named from a report: the light may be playing any scene.
+const PLATFORM_API_SCENE_CODE: u16 = 100;
+
+/// Maps the scene codes of Govee's scene library to the names in `categories`,
+/// which are the ones Home Assistant offers.
+///
+/// The Platform API can name a scene differently from the library, so a
+/// library entry is matched to the Platform API's by `paramId` first, and by
+/// its own name otherwise. A code that would stand for two names is left out.
+fn index_scene_names_by_code(
+    library: &[LightEffectCategory],
+    platform_scenes: &[DeviceCapability],
+    categories: &[SceneCatalogCategory],
+) -> HashMap<u16, String> {
+    let offered: HashSet<&str> = categories
+        .iter()
+        .flat_map(|category| category.scenes.iter().map(|scene| scene.name.as_str()))
+        .collect();
+
+    let mut platform_name_by_param: HashMap<u64, &str> = HashMap::new();
+    for cap in platform_scenes {
+        if let Some(DeviceParameters::Enum { options }) = &cap.parameters {
+            for option in options {
+                if let Some(param_id) = option.value.get("paramId").and_then(JsonValue::as_u64) {
+                    platform_name_by_param
+                        .entry(param_id)
+                        .or_insert(option.name.as_str());
+                }
+            }
+        }
+    }
+
+    let mut names: HashMap<u16, &str> = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for scene in library.iter().flat_map(|category| &category.scenes) {
+        for effect in &scene.light_effects {
+            // Code 0 is a scene like any other: the H2800's "Sunrise"
+            if effect.scene_code == PLATFORM_API_SCENE_CODE {
+                continue;
+            }
+            let name = platform_name_by_param
+                .get(&u64::from(effect.scence_param_id))
+                .copied()
+                .unwrap_or(scene.scene_name.as_str());
+            if !offered.contains(name) {
+                continue;
+            }
+            let known = *names.entry(effect.scene_code).or_insert(name);
+            if known != name {
+                ambiguous.insert(effect.scene_code);
+            }
+        }
+    }
+
+    names
+        .into_iter()
+        .filter(|(code, _)| !ambiguous.contains(code))
+        .map(|(code, name)| (code, name.to_string()))
+        .collect()
+}
+
 /// Builds scene entries from the authoritative platform name list, attaching undoc
 /// icon/hint metadata where the name matches (case-insensitively). Every platform
 /// name yields exactly one entry; a name with no media match still appears with empty
@@ -2178,6 +2327,153 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    /// One category of Govee's scene library, with `(name, [(paramId, code)])`
+    /// per scene
+    fn scene_library(scenes: &[(&str, &[(u32, u16)])]) -> Vec<LightEffectCategory> {
+        let scenes: Vec<JsonValue> = scenes
+            .iter()
+            .map(|(name, effects)| {
+                let effects: Vec<JsonValue> = effects
+                    .iter()
+                    .map(|(param_id, code)| {
+                        serde_json::json!({
+                            "scenceParamId": param_id,
+                            "scenceName": "",
+                            "scenceParam": "",
+                            "sceneCode": code,
+                            "specialEffect": [],
+                            "cmdVersion": 6,
+                            "sceneType": 6,
+                            "diyEffectCode": [],
+                            "diyEffectStr": "",
+                            "rules": [],
+                            "speedInfo": {},
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "sceneId": 1,
+                    "iconUrls": [],
+                    "sceneName": name,
+                    "analyticName": name,
+                    "sceneType": 6,
+                    "sceneCode": 0,
+                    "scenceCategoryId": 1,
+                    "popUpPrompt": 0,
+                    "scenesHint": "",
+                    "rule": {},
+                    "lightEffects": effects,
+                    "voiceUrl": "",
+                    "createTime": 0,
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!([{
+            "categoryId": 1,
+            "categoryName": "Life",
+            "scenes": scenes,
+        }]))
+        .unwrap()
+    }
+
+    fn platform_scene_options(options: &[(&str, u32)]) -> Vec<DeviceCapability> {
+        let options: Vec<JsonValue> = options
+            .iter()
+            .map(|(name, param_id)| {
+                serde_json::json!({"name": name, "value": {"id": 1, "paramId": param_id}})
+            })
+            .collect();
+        vec![serde_json::from_value(serde_json::json!({
+            "type": "devices.capabilities.dynamic_scene",
+            "instance": "lightScene",
+            "parameters": {"dataType": "ENUM", "options": options},
+        }))
+        .unwrap()]
+    }
+
+    fn offered_scenes(names: &[&str]) -> Vec<SceneCatalogCategory> {
+        vec![SceneCatalogCategory {
+            name: "All".to_string(),
+            scenes: names
+                .iter()
+                .map(|name| SceneCatalogEntry {
+                    name: name.to_string(),
+                    icon_urls: vec![],
+                    hint: None,
+                })
+                .collect(),
+        }]
+    }
+
+    /// The codes and ids are an H2800's. Home Assistant offers the Platform
+    /// API's names, so a scene the two sources name differently has to be
+    /// found by its id.
+    #[test]
+    fn scene_codes_map_to_the_names_home_assistant_offers() {
+        let library = scene_library(&[
+            ("Neon City", &[(44189, 33305)]),
+            ("Leisure", &[(44193, 33309)]),
+            ("Aurora", &[(44199, 33315), (44257, 33373)]),
+            ("Tomato Timer", &[(44657, 0)]),
+            ("Gone", &[(44300, 33400)]),
+        ]);
+        let platform = platform_scene_options(&[
+            ("Neon Town", 44189),
+            ("Aurora-A", 44199),
+            ("Aurora-B", 44257),
+        ]);
+        let offered = offered_scenes(&["Neon Town", "Leisure", "Aurora-A", "Aurora-B"]);
+
+        assert_eq!(
+            index_scene_names_by_code(&library, &platform, &offered),
+            HashMap::from([
+                (33305, "Neon Town".to_string()),
+                (33309, "Leisure".to_string()),
+                (33315, "Aurora-A".to_string()),
+                (33373, "Aurora-B".to_string()),
+            ])
+        );
+
+        // With no Platform API the library's own names are the ones offered
+        let offered = offered_scenes(&["Neon City", "Leisure", "Aurora"]);
+        assert_eq!(
+            index_scene_names_by_code(&library, &[], &offered),
+            HashMap::from([
+                (33305, "Neon City".to_string()),
+                (33309, "Leisure".to_string()),
+                (33315, "Aurora".to_string()),
+                (33373, "Aurora".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn scene_code_shared_by_two_names_is_left_out() {
+        let library = scene_library(&[
+            ("Sunrise", &[(1, 500)]),
+            ("Sunset", &[(2, 500)]),
+            ("Forest", &[(3, 212)]),
+            // What a light reports for any scene set through the Platform API
+            ("Party", &[(4, 100)]),
+        ]);
+        let offered = offered_scenes(&["Sunrise", "Sunset", "Forest", "Party"]);
+        assert_eq!(
+            index_scene_names_by_code(&library, &[], &offered),
+            HashMap::from([(212, "Forest".to_string())])
+        );
+    }
+
+    /// An H2800 reports `aa 05 04 00 00` for "Sunrise"
+    #[test]
+    fn scene_code_zero_is_named_too() {
+        let library = scene_library(&[("Sunrise", &[(1, 0)]), ("Sunset", &[(2, 1)])]);
+        let offered = offered_scenes(&["Sunrise", "Sunset"]);
+        assert_eq!(
+            index_scene_names_by_code(&library, &[], &offered),
+            HashMap::from([(0, "Sunrise".to_string()), (1, "Sunset".to_string())])
+        );
     }
 
     fn dynamic_scene_capability(instance: &str) -> DeviceCapability {
