@@ -15,7 +15,15 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-fifth pre-release
+## Status: thirty-sixth pre-release
+
+On 2026-12-11: Tap-to-Run commands get a fresh `transaction` ID on every run
+(wez#772 by AnthonyJZuniga, plus a no-panic guard); untried on real shortcuts.
+Open: fork #18, #23, #25; wez#773 (DreamView steps in one-clicks) unread.
+
+---
+
+## Earlier status: thirty-fifth pre-release
 
 On 2026-12-10: sync boxes get an HDMI Input select (wez#479, wez#588; untried on a
 real box); the H7171 kettle's repeated `sta` key no longer drops its cloud

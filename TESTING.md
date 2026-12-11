@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Tap-to-Run shortcuts in the Govee app, with the account sign-in | Run a shortcut from Home Assistant, then run the same one again a few minutes later | Whether it works every time, not just the first. If not, use Report a problem on the web page |
+
 New in the thirty-fifth pre-release:
 
 | You have | Try | Tell us |

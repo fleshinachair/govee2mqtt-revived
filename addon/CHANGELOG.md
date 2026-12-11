@@ -1,5 +1,11 @@
 # Changelog
 
+## Thirty-sixth pre-release
+
+- Tap-to-Run shortcuts send a fresh message ID each time, so Govee no longer ignores a replayed one (not tried with real shortcuts)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-fifth pre-release
 
 - Sync boxes such as the H6604 get an HDMI Input dropdown (not tried on a real box)

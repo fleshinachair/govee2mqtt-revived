@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-fifth pre-release
+# Govee to MQTT (Revived): thirty-sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,17 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-fifth pre-release
+
+* **Tap-to-Run shortcuts now carry a fresh message ID each time they run.**
+  Govee's cloud ignores a command that reuses an ID it has already seen, so a
+  shortcut replayed by the bridge could be silently dropped, which showed up
+  as shortcuts that were listed but did nothing. Each command now gets a new
+  ID before it is sent. **Not tried on our side with real shortcuts**; it
+  passes the automated tests. From [AnthonyJZuniga](https://github.com/AnthonyJZuniga)
+  (wez#772), who reports that it fixed their shortcuts. We added a guard so a
+  clock set before 1970 cannot crash it.
 
 ## New since the thirty-fourth pre-release
 
