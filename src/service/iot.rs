@@ -870,7 +870,9 @@ fn new_transaction() -> String {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix epoch in the past")
+        // A clock set before 1970 gives 0, and the counter below still
+        // keeps every value unique
+        .unwrap_or_default()
         .as_micros() as u64;
     let prev = LAST.fetch_max(now, Ordering::Relaxed);
     let value = if prev >= now {
