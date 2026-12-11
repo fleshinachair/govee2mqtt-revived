@@ -467,6 +467,15 @@ impl PacketManager {
             &["H2800"],
             |value: &SetButtonIndicator| Ok(value.0.encode_frame(0x33)),
             |data| {
+                // The lamp acknowledges every indicator change, from the
+                // bridge or the app, with an all-zero `33 48 00 ...` frame.
+                // It says nothing about the new state, so leave it Generic,
+                // like the other settings change ACKs, rather than show it
+                // as a write that turns the indicator off.
+                anyhow::ensure!(
+                    !is_zero_payload_ack(data),
+                    "button indicator change ACK, not a write"
+                );
                 let cfg = ButtonIndicatorConfig::decode_frame(data, 0x33)?;
                 Ok(GoveeBlePacket::SetButtonIndicator(SetButtonIndicator(cfg)))
             },
@@ -1491,6 +1500,12 @@ pub fn query_h2800_radar_config() -> Base64HexBytes {
 /// "button indicator off" write (`SetButtonIndicator`), which costs one
 /// confirming `aa 48` readback and cannot loop because `aa ...` readbacks
 /// never emit `a3 5e` or `33 ...`.
+/// Whether `data` is a 20-byte frame with nothing after its register bytes:
+/// `<head> <register> 00 ... 00 <xor>`, the shape of a settings change ACK.
+fn is_zero_payload_ack(data: &[u8]) -> bool {
+    matches!(data, [_, _, payload @ .., _xor] if data.len() == 20 && payload.iter().all(|&b| b == 0))
+}
+
 pub fn settings_change_ack_readback_query(data: &[u8]) -> Option<Base64HexBytes> {
     let Ok(frame): Result<&[u8; 20], _> = data.try_into() else {
         return None;
@@ -3289,6 +3304,12 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
                 tail: scheduled_tail,
             }))
         );
+        // The all-zero change ACK the lamp sends after every indicator change
+        // is not a write that turns it off.
+        assert!(matches!(
+            Base64HexBytes::with_bytes(vec![0x33, 0x48, 0x00]).decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
         // Invalid `on` flag (neither 0 nor 1) must remain Generic.
         assert!(matches!(
             Base64HexBytes::with_bytes(vec![0xaa, 0x48, 0x02]).decode_for_sku("H2800"),
