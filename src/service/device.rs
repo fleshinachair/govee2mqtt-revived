@@ -430,6 +430,12 @@ impl EnergyCounterState {
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
 const PT_REAL_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
+/// How long a motion settings (`aa 47 01`) readback is trusted before a write
+/// from Home Assistant reads the frame again. A change made in the Govee app
+/// over Bluetooth never reaches the bridge, so this bounds how old a copy can
+/// be written back. Each bridge write is confirmed by a readback, so a burst of
+/// edits stays inside the window and does not wait.
+const RADAR_CONFIG_FRESH_FOR: chrono::Duration = chrono::Duration::seconds(60);
 
 /// How long a LAN device may go without answering before it counts as gone.
 /// It is asked about every 30 seconds, so one lost reply is not enough.
@@ -821,7 +827,7 @@ impl Device {
     pub fn radar_config_refresh_due(&self) -> bool {
         self.hardware_settings
             .radar_config_read_at
-            .is_none_or(|last| Utc::now() - last >= PT_REAL_STATUS_POLL_INTERVAL)
+            .is_none_or(|last| Utc::now() - last >= RADAR_CONFIG_FRESH_FOR)
     }
 
     /// Discards the energy monitoring readings once they are too old
@@ -1600,6 +1606,18 @@ impl Device {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn radar_config_refresh_due_after_a_minute() {
+        let mut device = super::Device::new("H2800", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(device.radar_config_refresh_due());
+        device.hardware_settings.radar_config_read_at =
+            Some(super::Utc::now() - chrono::Duration::seconds(50));
+        assert!(!device.radar_config_refresh_due());
+        device.hardware_settings.radar_config_read_at =
+            Some(super::Utc::now() - chrono::Duration::seconds(70));
+        assert!(device.radar_config_refresh_due());
+    }
+
     fn power_state(value: u32) -> HttpDeviceState {
         serde_json::from_value(serde_json::json!({
             "sku": "H605C",
