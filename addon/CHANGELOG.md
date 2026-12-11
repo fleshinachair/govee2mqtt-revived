@@ -1,5 +1,12 @@
 # Changelog
 
+## Thirty-seventh pre-release
+
+- H2800: power-off memory, ambient brightness preference, One-Tap Adjust, button indicator and motion sensor settings in Home Assistant (tried by its author on one lamp)
+- A reply to a settings query no longer refreshes a light's cached state
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-sixth pre-release
 
 - Tap-to-Run shortcuts send a fresh message ID each time, so Govee no longer ignores a replayed one (not tried with real shortcuts)

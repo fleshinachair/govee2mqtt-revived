@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-sixth pre-release
+# Govee to MQTT (Revived): thirty-seventh pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,31 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-sixth pre-release
+
+* **H2800: the light bar's own settings, and its motion sensor, can be set from
+  Home Assistant.** Seven new entries, under the device's configuration:
+  Power-Off Memory (previous status, stay on, stay off), Ambient Brightness
+  Preference, One-Tap Adjust (a button that recalibrates to the room's light),
+  Button Indicator, Motion Mode (on/off), Motion Distance (80 cm or 1.5 m) and
+  Motion Timeout (30 to 900 seconds). They are written over the local network,
+  or through the account connection when there is none, and read back through
+  the account connection. A device listed in `GOVEE_NO_IOT_CONTROL` still has
+  them read that way, but writes go over the local network only. Without the
+  account sign-in, only the first three are offered, because the other four
+  rewrite a block that also holds the schedules saved by the Govee app, and
+  the bridge will not write it before reading it. A change made in the Govee app
+  over Bluetooth does not reach the bridge, so Home Assistant can show an old
+  value until the bridge next reads it (see docs/LAN.md). Tried by its author on
+  one H2800, including that the Govee app's saved indicator schedule survives a
+  toggle from Home Assistant. From [wi1k1n](https://github.com/wi1k1n)
+  ([pull request 18](https://github.com/fleshinachair/govee2mqtt-revived/pull/18)).
+* **A reply to a settings query no longer refreshes a light's cached on/off
+  and brightness.** Such a reply carries no light state, yet it was stamped as
+  fresh, which could let an old cloud reading win over a newer local one. Only
+  a packet that carries light state refreshes it now. This applies to every
+  device, not only the H2800. Also from wi1k1n.
 
 ## New since the thirty-fifth pre-release
 

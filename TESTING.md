@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-seventh pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H2800 | Under the device's configuration, change Power-Off Memory, Ambient Brightness Preference and Motion Distance, then check the Govee app | Whether the lamp and app agree, and whether a schedule you saved in the app (button indicator, motion) is still there |
+| Any light, with the account sign-in | Change it in the Govee app and in Home Assistant, in turn | Whether Home Assistant always shows the newest on/off and brightness |
+
 New in the thirty-sixth pre-release:
 
 | You have | Try | Tell us |

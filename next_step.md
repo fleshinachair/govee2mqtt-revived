@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-sixth pre-release
+## Status: thirty-seventh pre-release
+
+On 2026-12-11: merged fork PR 18 by wi1k1n (H2800 hardware settings and motion
+controls; its IoT merge now skips re-stamping the cached light state for
+packets without light state, for every device). Diff read in full; tried by its
+author on one H2800 only. Open: fork #23 (waits on #18, now merged, needs a
+rebase check), #25; wez#773 unread.
+
+---
+
+## Earlier status: thirty-sixth pre-release
 
 On 2026-12-11: Tap-to-Run commands get a fresh `transaction` ID on every run
 (wez#772 by AnthonyJZuniga, plus a no-panic guard); untried on real shortcuts.
