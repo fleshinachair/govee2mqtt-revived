@@ -108,5 +108,31 @@ For those who want the full picture:
   it. Govee's replies carry nothing that ties them to a request, so the bridge
   cannot tell such a late reply from a real change.
 
+### H2800 zone lights
+
+The H2800 gets three lights in Home Assistant, Ambient, Wall and Desk, one for
+each light source. Ambient and Wall take a colour and a brightness. Desk takes
+a colour temperature from 2700 to 6500 K and a brightness. They need LAN
+control: a lamp that is only known through the cloud does not get them. A lamp
+that was first seen on the LAN gets its three lights at once. A lamp that was
+already announced through the cloud gets them at the next registration, which
+is a restart of the bridge. The layout of the zones (which segments, which
+name, which kind of light) is part of the device table in
+`src/service/quirks.rs`.
+
+Where the zone lights exist, the 16 segment lights start disabled on new
+installations, because the zone lights cover the same lamp. Enable them in Home
+Assistant if you want them. An installation that already has them keeps them as
+they are.
+
+The Ambient, Wall and Desk switches stay, with the same IDs, so automations
+that use them keep working. On new installations they also start disabled,
+because the zone lights switch the same zones.
+
+A colour or brightness change ends a running scene. Switching a light on or
+off does not. The colour temperature of the desk light is shown only after the
+bridge has set it, because the lamp does not report it. A change made in the
+Govee app can take a while to show in Home Assistant.
+
 See [Configuration → LAN API Control](CONFIG.md#lan-api-control) for all
 available settings.

@@ -22,6 +22,7 @@ use crate::hass_mqtt::sensor::{
 };
 use crate::hass_mqtt::switch::{AutoStopSwitch, CapabilitySwitch};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
+use crate::hass_mqtt::zone_light::ZoneLight;
 use crate::platform_api::{
     DeviceCapability, DeviceCapabilityKind, DeviceType, HDMI_SOURCE_INSTANCE,
 };
@@ -278,6 +279,14 @@ pub async fn enumerate_entities_for_device(
             entities.add(CapabilitySwitch::motion_mode(d, state).await?);
             entities.add(MotionDistanceSelect::new(d, state)?);
             entities.add(MotionTimeoutNumber::new(d, state)?);
+        }
+    }
+
+    // Lights for the zones themselves. Their frames only go out over LAN.
+    // (`has_zone_light_entities` also decides which segment lights start disabled.)
+    if d.has_zone_light_entities() {
+        for zone in d.zone_lights() {
+            entities.add(ZoneLight::for_device(d, state, zone)?);
         }
     }
 
@@ -867,8 +876,9 @@ mod test {
         // + 4 synthetic switches (ambient/wall_wash/desk/gradient)
         // + 3 LAN-safe config entities (power-memory, brightness-pref, onetap-adjust;
         //   button-indicator and the 3 radar entities require AWS IoT for readback)
-        // + 16 segment lights = 29
-        assert_eq!(lan_entities.len(), 29);
+        // + 16 segment lights
+        // + 3 zone lights = 32
+        assert_eq!(lan_entities.len(), 32);
         let lan_ids: std::collections::BTreeSet<&str> =
             lan_entities.unique_ids().into_iter().collect();
         assert_eq!(lan_ids.len(), lan_entities.len());
@@ -889,6 +899,12 @@ mod test {
             assert!(
                 !lan_ids.contains(uid.as_str()),
                 "LAN-only H2800 must not advertise {uid} without IoT readback"
+            );
+        }
+        for slug in ["ambient", "wall", "desk"] {
+            assert!(
+                lan_ids.contains(format!("gv2mqtt-{id}-zone-{slug}").as_str()),
+                "missing {slug} zone light"
             );
         }
 
@@ -994,6 +1010,10 @@ mod test {
                 "IoT-only H2800 should advertise {uid}"
             );
         }
+        assert!(
+            iot_only_ids.iter().all(|uid| !uid.contains("-zone-")),
+            "zone lights are LAN-only"
+        );
 
         // An unrelated LAN light must not receive any zone/gradient entities.
         let other = device_with_capabilities("H9999", vec![]);

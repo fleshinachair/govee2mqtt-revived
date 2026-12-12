@@ -10,7 +10,7 @@ use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceType, HttpDeviceInfo, HttpDeviceState,
 };
 use crate::service::quirks::{
-    resolve_quirk, LocalSegmentProtocol, Quirk, BULB, DEFAULT_COLOR_TEMP_RANGE,
+    resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
 };
 use crate::service::state::SceneCatalogCache;
 use chrono::{DateTime, Utc};
@@ -265,9 +265,9 @@ pub struct Device {
     /// Last known colour of each zone light position (`aa a5` reports, or what
     /// the bridge itself last set)
     segment_colors: [Option<SegmentColor>; ZONE_LIGHT_POSITIONS],
-    /// Colour temperature last set on the desk light, which the lamp never reports
-    #[allow(dead_code)] // read by the zone lights in a later change
-    desk_kelvin: Option<u32>,
+    /// Colour temperature last set on each white zone light, by slug. The lamp
+    /// never reports it.
+    zone_kelvin: Vec<(&'static str, u32)>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -655,12 +655,15 @@ impl Device {
         self.zone_state_confirmed = false;
     }
 
-    #[allow(dead_code)] // read by the zone lights in a later change
     pub fn segment_color(&self, position: u32) -> Option<SegmentColor> {
         *self.segment_colors.get(usize::try_from(position).ok()?)?
     }
 
     /// Stores a status page. Positions past the zone lights are dropped.
+    ///
+    /// A status requested by an earlier command can arrive after a later
+    /// command and briefly overwrite the colours that command assumed, until
+    /// the status that command asked for arrives.
     pub fn set_segment_colors(&mut self, report: &NotifySegmentColors) {
         for (position, color) in report.positions() {
             if let Some(slot) = usize::try_from(position)
@@ -673,7 +676,6 @@ impl Device {
     }
 
     /// Records a colour the bridge set. A position not seen yet gets full brightness.
-    #[allow(dead_code)] // read by the zone lights in a later change
     pub fn assume_segment_rgb(&mut self, positions: std::ops::Range<u32>, r: u8, g: u8, b: u8) {
         self.update_segments(positions, |color| {
             let brightness = color.map_or(100, |c| c.brightness);
@@ -687,7 +689,6 @@ impl Device {
     }
 
     /// Records a brightness the bridge set. A position not seen yet is white.
-    #[allow(dead_code)] // read by the zone lights in a later change
     pub fn assume_segment_brightness(&mut self, positions: std::ops::Range<u32>, percent: u8) {
         self.update_segments(positions, |color| {
             let (r, g, b) = color.map_or((255, 255, 255), |c| (c.r, c.g, c.b));
@@ -716,14 +717,22 @@ impl Device {
         }
     }
 
-    #[allow(dead_code)] // read by the zone lights in a later change
-    pub fn desk_kelvin(&self) -> Option<u32> {
-        self.desk_kelvin
+    pub fn zone_kelvin(&self, slug: &str) -> Option<u32> {
+        self.zone_kelvin
+            .iter()
+            .find(|(known, _)| *known == slug)
+            .map(|(_, kelvin)| *kelvin)
     }
 
-    #[allow(dead_code)] // read by the zone lights in a later change
-    pub fn set_desk_kelvin(&mut self, kelvin: u32) {
-        self.desk_kelvin.replace(kelvin);
+    pub fn set_zone_kelvin(&mut self, slug: &'static str, kelvin: u32) {
+        match self
+            .zone_kelvin
+            .iter_mut()
+            .find(|(known, _)| *known == slug)
+        {
+            Some(entry) => entry.1 = kelvin,
+            None => self.zone_kelvin.push((slug, kelvin)),
+        }
     }
 
     pub fn set_gradient_state(&mut self, on: bool) {
@@ -891,9 +900,34 @@ impl Device {
         self.lan_device.is_some() || (self.has_iot_topic() && self.iot_api_supported())
     }
 
-    #[allow(dead_code)] // read by the zone lights in a later change
+    /// The zone lights of this model, empty when it has none
+    pub fn zone_lights(&self) -> &'static [ZoneLightSpec] {
+        resolve_quirk(&self.sku).map_or(&[], |quirk| quirk.zone_lights)
+    }
+
     pub fn supports_zone_lights(&self) -> bool {
-        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.zone_lights)
+        !self.zone_lights().is_empty()
+    }
+
+    pub fn zone_light(&self, slug: &str) -> Option<&'static ZoneLightSpec> {
+        self.zone_lights().iter().find(|zone| zone.slug == slug)
+    }
+
+    /// Whether the zone lights exist as entities: the model has them and
+    /// their frames can go out over LAN. The enumerator creates the lights
+    /// and the segment lights start disabled by this one test, so the two
+    /// must never be decided apart.
+    pub fn has_zone_light_entities(&self) -> bool {
+        self.supports_zone_lights() && self.lan_device.is_some()
+    }
+
+    /// Whether a zone light also switches the zone of the switch with this
+    /// instance name. Such a switch is kept, with the same unique_id, but
+    /// starts disabled on new installations.
+    pub fn zone_light_covers_switch(&self, instance: &str) -> bool {
+        self.has_zone_light_entities()
+            && crate::ble::ZoneToggle::from_instance(instance)
+                .is_some_and(|toggle| self.zone_lights().iter().any(|zone| zone.toggle == toggle))
     }
 
     pub fn energy_monitoring_poll_due(&self) -> bool {
@@ -961,6 +995,39 @@ impl Device {
         self.last_lan_device_status_update.replace(Utc::now());
         self.clear_scene_if_light_powered_off(self.compute_lan_device_state());
         changed
+    }
+
+    /// Records that a command turned the lamp on without a power frame (an
+    /// H2800 zone-on frame does that). The newest known status is kept, with
+    /// only `on` changed, and stamped now so that `device_state` returns it.
+    /// Nothing is made up for the main light: the status request that
+    /// follows the command replaces this.
+    ///
+    /// The cached IoT status is marked on as well, without a new time. The
+    /// lamp echoes the command over IoT before it reports its status, and
+    /// the echo re-stamps that cache: left at "off" it would be the newest
+    /// state until the status arrived.
+    pub fn assume_lamp_on(&mut self) {
+        if let Some(iot) = self.iot_device_status.as_mut() {
+            iot.on = true;
+        }
+        let status = match self.device_state() {
+            Some(newest) => LanDeviceStatus {
+                on: true,
+                brightness: newest.brightness,
+                color: newest.color,
+                color_temperature_kelvin: newest.kelvin,
+                mode: newest.mode,
+            },
+            None => LanDeviceStatus {
+                on: true,
+                brightness: 0,
+                color: DeviceColor::default(),
+                color_temperature_kelvin: 0,
+                mode: None,
+            },
+        };
+        self.set_lan_device_status(status);
     }
 
     pub fn set_iot_device_status(&mut self, status: LanDeviceStatus) {
@@ -2060,9 +2127,12 @@ mod test {
         device.assume_segment_brightness(15..40, 70);
         assert_eq!(device.segment_color(16), Some(c(70, 1, 2, 3)));
 
-        assert_eq!(device.desk_kelvin(), None);
-        device.set_desk_kelvin(2700);
-        assert_eq!(device.desk_kelvin(), Some(2700));
+        assert_eq!(device.zone_kelvin("desk"), None);
+        device.set_zone_kelvin("desk", 2700);
+        assert_eq!(device.zone_kelvin("desk"), Some(2700));
+        assert_eq!(device.zone_kelvin("wall"), None);
+        device.set_zone_kelvin("desk", 4000);
+        assert_eq!(device.zone_kelvin("desk"), Some(4000));
     }
 
     #[test]
@@ -2471,6 +2541,29 @@ mod test {
             color_temperature_kelvin: 0,
             mode,
         }
+    }
+
+    /// The lamp echoes a zone command over IoT before it reports its status.
+    /// The subscriber merge re-stamps the cached IoT status for that echo,
+    /// so the cache must not still say "off" after a command woke the lamp.
+    #[test]
+    fn an_iot_echo_after_a_wake_does_not_bring_back_off() {
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        let mut off = status_with_mode(Some(4));
+        off.on = false;
+        device.set_iot_device_status(off);
+
+        device.assume_lamp_on();
+        assert!(device.device_state().expect("assumed state").on);
+
+        // Mirror the merge for a packet with no onOff: the cache, re-stamped
+        let cached = device.iot_device_status.clone().expect("cached status");
+        device.set_iot_device_status(cached);
+        device.last_iot_device_status_update = Some(Utc::now() + chrono::Duration::seconds(5));
+
+        let state = device.device_state().expect("iot state");
+        assert_eq!(state.source, "AWS IoT API");
+        assert!(state.on);
     }
 
     /// Regression guard for the mode field itself: a `mode` learned from an
