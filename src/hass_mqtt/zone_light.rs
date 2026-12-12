@@ -19,6 +19,37 @@ use anyhow::{bail, Context};
 use async_trait::async_trait;
 use mosquitto_rs::router::{Params, Payload, State};
 use serde_json::{json, Value};
+use std::time::Duration;
+
+/// How long after a white zone change a scene that it ended is started
+/// again. The lamp needs a moment to settle after the change.
+pub const ZONE_SCENE_RESTORE_DELAY: Duration = Duration::from_secs(1);
+
+/// The scene to start again after this command, if any. Only a change to a
+/// white zone qualifies: a scene does not animate it, so the change is not
+/// meant to replace the scene, but the lamp ends the scene all the same. A
+/// colour zone change is the user replacing the scene. `pending` is a restore
+/// already waiting, from an earlier command inside the delay, when the scene
+/// is already cleared.
+pub fn scene_to_restore(
+    zone: &ZoneLightSpec,
+    plan: &ZoneLightPlan,
+    active: Option<&str>,
+    pending: Option<&str>,
+) -> Option<String> {
+    if !matches!(zone.kind, ZoneLightKind::White { .. }) {
+        return None;
+    }
+    if plan.ends_scene() {
+        return active.or(pending).map(str::to_string);
+    }
+    // Switching the white zone on or off leaves a running scene alone, and
+    // must not give up a restart that is already waiting either
+    match active {
+        Some(_) => None,
+        None => pending.map(str::to_string),
+    }
+}
 
 /// The JSON payload Home Assistant sends to a zone light.
 #[derive(serde::Deserialize, Debug)]
@@ -288,16 +319,28 @@ pub async fn mqtt_zone_light_command(
         device.device_state().map(|s| s.on),
         device.zone_state.get(zone_spec.toggle),
     )?;
+    let restore = scene_to_restore(
+        zone_spec,
+        &plan,
+        device.active_scene_name(),
+        device.pending_scene_restore(ZONE_SCENE_RESTORE_DELAY),
+    );
     state
         .device_send_zone_light(&device, zone_spec, &plan)
         .await?;
 
     // The lamp does not say what it now shows, so ask it, after the last of
     // a burst of changes
-    let count = state
-        .device_mut(&device.sku, &device.id)
-        .await
-        .note_mode_change();
+    let count = {
+        let mut canonical = state.device_mut(&device.sku, &device.id).await;
+        if let Some(scene) = &restore {
+            canonical.set_pending_scene_restore(scene, coordinator.generation());
+        }
+        canonical.note_mode_change()
+    };
+    if restore.is_some() {
+        state.restore_scene_after_zone_change(&device.id, coordinator.generation());
+    }
     if let Err(err) = state.notify_of_state_change(&device.id).await {
         log::warn!("Publishing the state of {device} after a zone light command: {err:#}");
     }
@@ -403,6 +446,46 @@ mod tests {
         assert_eq!(toggles, ZoneToggle::ALL);
         assert_eq!(device.zone_light("kitchen"), None);
         assert_eq!(device.zone_light("3"), None);
+    }
+
+    #[test]
+    fn only_a_white_zone_change_that_ends_a_known_scene_restores_it() {
+        let change = ZoneLightPlan {
+            brightness: Some(20),
+            ..Default::default()
+        };
+        let switch = ZoneLightPlan {
+            toggles: vec![(ZoneToggle::Desk, false)],
+            ..Default::default()
+        };
+        let desk = zone("desk");
+        let restore = |zone, plan: &ZoneLightPlan, active, pending| {
+            scene_to_restore(zone, plan, active, pending)
+        };
+        assert_eq!(
+            restore(desk, &change, Some("Aurora"), None).as_deref(),
+            Some("Aurora")
+        );
+        // A second change inside the delay: the scene is already cleared
+        assert_eq!(
+            restore(desk, &change, None, Some("Aurora")).as_deref(),
+            Some("Aurora")
+        );
+        assert_eq!(
+            restore(desk, &change, Some("Sunset"), Some("Aurora")).as_deref(),
+            Some("Sunset")
+        );
+        assert_eq!(restore(desk, &switch, Some("Aurora"), None), None);
+        // The desk switched inside the delay keeps the waiting restart
+        assert_eq!(
+            restore(desk, &switch, None, Some("Aurora")).as_deref(),
+            Some("Aurora")
+        );
+        assert_eq!(restore(desk, &switch, None, None), None);
+        assert_eq!(restore(zone("wall"), &switch, None, Some("Aurora")), None);
+        // A colour zone: the user is replacing the scene
+        assert_eq!(restore(zone("wall"), &change, Some("Aurora"), None), None);
+        assert_eq!(restore(desk, &change, None, None), None);
     }
 
     #[test]

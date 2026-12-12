@@ -309,6 +309,10 @@ pub struct Device {
     reported_light_mode: Option<LightModeReport>,
     /// When the bridge last set or cleared the scene itself
     scene_commanded: Option<Instant>,
+    /// A scene to start again, when that was decided, and the control
+    /// generation of the command that decided it. See
+    /// `State::restore_scene_after_zone_change`.
+    pending_scene_restore: Option<(String, Instant, u64)>,
 
     /// Sensitivity applied the next time a `Music:` effect is selected.
     ///
@@ -1133,7 +1137,7 @@ impl Device {
             brightness: status.brightness,
             color: status.color,
             kelvin: status.color_temperature_kelvin,
-            scene: self.active_scene.clone(),
+            scene: self.shown_scene_name().map(str::to_string),
             mode: status.mode,
             mode_updated: status.mode.and(self.last_iot_mode_update),
             source: "AWS IoT API",
@@ -1164,7 +1168,7 @@ impl Device {
             brightness: status.brightness,
             color: status.color,
             kelvin: status.color_temperature_kelvin,
-            scene: self.active_scene.clone(),
+            scene: self.shown_scene_name().map(str::to_string),
             mode,
             mode_updated,
             source: "LAN API",
@@ -1242,7 +1246,7 @@ impl Device {
             brightness,
             color,
             kelvin,
-            scene: self.active_scene.clone(),
+            scene: self.shown_scene_name().map(str::to_string),
             mode,
             mode_updated,
             source: "PLATFORM API",
@@ -1311,6 +1315,50 @@ impl Device {
         self.active_scene.as_deref()
     }
 
+    /// The scene name to publish: the active scene, or else a scene that is
+    /// about to be started again, so that Home Assistant does not see the
+    /// scene end for the moment in between. Logic must use
+    /// `active_scene_name`.
+    pub fn shown_scene_name(&self) -> Option<&str> {
+        self.active_scene_name().or_else(|| {
+            self.pending_scene_restore(3 * crate::hass_mqtt::zone_light::ZONE_SCENE_RESTORE_DELAY)
+        })
+    }
+
+    /// The name of the scene to start again, while it is younger than
+    /// `max_age`. A second zone command inside the delay finds the scene
+    /// here; an old leftover is never returned.
+    pub fn pending_scene_restore(&self, max_age: Duration) -> Option<&str> {
+        self.pending_scene_restore
+            .as_ref()
+            .filter(|(_, at, _)| at.elapsed() < max_age)
+            .map(|(name, _, _)| name.as_str())
+    }
+
+    /// `generation` is the control generation of the command that sets it,
+    /// whose restore task owns the value
+    pub fn set_pending_scene_restore(&mut self, scene: &str, generation: u64) {
+        self.pending_scene_restore = Some((scene.to_string(), Instant::now(), generation));
+    }
+
+    /// Drops the pending restore if the task of `generation` owns it. A later
+    /// command that chained from it has set its own and keeps it.
+    pub fn withdraw_pending_scene_restore(&mut self, generation: u64) -> bool {
+        let owned = self
+            .pending_scene_restore
+            .as_ref()
+            .is_some_and(|(_, _, owner)| *owner == generation);
+        if owned {
+            self.pending_scene_restore = None;
+        }
+        owned
+    }
+
+    /// Removes and returns it, whatever its age
+    pub fn take_pending_scene_restore(&mut self) -> Option<String> {
+        self.pending_scene_restore.take().map(|(name, _, _)| name)
+    }
+
     /// Returns the full cached scene catalog metadata, if available
     pub fn scene_catalog_cache(&self) -> Option<&SceneCatalogCache> {
         self.scene_catalog_cache.as_ref()
@@ -1338,6 +1386,7 @@ impl Device {
         self.scene_from_report = false;
         self.reported_light_mode = None;
         self.scene_commanded = Some(Instant::now());
+        self.pending_scene_restore = None;
     }
 
     /// Stores which scene each reported code stands for, and names the scene
@@ -1456,6 +1505,7 @@ impl Device {
         let is_light_off = source_state.map(|s| s.light_on.unwrap_or(s.on)) == Some(false);
         if is_light_off {
             self.active_scene.take();
+            self.pending_scene_restore = None;
             self.scene_from_report = false;
             // A light goes on reporting its last scene while it is off
             self.reported_light_mode.take();
@@ -2274,6 +2324,66 @@ mod test {
 
         let device = Device::new("H6127", "ce");
         assert_eq!(device.name(), "H6127_CE");
+    }
+
+    #[test]
+    fn a_pending_restore_ends_with_any_scene_change_and_with_age() {
+        let fresh = Duration::from_secs(2);
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_pending_scene_restore("Aurora", 1);
+        assert_eq!(device.pending_scene_restore(fresh), Some("Aurora"));
+        assert_eq!(
+            device.pending_scene_restore(Duration::ZERO),
+            None,
+            "too old to chain from"
+        );
+        assert_eq!(
+            device.take_pending_scene_restore().as_deref(),
+            Some("Aurora"),
+            "age does not matter here"
+        );
+        assert_eq!(device.take_pending_scene_restore(), None);
+
+        device.set_pending_scene_restore("Aurora", 1);
+        device.set_active_scene(None);
+        assert_eq!(device.pending_scene_restore(fresh), None);
+        device.set_pending_scene_restore("Aurora", 1);
+        device.set_active_scene(Some("Sunset"));
+        assert_eq!(device.take_pending_scene_restore(), None);
+    }
+
+    #[test]
+    fn a_pending_restore_keeps_the_scene_name_shown() {
+        use crate::hass_mqtt::zone_light::ZONE_SCENE_RESTORE_DELAY;
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_lan_device_status(LanDeviceStatus {
+            on: true,
+            brightness: 50,
+            color: DeviceColor::default(),
+            color_temperature_kelvin: 0,
+            mode: None,
+        });
+        assert_eq!(device.device_state().unwrap().scene, None);
+
+        device.set_pending_scene_restore("Aurora", 1);
+        assert_eq!(
+            device.device_state().unwrap().scene.as_deref(),
+            Some("Aurora")
+        );
+        assert_eq!(device.shown_scene_name(), Some("Aurora"));
+        assert_eq!(device.active_scene_name(), None, "logic sees the truth");
+
+        // Old enough that the restore must have been given up
+        device.pending_scene_restore = Some((
+            "Aurora".to_string(),
+            Instant::now() - 4 * ZONE_SCENE_RESTORE_DELAY,
+            1,
+        ));
+        assert_eq!(device.device_state().unwrap().scene, None);
+
+        device.set_pending_scene_restore("Aurora", 1);
+        device.take_pending_scene_restore();
+        assert_eq!(device.device_state().unwrap().scene, None);
     }
 
     #[test]
