@@ -305,7 +305,7 @@ const SPOTLIGHT: &str = "mdi:lightbulb-spot";
 /// mode is driven by a raw frame rather than an enumerable Platform-API
 /// capability. These devices get an extra "Video Mode" switch. Only SKUs whose
 /// frame has been captured and confirmed on hardware belong here.
-const VIDEO_MODE_SKUS: &[&str] = &["H6098"];
+const VIDEO_MODE_SKUS: &[&str] = &["H6054", "H6098"];
 
 /// True if this SKU should expose a camera "Video Mode" switch (see
 /// [`VIDEO_MODE_SKUS`]).
@@ -792,5 +792,12 @@ mod test {
         assert_eq!(quirk.default_segment_count, Some(16));
         assert!(quirk.zone_toggles);
         assert!(quirk.hardware_settings);
+    }
+
+    #[test]
+    fn video_mode_skus_include_h6054_and_h6098() {
+        assert!(sku_supports_video_mode("H6054"));
+        assert!(sku_supports_video_mode("H6098"));
+        assert!(!sku_supports_video_mode("H6001"));
     }
 }
