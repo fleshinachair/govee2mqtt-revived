@@ -1357,10 +1357,7 @@ async fn apply_light_command(
     let command: HassLightCommand = serde_json::from_str(payload)?;
     log::info!("Command for {device}: {payload}");
 
-    let followup =
-        (command.state != "OFF" && device.has_zone_light_entities()).then(|| (*device).clone());
-
-    run_light_command(state, &device, &command).await?;
+    let followup = run_light_command(state, &device, &command).await?;
 
     // Govee reports no status for a group, so what was last asked for stands
     // in for it. Without that, the light would stay "off" in Home Assistant
@@ -1377,7 +1374,9 @@ async fn run_light_command(
     state: &StateHandle,
     device: &Coordinator,
     command: &HassLightCommand,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<ServiceDevice>> {
+    let followup =
+        (command.state != "OFF" && device.has_zone_light_entities()).then(|| (**device).clone());
     let is_light = device.device_type() == DeviceType::Light;
 
     if command.state == "OFF" {
@@ -1471,7 +1470,7 @@ async fn run_light_command(
                     log::error!("While transitioning brightness: {err:#}");
                 }
             });
-            return Ok(());
+            return Ok(followup);
         }
         if transition.is_some() {
             log::debug!(
@@ -1498,7 +1497,7 @@ async fn run_light_command(
             // A Music effect can carry one RGB colour in the same Platform API
             // struct; its presence disables autoColor. Ordinary scenes still
             // ignore colour and temperature, as before. Brightness is okay.
-            return Ok(());
+            return Ok(followup);
         }
 
         if let Some(color) = &command.color {
@@ -1535,7 +1534,7 @@ async fn run_light_command(
         }
     }
 
-    Ok(())
+    Ok(followup)
 }
 
 #[derive(Deserialize)]
