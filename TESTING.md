@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the forty-first pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H2800 over the local network | Play a scene, then change the desk light's brightness or colour temperature | Whether the scene starts again about a second later, and whether switching the lamp off straight after leaves it off |
+
 New in the fortieth pre-release:
 
 | You have | Try | Tell us |

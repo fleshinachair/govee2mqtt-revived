@@ -15,7 +15,15 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: fortieth pre-release
+## Status: forty-first pre-release
+
+On 2026-12-12: merged fork PR 30 (infy1995; a scene restarts about a second
+after an H2800 desk light change). Open: wez#773 unread; weekly Watch Extended
+first run 2026-12-14.
+
+---
+
+## Earlier status: fortieth pre-release
 
 On 2026-12-12: merged fork PR 29 (infy1995, H2800 Ambient/Wall/Desk lights over
 LAN; existing switches and segment lights keep their IDs, disabled by default

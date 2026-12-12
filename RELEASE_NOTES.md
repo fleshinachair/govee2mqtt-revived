@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): fortieth pre-release
+# Govee to MQTT (Revived): forty-first pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,21 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the fortieth pre-release
+
+* **H2800: a scene keeps playing when you change the desk light.** A change to
+  the desk light ends a running scene, as it does in the Govee app, which made
+  the desk light hard to use during a scene. The bridge now starts the scene
+  again over the local network about a second after the last desk change, from
+  its beginning. Home Assistant keeps showing the scene name in that second.
+  Only the desk light does this. A colour zone change still replaces the scene,
+  and any other command in that second (the main light, a colour zone,
+  switching off) cancels the restart. Tried by its author on one H2800, in six
+  cases including two quick changes and switching off straight after; the
+  restart itself has no automated test. From
+  [infy1995](https://github.com/infy1995)
+  ([pull request 30](https://github.com/fleshinachair/govee2mqtt-revived/pull/30)).
 
 ## New since the thirty-ninth pre-release
 

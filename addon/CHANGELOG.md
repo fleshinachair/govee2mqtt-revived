@@ -1,5 +1,11 @@
 # Changelog
 
+## Forty-first pre-release
+
+- H2800: a scene starts again about a second after a desk light change (tried by its author on one lamp)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Fortieth pre-release
 
 - H2800: Ambient, Wall and Desk lights, over the local network (tried by its author on one lamp). Existing switches and segment lights keep their IDs; new installations start with them disabled
