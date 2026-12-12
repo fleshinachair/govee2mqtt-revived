@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-eighth pre-release
+# Govee to MQTT (Revived): thirty-ninth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,21 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-eighth pre-release
+
+* **A group made in the Govee app can be switched off again from its light
+  and from the web page.** Govee reports no status for a group, so its light
+  in Home Assistant and the tile on the web page always read "off", and their
+  toggle could only send "on". The bridge now keeps the last on or off it
+  sent a group and treats that as the group's state, so the toggle offers
+  "off" after "on". It follows only what this bridge sent: a change made in
+  the Govee app is not seen, and brightness and colour are not tracked (an
+  assumed brightness is full). The brightness slider on the web page stays
+  disabled for groups. Other devices are unchanged. **Not tried on a real
+  group**; the cause was found by reading the code after
+  [jknysz](https://github.com/jknysz) reported that the group's own power
+  switch worked while its light and tile did not (fork issue 25).
 
 ## New since the thirty-seventh pre-release
 

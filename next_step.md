@@ -15,7 +15,16 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-eighth pre-release
+## Status: thirty-ninth pre-release
+
+On 2026-12-12: groups made in the Govee app get an assumed on/off (the last
+command sent) so their light and page tile can switch off again; untried on a
+real group. Fork PR 29 (infy1995, H2800 zone lights) under review. Open:
+wez#773 unread.
+
+---
+
+## Earlier status: thirty-eighth pre-release
 
 On 2026-12-12: merged fork PR 28 (Locoxella, H6054 Video Mode frame) and PR 23
 (infy1995, H2800 per-segment colours, groundwork for zone lights that must

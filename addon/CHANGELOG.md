@@ -1,5 +1,11 @@
 # Changelog
 
+## Thirty-ninth pre-release
+
+- Groups made in the Govee app can be switched off again from their light and the web page (not tried on a real group)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-eighth pre-release
 
 - H6054: the Video Mode switch returns the light bars to camera tracking (tried by its author on one lamp)

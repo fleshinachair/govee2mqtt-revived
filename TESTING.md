@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-ninth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A group made in the Govee app | Turn it on from its light in Home Assistant, then use the light's toggle, and the tile on the web page | Whether "off" now works from both. If not, use Report a problem on the web page |
+
 New in the thirty-eighth pre-release:
 
 | You have | Try | Tell us |
