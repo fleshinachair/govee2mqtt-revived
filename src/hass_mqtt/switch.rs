@@ -20,6 +20,10 @@ pub struct SwitchConfig {
     pub base: EntityConfig,
     pub command_topic: crate::hass_mqtt::command_routes::CommandTopic,
     pub state_topic: String,
+    /// `Some(false)` makes Home Assistant add the entity disabled. Only new
+    /// entities are affected: ones the user already has keep their state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_by_default: Option<bool>,
 }
 
 impl SwitchConfig {
@@ -49,6 +53,11 @@ impl SwitchConfig {
             },
             command_topic,
             state_topic,
+            // A zone light covers this zone; the switch stays for automations
+            // that use it, but new installations start without it
+            enabled_by_default: device
+                .zone_light_covers_switch(&instance.instance)
+                .then_some(false),
         })
     }
 
@@ -367,6 +376,58 @@ mod test {
 
     fn test_device() -> ServiceDevice {
         ServiceDevice::new(SKU, DEVICE_ID)
+    }
+
+    /// The zone switches stay, with the same unique_id, but start disabled
+    /// on new installations where a zone light covers their zone
+    #[tokio::test]
+    async fn zone_switches_start_disabled_where_zone_lights_exist() {
+        let json = |sku: &'static str, with_lan: bool, instance: &'static str| async move {
+            let mut device = ServiceDevice::new(sku, DEVICE_ID);
+            if with_lan {
+                device.set_lan_device(crate::lan_api::LanDevice {
+                    ip: "127.0.0.1".parse().unwrap(),
+                    device: DEVICE_ID.to_string(),
+                    sku: sku.to_string(),
+                    ble_version_hard: String::new(),
+                    ble_version_soft: String::new(),
+                    wifi_version_hard: String::new(),
+                    wifi_version_soft: String::new(),
+                });
+            }
+            serde_json::to_value(
+                SwitchConfig::for_device(&device, &DeviceCapability::synthetic_toggle(instance))
+                    .await
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        for instance in [
+            "ambientLightToggle",
+            "wallWashingLightToggle",
+            "deskLightToggle",
+        ] {
+            let config = json("H2800", true, instance).await;
+            assert_eq!(config["enabled_by_default"], false, "{instance}");
+            assert_eq!(
+                config["unique_id"],
+                format!("gv2mqtt-AABBCCDDEEFF1122-{instance}"),
+                "{instance}"
+            );
+        }
+        // No zone light covers the gradient, and without LAN there are none
+        assert!(json("H2800", true, "gradientToggle")
+            .await
+            .get("enabled_by_default")
+            .is_none());
+        assert!(json("H2800", false, "deskLightToggle")
+            .await
+            .get("enabled_by_default")
+            .is_none());
+        assert!(json("H2800", true, "powerSwitch")
+            .await
+            .get("enabled_by_default")
+            .is_none());
     }
 
     #[tokio::test]

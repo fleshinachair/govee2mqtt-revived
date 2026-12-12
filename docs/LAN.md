@@ -125,6 +125,10 @@ installations, because the zone lights cover the same lamp. Enable them in Home
 Assistant if you want them. An installation that already has them keeps them as
 they are.
 
+The Ambient, Wall and Desk switches stay, with the same IDs, so automations
+that use them keep working. On new installations they also start disabled,
+because the zone lights switch the same zones.
+
 A colour or brightness change ends a running scene. Switching a light on or
 off does not. The colour temperature of the desk light is shown only after the
 bridge has set it, because the lamp does not report it. A change made in the
