@@ -1,5 +1,12 @@
 # Changelog
 
+## Thirty-eighth pre-release
+
+- H6054: the Video Mode switch returns the light bars to camera tracking (tried by its author on one lamp)
+- H2800: the lamp's per-segment colours are read (groundwork, nothing new to see yet)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-seventh pre-release
 
 - H2800: power-off memory, ambient brightness preference, One-Tap Adjust, button indicator and motion sensor settings in Home Assistant (tried by its author on one lamp)

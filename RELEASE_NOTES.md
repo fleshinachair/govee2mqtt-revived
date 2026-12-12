@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-seventh pre-release
+# Govee to MQTT (Revived): thirty-eighth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,22 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-seventh pre-release
+
+* **H6054: a Video Mode switch that works.** Govee's cloud refuses the
+  usual screen-sync command for this camera light bar, and the frame the
+  bridge used for the H6098 leaves the H6054 on a static colour. The H6054 now
+  gets its own frame, captured from the Govee app, and the "Video Mode" switch
+  puts it back on camera tracking, including from a music effect. Tried by its
+  author on one H6054. From [Locoxella](https://github.com/Locoxella)
+  ([pull request 28](https://github.com/fleshinachair/govee2mqtt-revived/pull/28)).
+* **H2800: the colour of each light position is now read from the lamp's
+  status reports.** Nothing is shown in Home Assistant yet; it is groundwork
+  for zone lights that follow the colours set in the Govee app, which will keep
+  the existing zone switches and their IDs. Decoded from frames captured on a
+  real lamp. From [infy1995](https://github.com/infy1995)
+  ([pull request 23](https://github.com/fleshinachair/govee2mqtt-revived/pull/23)).
 
 ## New since the thirty-sixth pre-release
 

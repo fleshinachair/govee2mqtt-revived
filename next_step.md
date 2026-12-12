@@ -15,7 +15,15 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-seventh pre-release
+## Status: thirty-eighth pre-release
+
+On 2026-12-12: merged fork PR 28 (Locoxella, H6054 Video Mode frame) and PR 23
+(infy1995, H2800 per-segment colours, groundwork for zone lights that must
+keep the existing zone switch IDs). Open: fork #25; wez#773 unread.
+
+---
+
+## Earlier status: thirty-seventh pre-release
 
 On 2026-12-11: merged fork PR 18 by wi1k1n (H2800 hardware settings and motion
 controls; its IoT merge now skips re-stamping the cached light state for

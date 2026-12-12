@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the thirty-eighth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H6054 | Start a music effect, then turn on the "Video Mode" switch | Whether the bars go back to following the screen |
+| H2800 | Use it as before | Whether anything changed. Nothing should; this is groundwork |
+
 New in the thirty-seventh pre-release:
 
 | You have | Try | Tell us |
