@@ -1,7 +1,8 @@
 use crate::ble::{
     ButtonIndicatorConfig, H2800RadarConfig, LightModeReport, NotifyElementState,
     NotifyEnergyMonitoring, NotifyHumidifierNightlightParams, NotifyKettleBaseStatus,
-    NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifyZoneState, ZoneToggle,
+    NotifyKettleHeatingState, NotifyKettleKeepWarm, NotifySegmentColors, NotifyZoneState,
+    SegmentColor, ZoneToggle,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -28,6 +29,10 @@ const SCENE_COMMAND_SETTLE: Duration = Duration::from_secs(2);
 /// The mode a light reports (`aa 05 15`) while it shows a solid colour or
 /// colour temperature. Seen on the H2800, H607C and H7020.
 const SOLID_COLOUR_MODE: u8 = 0x15;
+
+/// How many positions the zone lights cover: ambient 0..8, wall 8..16 and
+/// the desk at 16.
+pub const ZONE_LIGHT_POSITIONS: usize = 17;
 
 /// Devices the user asks us not to control over AWS IoT, listed by model
 /// (such as H6159) or device ID, separated by commas. Some older lights
@@ -254,6 +259,12 @@ pub struct Device {
     /// Last reported or written hardware settings (power-off memory, ambient
     /// calibration, button indicator, and radar schedule)
     pub hardware_settings: HardwareSettingsState,
+    /// Last known colour of each zone light position (`aa a5` reports, or what
+    /// the bridge itself last set)
+    segment_colors: [Option<SegmentColor>; ZONE_LIGHT_POSITIONS],
+    /// Colour temperature last set on the desk light, which the lamp never reports
+    #[allow(dead_code)] // read by the zone lights in a later change
+    desk_kelvin: Option<u32>,
     pub target_humidity_percent: Option<u8>,
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -641,6 +652,77 @@ impl Device {
         self.zone_state_confirmed = false;
     }
 
+    #[allow(dead_code)] // read by the zone lights in a later change
+    pub fn segment_color(&self, position: u32) -> Option<SegmentColor> {
+        *self.segment_colors.get(usize::try_from(position).ok()?)?
+    }
+
+    /// Stores a status page. Positions past the zone lights are dropped.
+    pub fn set_segment_colors(&mut self, report: &NotifySegmentColors) {
+        for (position, color) in report.positions() {
+            if let Some(slot) = usize::try_from(position)
+                .ok()
+                .and_then(|index| self.segment_colors.get_mut(index))
+            {
+                *slot = Some(color);
+            }
+        }
+    }
+
+    /// Records a colour the bridge set. A position not seen yet gets full brightness.
+    #[allow(dead_code)] // read by the zone lights in a later change
+    pub fn assume_segment_rgb(&mut self, positions: std::ops::Range<u32>, r: u8, g: u8, b: u8) {
+        self.update_segments(positions, |color| {
+            let brightness = color.map_or(100, |c| c.brightness);
+            SegmentColor {
+                brightness,
+                r,
+                g,
+                b,
+            }
+        });
+    }
+
+    /// Records a brightness the bridge set. A position not seen yet is white.
+    #[allow(dead_code)] // read by the zone lights in a later change
+    pub fn assume_segment_brightness(&mut self, positions: std::ops::Range<u32>, percent: u8) {
+        self.update_segments(positions, |color| {
+            let (r, g, b) = color.map_or((255, 255, 255), |c| (c.r, c.g, c.b));
+            SegmentColor {
+                brightness: percent,
+                r,
+                g,
+                b,
+            }
+        });
+    }
+
+    fn update_segments(
+        &mut self,
+        positions: std::ops::Range<u32>,
+        update: impl Fn(Option<SegmentColor>) -> SegmentColor,
+    ) {
+        let end = positions.end.min(ZONE_LIGHT_POSITIONS as u32);
+        for position in positions.start..end {
+            if let Some(slot) = usize::try_from(position)
+                .ok()
+                .and_then(|index| self.segment_colors.get_mut(index))
+            {
+                *slot = Some(update(*slot));
+            }
+        }
+    }
+
+    #[allow(dead_code)] // read by the zone lights in a later change
+    pub fn desk_kelvin(&self) -> Option<u32> {
+        self.desk_kelvin
+    }
+
+    #[allow(dead_code)] // read by the zone lights in a later change
+    pub fn set_desk_kelvin(&mut self, kelvin: u32) {
+        self.desk_kelvin.replace(kelvin);
+    }
+
     pub fn set_gradient_state(&mut self, on: bool) {
         self.gradient_state.replace(on);
         self.gradient_state_confirmed = false;
@@ -804,6 +886,11 @@ impl Device {
     /// is listed in `GOVEE_NO_IOT_CONTROL`.
     pub fn pt_real_writable(&self) -> bool {
         self.lan_device.is_some() || (self.has_iot_topic() && self.iot_api_supported())
+    }
+
+    #[allow(dead_code)] // read by the zone lights in a later change
+    pub fn supports_zone_lights(&self) -> bool {
+        resolve_quirk(&self.sku).is_some_and(|quirk| quirk.zone_lights)
     }
 
     pub fn energy_monitoring_poll_due(&self) -> bool {
@@ -1870,6 +1957,47 @@ mod test {
     }
 
     use super::*;
+
+    #[test]
+    fn segment_colours_are_kept_per_position() {
+        use crate::ble::{NotifySegmentColors, SegmentColor};
+        let c = |brightness, r, g, b| SegmentColor {
+            brightness,
+            r,
+            g,
+            b,
+        };
+        let mut device = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
+        assert!(device.supports_zone_lights());
+        assert!(!Device::new("H6061", "AA:BB:CC:DD:EE:FF:42:2B").supports_zone_lights());
+        assert_eq!(device.segment_color(0), None);
+
+        device.set_segment_colors(&NotifySegmentColors {
+            page: 5,
+            segments: [c(40, 1, 2, 3), c(0, 0, 0, 0), c(0, 0, 0, 0), c(0, 0, 0, 0)],
+        });
+        assert_eq!(device.segment_color(16), Some(c(40, 1, 2, 3)));
+        assert_eq!(
+            device.segment_color(17),
+            None,
+            "page 5 has one real position"
+        );
+        assert_eq!(device.segment_color(4_000_000_000), None);
+
+        device.assume_segment_rgb(8..16, 9, 8, 7);
+        assert_eq!(device.segment_color(8), Some(c(100, 9, 8, 7)));
+        device.assume_segment_brightness(8..16, 30);
+        assert_eq!(device.segment_color(15), Some(c(30, 9, 8, 7)));
+        device.assume_segment_brightness(0..8, 55);
+        assert_eq!(device.segment_color(0), Some(c(55, 255, 255, 255)));
+        // A range that runs past the end changes what exists and nothing else
+        device.assume_segment_brightness(15..40, 70);
+        assert_eq!(device.segment_color(16), Some(c(70, 1, 2, 3)));
+
+        assert_eq!(device.desk_kelvin(), None);
+        device.set_desk_kelvin(2700);
+        assert_eq!(device.desk_kelvin(), Some(2700));
+    }
 
     #[test]
     fn energy_counter_resets() {

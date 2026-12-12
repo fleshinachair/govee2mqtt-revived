@@ -514,6 +514,45 @@ impl PacketManager {
             },
         ));
 
+        // Per-segment colour status (`aa a5 <page> <4 x (brightness r g b)> <xor>`),
+        // captured from an H2800. Page 1 holds positions 0-3, page 5 holds 16-19.
+        // The bridge never sends this frame, so there is no encoder.
+        all_codecs.push(PacketCodec::new(
+            &["H2800"],
+            |_: &NotifySegmentColors| -> anyhow::Result<Vec<u8>> {
+                anyhow::bail!("NotifySegmentColors::encode is not implemented")
+            },
+            |data| {
+                if data.len() != 20 {
+                    anyhow::bail!("unexpected frame length for NotifySegmentColors");
+                }
+                let (checksum, body) = data
+                    .split_last()
+                    .ok_or_else(|| anyhow!("empty NotifySegmentColors frame"))?;
+                if calculate_checksum(body) != *checksum {
+                    anyhow::bail!("bad checksum for NotifySegmentColors");
+                }
+                let [0xaa, 0xa5, page @ 1..=5, colors @ ..] = body else {
+                    anyhow::bail!("unexpected bytes for NotifySegmentColors");
+                };
+                let mut segments = [SegmentColor::default(); 4];
+                for (slot, [brightness, r, g, b]) in
+                    segments.iter_mut().zip(colors.as_chunks::<4>().0)
+                {
+                    *slot = SegmentColor {
+                        brightness: *brightness,
+                        r: *r,
+                        g: *g,
+                        b: *b,
+                    };
+                }
+                Ok(GoveeBlePacket::NotifySegmentColors(NotifySegmentColors {
+                    page: *page,
+                    segments,
+                }))
+            },
+        ));
+
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
             all_codecs: all_codecs.into_iter().map(Arc::new).collect(),
@@ -1530,6 +1569,38 @@ pub fn settings_change_ack_readback_query(data: &[u8]) -> Option<Base64HexBytes>
     }
 }
 
+/// The colour of one segment, as reported by `aa a5`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SegmentColor {
+    pub brightness: u8,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// One page of per-segment colours (`aa a5 <page> <4 x (brightness r g b)>`).
+/// The H2800 reports 17 positions in five pages of four; unused slots read
+/// as zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotifySegmentColors {
+    pub page: u8,
+    pub segments: [SegmentColor; 4],
+}
+
+impl NotifySegmentColors {
+    /// 0-based positions: page 1 holds 0..4, page 5 holds 16..20.
+    /// Page 0 yields nothing (`checked_sub`, the fields are public).
+    pub fn positions(&self) -> impl Iterator<Item = (u32, SegmentColor)> + '_ {
+        self.page.checked_sub(1).into_iter().flat_map(move |page| {
+            let first = u32::from(page) * 4;
+            self.segments
+                .iter()
+                .zip(first..)
+                .map(|(color, position)| (position, *color))
+        })
+    }
+}
+
 /// Electrical readings reported by smart plugs with energy monitoring,
 /// such as the H5086, as part of their IoT status.
 /// The plug doesn't always fill in the checksum, but the packet
@@ -1600,6 +1671,7 @@ pub enum GoveeBlePacket {
     NotifyButtonIndicator(NotifyButtonIndicator),
     SetH2800RadarConfig(SetH2800RadarConfig),
     NotifyH2800RadarConfig(NotifyH2800RadarConfig),
+    NotifySegmentColors(NotifySegmentColors),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -3468,5 +3540,131 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
             settings_change_ack_readback_query(query_h2800_radar_config().as_bytes()).is_none()
         );
         assert!(settings_change_ack_readback_query(&[0xa3, 0x5e, 0x01]).is_none());
+    }
+
+    #[test]
+    fn h2800_segment_colour_pages_decode() {
+        let c = |brightness, r, g, b| SegmentColor {
+            brightness,
+            r,
+            g,
+            b,
+        };
+        // Captured from an H2800: position 0 at 30 %, the rest red at 100 %
+        assert_eq!(
+            decode_base64("H2800", "qqUBHv8AAGT/AABk/wAAZP8AAHQ="),
+            GoveeBlePacket::NotifySegmentColors(NotifySegmentColors {
+                page: 1,
+                segments: [
+                    c(30, 255, 0, 0),
+                    c(100, 255, 0, 0),
+                    c(100, 255, 0, 0),
+                    c(100, 255, 0, 0)
+                ],
+            })
+        );
+        // Page 4: position 15 is blue
+        let page4 = NotifySegmentColors {
+            page: 4,
+            segments: [
+                c(100, 255, 0, 0),
+                c(100, 255, 0, 0),
+                c(100, 255, 0, 0),
+                c(100, 0, 0, 255),
+            ],
+        };
+        assert_eq!(
+            decode_base64("H2800", "qqUEZP8AAGT/AABk/wAAZAAA/ws="),
+            GoveeBlePacket::NotifySegmentColors(page4.clone())
+        );
+        assert_eq!(
+            page4.positions().map(|(n, _)| n).collect::<Vec<_>>(),
+            [12, 13, 14, 15]
+        );
+        // Page 5: position 16 and three unused slots
+        let GoveeBlePacket::NotifySegmentColors(page5) =
+            decode_base64("H2800", "qqUFZP8AAAAAAAAAAAAAAAAAAJE=")
+        else {
+            panic!("page 5 must decode");
+        };
+        assert_eq!(page5.positions().next(), Some((16, c(100, 255, 0, 0))));
+    }
+
+    #[test]
+    fn bad_segment_colour_pages_stay_generic() {
+        // Full frames with a valid checksum: only the page byte differs
+        let page_frame = |page: u8| {
+            let mut frame = vec![0xaa, 0xa5, page, 100, 255, 0, 0];
+            frame.resize(19, 0);
+            frame.push(calculate_checksum(&frame));
+            Base64HexBytes(HexBytes(frame))
+        };
+        for page in [1u8, 5] {
+            assert!(matches!(
+                page_frame(page).decode_for_sku("H2800"),
+                GoveeBlePacket::NotifySegmentColors(_)
+            ));
+        }
+        for page in [0u8, 6, 0xff] {
+            assert!(matches!(
+                page_frame(page).decode_for_sku("H2800"),
+                GoveeBlePacket::Generic(_)
+            ));
+        }
+        // 19 bytes: no checksum byte
+        assert!(matches!(
+            Base64HexBytes(HexBytes(vec![
+                0xaa, 0xa5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]))
+            .decode_for_sku("H2800"),
+            GoveeBlePacket::Generic(_)
+        ));
+        // Only the H2800 is known to use this layout
+        assert!(matches!(
+            decode_base64("H6061", "qqUBHv8AAGT/AABk/wAAZP8AAHQ="),
+            GoveeBlePacket::Generic(_)
+        ));
+        // The captured page 1 with its checksum byte changed from 74 to 75
+        assert!(matches!(
+            decode_base64("H2800", "qqUBHv8AAGT/AABk/wAAZP8AAHU="),
+            GoveeBlePacket::Generic(_)
+        ));
+        let page0 = NotifySegmentColors {
+            page: 0,
+            segments: [SegmentColor::default(); 4],
+        };
+        assert_eq!(page0.positions().count(), 0);
+    }
+
+    /// The H2800 frames checked on a real lamp are what the H706 group
+    /// encoders build: positions 0-7 front, 8-15 wall, 16 desk.
+    #[test]
+    fn group_encoders_build_the_h2800_zone_frames() {
+        let wall: Vec<u32> = (8..16).collect();
+        let bytes = |frame: Base64HexBytes| frame.0 .0;
+        assert_eq!(
+            bytes(encode_group_rgb(&wall, 0x10, 0x20, 0x30).unwrap())[..16],
+            [0x33, 0x05, 0x15, 0x01, 0x10, 0x20, 0x30, 0, 0, 0, 0, 0, 0x00, 0xff, 0x00, 0x00]
+        );
+        assert_eq!(
+            bytes(encode_group_rgb(&wall, 0x10, 0x20, 0x30).unwrap()),
+            bytes(encode_segment_rgb(SegmentRgbLayout::Rgbic, &wall, 0x10, 0x20, 0x30).unwrap())
+        );
+        assert_eq!(
+            bytes(encode_group_brightness(&wall, 50).unwrap())[..8],
+            [0x33, 0x05, 0x15, 0x02, 50, 0x00, 0xff, 0x00]
+        );
+        assert_eq!(
+            bytes(encode_group_brightness(&[16], 20).unwrap())[..8],
+            [0x33, 0x05, 0x15, 0x02, 20, 0x00, 0x00, 0x01]
+        );
+        assert_eq!(
+            bytes(encode_group_white(&[16], 2700).unwrap())[..15],
+            [0x33, 0x05, 0x15, 0x01, 0, 0, 0, 0x0a, 0x8c, 0xff, 0xa3, 0x41, 0x00, 0x00, 0x01]
+        );
+        assert_eq!(
+            bytes(encode_group_white(&[16], 6500).unwrap())[7..15],
+            [0x19, 0x64, 0xff, 0xf9, 0xfb, 0x00, 0x00, 0x01]
+        );
     }
 }
