@@ -1,5 +1,11 @@
 # Changelog
 
+## Fortieth pre-release
+
+- H2800: Ambient, Wall and Desk lights, over the local network (tried by its author on one lamp). Existing switches and segment lights keep their IDs; new installations start with them disabled
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Thirty-ninth pre-release
 
 - Groups made in the Govee app can be switched off again from their light and the web page (not tried on a real group)

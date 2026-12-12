@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): thirty-ninth pre-release
+# Govee to MQTT (Revived): fortieth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,30 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the thirty-ninth pre-release
+
+* **H2800: Ambient, Wall and Desk lights.** The three light sources the Govee
+  app controls separately each get their own light in Home Assistant. Ambient
+  and Wall take a colour and a brightness; Desk takes a colour temperature
+  (2700 to 6500 K) and a brightness. One command from Home Assistant is one
+  packet to the lamp, and switching a light on while the lamp is off wakes it
+  with only that light lit. A colour or brightness change ends a running scene;
+  switching a light on or off does not. They are sent over the local network
+  only, so a lamp known only through the cloud does not get them, and a lamp
+  already announced through the cloud gets them after the next restart of the
+  bridge. The lamp does not say what a command did, so the bridge assumes the
+  result and asks for its status afterwards; a change made in the Govee app can
+  take a while to show, and the desk light's colour temperature shows only
+  once the bridge has set it.
+  **Nothing is removed and no ID changes.** The Ambient, Wall and Desk
+  switches and the 16 segment lights stay. On a **new** installation they start
+  disabled, since the zone lights cover the same lamp, and can be enabled in the
+  entity settings. An installation that already has them keeps them as they are.
+  How the zones are laid out is a table in the device list, so another lamp with
+  separate light sources needs a table entry, not new code. Tried by its author
+  on one H2800. From [infy1995](https://github.com/infy1995)
+  ([pull request 29](https://github.com/fleshinachair/govee2mqtt-revived/pull/29)).
 
 ## New since the thirty-eighth pre-release
 

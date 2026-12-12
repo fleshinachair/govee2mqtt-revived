@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the fortieth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| H2800 reached over the local network | Change the colour, brightness and on/off of Ambient, Wall and Desk from Home Assistant, then change them in the Govee app | Whether the lamp and Home Assistant agree, and whether your old zone switches and segment lights still work |
+| A group made in the Govee app | Switch it on from its light, then off again from the same toggle | Whether "off" works |
+
 New in the thirty-ninth pre-release:
 
 | You have | Try | Tell us |

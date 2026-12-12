@@ -15,7 +15,17 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 ---
 
-## Status: thirty-ninth pre-release
+## Status: fortieth pre-release
+
+On 2026-12-12: merged fork PR 29 (infy1995, H2800 Ambient/Wall/Desk lights over
+LAN; existing switches and segment lights keep their IDs, disabled by default
+only on new installations). The merge was resolved by hand in `hass.rs`: their
+`apply_light_command` wraps our `run_light_command`, which keeps the assumed
+on/off of groups. Open: wez#773 unread.
+
+---
+
+## Earlier status: thirty-ninth pre-release
 
 On 2026-12-12: groups made in the Govee app get an assumed on/off (the last
 command sent) so their light and page tile can switch off again; untried on a
