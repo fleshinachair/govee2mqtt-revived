@@ -921,6 +921,15 @@ impl Device {
         self.supports_zone_lights() && self.lan_device.is_some()
     }
 
+    /// Whether a zone light also switches the zone of the switch with this
+    /// instance name. Such a switch is kept, with the same unique_id, but
+    /// starts disabled on new installations.
+    pub fn zone_light_covers_switch(&self, instance: &str) -> bool {
+        self.has_zone_light_entities()
+            && crate::ble::ZoneToggle::from_instance(instance)
+                .is_some_and(|toggle| self.zone_lights().iter().any(|zone| zone.toggle == toggle))
+    }
+
     pub fn energy_monitoring_poll_due(&self) -> bool {
         self.last_energy_monitoring_poll
             .is_none_or(|last| Utc::now() - last >= ENERGY_MONITORING_POLL_INTERVAL)
