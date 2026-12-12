@@ -1696,6 +1696,17 @@ pub fn video_mode_on_frame() -> Base64HexBytes {
     Base64HexBytes::with_bytes(vec![0x33, 0x05, 0x00, 0x00, 0x08, 0x32, 0x00, 0x02, 0x32])
 }
 
+/// SKU-specific camera "video" / screen-sync mode frame.
+/// H6054 reports `[AA, 05, 00, 00, 01, 32, 00, 02, 00, ...]` in AWS IoT status
+/// when Game Video mode is active (byte 4 is `0x01` and byte 8 is `0x00`,
+/// rather than H6098's `0x08` and `0x32`).
+pub fn video_mode_on_frame_for_sku(sku: &str) -> Base64HexBytes {
+    match sku {
+        "H6054" => Base64HexBytes::with_bytes(vec![0x33, 0x05, 0x00, 0x00, 0x01, 0x32, 0x00, 0x02]),
+        _ => video_mode_on_frame(),
+    }
+}
+
 /// Best-effort exit from video mode: there is no captured "video off" frame, so
 /// we fall back to setting a solid color (here: the "Experience" mode), which
 /// takes the strip out of camera sync. Documented as best-effort in the PR.
@@ -2155,6 +2166,12 @@ mod test {
         assert_eq!(
             frame.base64(),
             vec!["MwUAAAgyAAIyAAAAAAAAAAAAADw=".to_string()]
+        );
+
+        let h6054_frame = video_mode_on_frame_for_sku("H6054");
+        assert_eq!(
+            h6054_frame.base64(),
+            vec!["MwUAAAEyAAIAAAAAAAAAAAAAAAc=".to_string()]
         );
     }
 

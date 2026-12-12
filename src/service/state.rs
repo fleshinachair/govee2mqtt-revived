@@ -756,7 +756,7 @@ impl State {
         on: bool,
     ) -> anyhow::Result<()> {
         let commands = if on {
-            crate::ble::video_mode_on_frame()
+            crate::ble::video_mode_on_frame_for_sku(&device.sku)
         } else {
             crate::ble::video_mode_off_frame()
         }
