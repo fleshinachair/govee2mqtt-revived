@@ -229,6 +229,9 @@ pub struct Device {
     /// A control request the Platform API accepted that its state endpoint
     /// may not show yet (see `apply_platform_control`)
     pub pending_platform_control: Option<PendingPlatformControl>,
+    /// For a group, which Govee reports no status for: whether the last
+    /// command from this bridge turned it on or off, and when
+    assumed_group_power: Option<(bool, DateTime<Utc>)>,
 
     pub undoc_device_info: Option<UndocDeviceInfo>,
     pub last_undoc_device_info_update: Option<DateTime<Utc>>,
@@ -1180,9 +1183,46 @@ impl Device {
         })
     }
 
+    /// Records that the bridge has just turned a group on or off. Govee
+    /// reports no status for a group, so this is all there is to go on.
+    /// Returns false for any other device, which reports its own state.
+    pub fn assume_group_power(&mut self, on: bool) -> bool {
+        if !self.is_group() {
+            return false;
+        }
+        self.assumed_group_power.replace((on, Utc::now()));
+        true
+    }
+
+    /// What the bridge last asked a group to do, standing in for its state.
+    /// Brightness and colour are not tracked: an assumed brightness is full.
+    fn compute_assumed_group_state(&self) -> Option<DeviceState> {
+        let (on, updated) = self.assumed_group_power?;
+        if !self.is_group() {
+            return None;
+        }
+        Some(DeviceState {
+            on,
+            light_on: Some(on),
+            online: None,
+            brightness: if on { 100 } else { 0 },
+            color: DeviceColor::default(),
+            kelvin: 0,
+            scene: None,
+            mode: None,
+            mode_updated: None,
+            source: "ASSUMED",
+            updated,
+        })
+    }
+
     /// Returns the most recently received state information
     pub fn device_state(&self) -> Option<DeviceState> {
         let mut candidates = vec![];
+
+        if let Some(state) = self.compute_assumed_group_state() {
+            candidates.push(state);
+        }
 
         if let Some(state) = self.compute_lan_device_state() {
             candidates.push(state);
@@ -1896,6 +1936,32 @@ mod test {
         assert!(Device::new("GeneralGroup", "11263859").is_group());
         assert!(Device::new("SameModeGroup", "14092648").is_group());
         assert!(!Device::new("H6006", "AA:BB:CC:DD:EE:FF:11:22").is_group());
+    }
+
+    /// Govee reports no status for a group, so the last command stands in for
+    /// one. Without it, a toggle offered "on" for ever.
+    #[test]
+    fn a_group_is_taken_to_be_as_last_asked() {
+        let mut group = Device::new("GeneralGroup", "11263859");
+        assert!(group.device_state().is_none());
+
+        assert!(group.assume_group_power(true));
+        let state = group.device_state().expect("assumed state");
+        assert!(state.on);
+        assert_eq!(state.light_on, Some(true));
+        assert_eq!(state.source, "ASSUMED");
+
+        assert!(group.assume_group_power(false));
+        let state = group.device_state().expect("assumed state");
+        assert!(!state.on);
+        assert_eq!(state.light_on, Some(false));
+    }
+
+    #[test]
+    fn a_device_that_reports_its_state_is_never_assumed() {
+        let mut light = Device::new("H6006", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(!light.assume_group_power(true));
+        assert!(light.device_state().is_none());
     }
 
     #[test]

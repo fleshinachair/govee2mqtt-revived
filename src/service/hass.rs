@@ -19,6 +19,7 @@ use crate::hass_mqtt::select::{mqtt_set_hdmi_source, mqtt_set_mode_scene};
 use crate::lan_api::DeviceColor;
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
+use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device as ServiceDevice, EnergyCounterState};
 use crate::service::platform_mqtt::{classify_ca, system_ca_location, CaLocation};
 use crate::service::quirks::Quirk;
@@ -1318,17 +1319,35 @@ async fn mqtt_light_command(
     let command: HassLightCommand = serde_json::from_str(&payload)?;
     log::info!("Command for {device}: {payload}");
 
+    run_light_command(&state, &device, &command).await?;
+
+    // Govee reports no status for a group, so what was last asked for stands
+    // in for it. Without that, the light would stay "off" in Home Assistant
+    // and its toggle could only ever send "on".
+    if device.is_group() {
+        state
+            .assume_group_power(&device, command.state != "OFF")
+            .await;
+    }
+    Ok(())
+}
+
+async fn run_light_command(
+    state: &StateHandle,
+    device: &Coordinator,
+    command: &HassLightCommand,
+) -> anyhow::Result<()> {
     let is_light = device.device_type() == DeviceType::Light;
 
     if command.state == "OFF" {
         if is_light {
             state
-                .device_light_power_on(&device, false)
+                .device_light_power_on(device, false)
                 .await
                 .context("mqtt_light_command: state.device_power_on")?;
         } else {
             state
-                .device_set_brightness(&device, 0)
+                .device_set_brightness(device, 0)
                 .await
                 .context("mqtt_light_command: state.device_set_brightness")?;
         }
@@ -1343,11 +1362,11 @@ async fn mqtt_light_command(
             device.resolve_quirk().as_ref(),
             device.lan_device.is_some(),
             device.device_state().map(|s| s.on),
-            &command,
+            command,
         );
         if is_light && command.has_attributes() && (explicit_power_on || settle.is_some()) {
             state
-                .device_light_power_on(&device, true)
+                .device_light_power_on(device, true)
                 .await
                 .context("mqtt_light_command: state.device_power_on")?;
             if let Some(settle) = settle {
@@ -1385,23 +1404,23 @@ async fn mqtt_light_command(
             // Start dim, so that a colour change cannot flash a light that
             // was off at its previous brightness.
             state
-                .device_set_brightness(&device, from)
+                .device_set_brightness(device, from)
                 .await
                 .context("mqtt_light_command: state.device_set_brightness")?;
             if let Some(color) = &command.color {
                 state
-                    .device_set_color_rgb(&device, color.r, color.g, color.b)
+                    .device_set_color_rgb(device, color.r, color.g, color.b)
                     .await
                     .context("mqtt_light_command: state.device_set_color_rgb")?;
             }
             if let Some(color_temp) = command.color_temp {
                 state
-                    .device_set_color_temperature(&device, color_temp)
+                    .device_set_color_temperature(device, color_temp)
                     .await
                     .context("mqtt_light_command: state.device_set_color_temperature")?;
             }
 
-            let ramp_device = (*device).clone();
+            let ramp_device = (**device).clone();
             let generation = device.generation();
             let state = state.clone();
             tokio::spawn(async move {
@@ -1424,7 +1443,7 @@ async fn mqtt_light_command(
 
         if let Some(brightness) = command.brightness {
             state
-                .device_set_brightness(&device, brightness)
+                .device_set_brightness(device, brightness)
                 .await
                 .context("mqtt_light_command: state.device_set_brightness")?;
             power_on = false;
@@ -1432,7 +1451,7 @@ async fn mqtt_light_command(
 
         if let Some(effect) = &command.effect {
             state
-                .device_set_scene_with_music_color(&device, effect, command.color)
+                .device_set_scene_with_music_color(device, effect, command.color)
                 .await
                 .context("mqtt_light_command: state.device_set_scene")?;
             // A Music effect can carry one RGB colour in the same Platform API
@@ -1443,14 +1462,14 @@ async fn mqtt_light_command(
 
         if let Some(color) = &command.color {
             state
-                .device_set_color_rgb(&device, color.r, color.g, color.b)
+                .device_set_color_rgb(device, color.r, color.g, color.b)
                 .await
                 .context("mqtt_light_command: state.device_set_color_rgb")?;
             power_on = false;
         }
         if let Some(color_temp) = command.color_temp {
             state
-                .device_set_color_temperature(&device, color_temp)
+                .device_set_color_temperature(device, color_temp)
                 .await
                 .context("mqtt_light_command: state.device_set_color_temperature")?;
             power_on = false;
@@ -1459,7 +1478,7 @@ async fn mqtt_light_command(
         if power_on {
             if is_light {
                 state
-                    .device_light_power_on(&device, true)
+                    .device_light_power_on(device, true)
                     .await
                     .context("mqtt_light_command: state.device_power_on")?;
             } else if command.brightness.is_none() {
@@ -1468,7 +1487,7 @@ async fn mqtt_light_command(
                 // brightness to something, and we know we didn't set
                 // the brightness just now, so let's turn it on 100%
                 state
-                    .device_set_brightness(&device, 100)
+                    .device_set_brightness(device, 100)
                     .await
                     .context("mqtt_light_command: state.device_set_brightness")?;
             }

@@ -324,6 +324,9 @@ export class DeviceList extends LitElement {
     if (!state) {
       return item.group ? 'Govee reports no status for groups' : 'Waiting for the first reading';
     }
+    if (item.group) {
+      return `${state.on ? 'On' : 'Off'} (as last asked: Govee reports no status for groups)`;
+    }
     if (NO_POWER.has(item.device_type)) {
       return 'Sensor';
     }
@@ -345,8 +348,8 @@ export class DeviceList extends LitElement {
     if (item.controllable === false) {
       return html`<span class="device-state">Bluetooth only</span>`;
     }
-    if (!item.state && item.group) {
-      return html`<span class="device-state">Group</span>`;
+    if (item.group) {
+      return html`<span class="device-state" title="Govee reports no status for groups, so this shows what was last asked of it">Group</span>`;
     }
     if (!item.state) {
       return html`<a class="device-state is-bad" href=${LAN_HELP_URL} target="_blank" rel="noopener">No status yet: help</a>`;
@@ -423,7 +426,7 @@ export class DeviceList extends LitElement {
         data-id=${item.id}
         aria-label="Brightness for ${item.name}"
         title="${this._shown(item.id, 'brightness', item.state?.brightness ?? 0)}%"
-        ?disabled=${!item.state}
+        ?disabled=${!item.state || item.group}
         @input=${this._drag_brightness}
         @change=${this._set_brightness}
         .value=${live(String(this._shown(item.id, 'brightness', item.state?.brightness ?? 0)))}>`;

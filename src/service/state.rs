@@ -676,6 +676,7 @@ impl State {
                 log::info!("Using Platform API to set {device} light {instance_name} state");
                 let result = client.set_toggle_state(info, instance_name, on).await?;
                 self.apply_platform_control_result(device, &result).await;
+                self.assume_group_power(device, on).await;
                 return Ok(());
             }
         }
@@ -739,6 +740,7 @@ impl State {
                 log::info!("Using Platform API to set {device} power state");
                 let result = client.set_power_state(info, on).await?;
                 self.apply_platform_control_result(device, &result).await;
+                self.assume_group_power(device, on).await;
                 return Ok(());
             }
         }
@@ -1806,6 +1808,21 @@ impl State {
             if let Err(err) = self.notify_of_state_change(&device.id).await {
                 log::error!("Failed to report control result for {device}: {err:#}");
             }
+        }
+    }
+
+    /// Govee reports no status for a group, so what the bridge last asked it
+    /// to do stands in for one. That lets Home Assistant and the web page offer
+    /// "off" once a group has been turned on. Any other device is left alone.
+    pub async fn assume_group_power(self: &Arc<Self>, device: &Device, on: bool) {
+        if !device.is_group() {
+            return;
+        }
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .assume_group_power(on);
+        if let Err(err) = self.notify_of_state_change(&device.id).await {
+            log::error!("Failed to report the assumed power state of {device}: {err:#}");
         }
     }
 
