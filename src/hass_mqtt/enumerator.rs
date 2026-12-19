@@ -932,7 +932,7 @@ mod test {
         };
 
         assert_eq!(ids("H60B0", true).await, 3);
-        assert_eq!(ids("H16B0", true).await, 3);
+        assert_eq!(ids("H16B0", true).await, 20);
         assert_eq!(ids("H7025", true).await, 15);
         assert_eq!(ids("H60B0", false).await, 0);
         assert_eq!(ids("H6062", true).await, 0);

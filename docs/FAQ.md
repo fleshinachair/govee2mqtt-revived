@@ -100,7 +100,7 @@ For three models only, on the LAN API:
 | Model | Parts |
 |---|---|
 | H60B0 | Ripple Light, Side Light, Lower Light |
-| H16B0 | Bar, Upper Ring, Lower Ring |
+| H16B0 | Bar, Upper Ring, Lower Ring; Segment 1 to Segment 17 |
 | H7025 | Bulb 1 to Bulb 15 |
 
 Each is a light called "... (experimental)", which starts **disabled**: enable
@@ -110,7 +110,13 @@ you use one.
 * The lamp does not report its parts, so what is shown is what was last asked
   for. A change made to the whole lamp, or in the Govee app, is not reflected.
 * An H7025 bulb has no off switch: "off" dims it to 1%, and it stays dim until
-  you switch that bulb on again.
+  you switch that bulb on again. The same goes for a single segment of the
+  H16B0.
+* The segments of the H16B0 are what its three parts are made of: 1 to 8 on
+  the Bar, counted from its bottom, 9 to 12 on the Upper Ring, 13 to 17 on
+  the Lower Ring. Use either
+  the parts or the segments; the lights of one do not follow changes made
+  through the other.
 * The H60B0 does not light all three of its lights at once. Switching on the
   Lower Light as the third switches the Ripple Light off, and switching on
   either of the others switches the Lower Light off. Setting a white for the

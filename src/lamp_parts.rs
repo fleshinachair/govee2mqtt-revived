@@ -117,7 +117,40 @@ const H16B0: &[Part] = &[
         displaces: None,
         restores: None,
     },
+    // The 17 segments that the three parts above are made of: 1 to 8 on the
+    // bar, counted from its bottom, 9 to 12 on the upper ring, 13 to 17 on
+    // the lower ring
+    section(1, "segment1", "Segment 1"),
+    section(2, "segment2", "Segment 2"),
+    section(3, "segment3", "Segment 3"),
+    section(4, "segment4", "Segment 4"),
+    section(5, "segment5", "Segment 5"),
+    section(6, "segment6", "Segment 6"),
+    section(7, "segment7", "Segment 7"),
+    section(8, "segment8", "Segment 8"),
+    section(9, "segment9", "Segment 9"),
+    section(10, "segment10", "Segment 10"),
+    section(11, "segment11", "Segment 11"),
+    section(12, "segment12", "Segment 12"),
+    section(13, "segment13", "Segment 13"),
+    section(14, "segment14", "Segment 14"),
+    section(15, "segment15", "Segment 15"),
+    section(16, "segment16", "Segment 16"),
+    section(17, "segment17", "Segment 17"),
 ];
+
+/// One segment of the H16B0. Like a bulb of the H7025 it has no off switch
+/// of its own, but it takes a white.
+const fn section(number: u32, slug: &'static str, name: &'static str) -> Part {
+    Part {
+        slug,
+        name,
+        control: segments(1 << (number - 1), true),
+        power: None,
+        displaces: None,
+        restores: None,
+    }
+}
 
 const fn bulb(number: u32, slug: &'static str, name: &'static str) -> Part {
     Part {
@@ -496,6 +529,38 @@ mod tests {
         assert_eq!(send("H7025", "bulb1", white), ["3305150264010000"]);
     }
 
+    /// The segments of the H16B0 add up to its three parts, and behave like
+    /// the bulbs of the H7025, with a white
+    #[test]
+    fn h16b0_segments() {
+        let mask = |slug: &str| match part("H16B0", slug).unwrap().control {
+            Control::Segments { mask, .. } => mask,
+            Control::Source { .. } => panic!("{slug} is not made of segments"),
+        };
+        let sum = |range: std::ops::RangeInclusive<u32>| {
+            range.fold(0, |all, n| all | mask(&format!("segment{n}")))
+        };
+        assert_eq!(sum(1..=8), mask("bar"));
+        assert_eq!(sum(9..=12), mask("upper"));
+        assert_eq!(sum(13..=17), mask("lower"));
+
+        // No off switch: dimmed, then undimmed
+        assert_eq!(
+            send("H16B0", "segment17", PartCommand::default()),
+            ["3305150201000001"]
+        );
+        assert_eq!(send("H16B0", "segment17", on()), ["3305150264000001"]);
+        // A white, as the rings take it
+        let white = PartCommand {
+            kelvin: Some(2710),
+            ..on()
+        };
+        assert_eq!(
+            send("H16B0", "segment9", white),
+            ["33051501ffffff0a8cffae54000100", "3305150264000100"]
+        );
+    }
+
     /// The exact `33 05 15` packets of every segment part of every model
     #[test]
     fn segment_part_packets_are_pinned() {
@@ -508,6 +573,11 @@ mod tests {
         for n in 1u32..=15 {
             let [m0, m1, m2, _] = (1u32 << (n - 1)).to_le_bytes();
             table.push(("H7025", format!("bulb{n}"), [m0, m1, m2]));
+        }
+        // The last segment of the H16B0 is in the third byte of the mask
+        for n in 1u32..=17 {
+            let [m0, m1, m2, _] = (1u32 << (n - 1)).to_le_bytes();
+            table.push(("H16B0", format!("segment{n}"), [m0, m1, m2]));
         }
         for (sku, slug, [m0, m1, m2]) in table {
             let part = part(sku, &slug).unwrap();
@@ -668,7 +738,7 @@ mod tests {
     #[test]
     fn only_tried_models_and_distinct_slugs() {
         assert!(parts("H6062").is_empty());
-        for (sku, count) in [("H60B0", 3), ("H16B0", 3), ("H7025", 15)] {
+        for (sku, count) in [("H60B0", 3), ("H16B0", 20), ("H7025", 15)] {
             let slugs: std::collections::HashSet<_> = parts(sku).iter().map(|p| p.slug).collect();
             assert_eq!((parts(sku).len(), slugs.len()), (count, count), "{sku}");
         }
