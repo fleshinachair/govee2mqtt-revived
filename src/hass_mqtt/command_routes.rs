@@ -39,6 +39,7 @@ command_routes! {
     MUSIC_SENSITIVITY_COMMAND_ROUTE = "gv2mqtt/:id/set-music-sensitivity";
     MUSIC_SENSITIVITY_CLEAR_ROUTE = "gv2mqtt/:id/clear-music-sensitivity";
     EFFECT_SPEED_COMMAND_ROUTE = "gv2mqtt/:id/set-effect-speed";
+    RIPPLE_FLOW_RATE_ROUTE = "gv2mqtt/:id/set-ripple-flow-rate";
     HUMIDIFIER_SET_TARGET_ROUTE = "gv2mqtt/humidifier/:id/set-target";
     SET_TEMPERATURE_ROUTE = "gv2mqtt/:id/set-temperature/:instance/:units";
     SET_MODE_SCENE_ROUTE = "gv2mqtt/:id/set-mode-scene";

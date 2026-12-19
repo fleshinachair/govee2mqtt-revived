@@ -1,7 +1,8 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, EFFECT_SPEED_COMMAND_ROUTE, MUSIC_SENSITIVITY_COMMAND_ROUTE,
-    NUMBER_COMMAND_ROUTE, SET_BRIGHTNESS_PREF_ROUTE, SET_MOTION_TIMEOUT_ROUTE,
+    NUMBER_COMMAND_ROUTE, RIPPLE_FLOW_RATE_ROUTE, SET_BRIGHTNESS_PREF_ROUTE,
+    SET_MOTION_TIMEOUT_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::service::device::Device as ServiceDevice;
@@ -421,6 +422,82 @@ pub async fn mqtt_effect_speed_command(
     // No follow-up poll: Govee has no speed to read back
     let device = state.resolve_device_for_control_without_poll(&id).await?;
     state.device_set_effect_speed(&device.id, percent).await
+}
+
+/// How fast the Ripple Light of an H60B0 moves, the Govee app's "flow rate".
+/// The lamp does not report it over LAN, so Home Assistant shows what was
+/// last asked for.
+pub struct RippleFlowRateNumber {
+    number: NumberConfig,
+}
+
+impl RippleFlowRateNumber {
+    pub fn new(device: &ServiceDevice) -> anyhow::Result<Self> {
+        let id = topic_safe_id(device);
+        Ok(Self {
+            number: NumberConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Ripple Flow Rate".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id: format!("gv2mqtt-{id}-ripple-flow-rate"),
+                    entity_category: None,
+                    icon: Some("mdi:speedometer".to_string()),
+                },
+                command_topic: instantiate_route(RIPPLE_FLOW_RATE_ROUTE, &[("id", &id)])?,
+                // Without a state topic Home Assistant keeps the value it sent
+                state_topic: None,
+                payload_reset: None,
+                min: Some(0.),
+                max: Some(100.),
+                step: 1f32,
+                unit_of_measurement: Some("%"),
+            },
+        })
+    }
+}
+
+#[async_trait]
+impl EntityInstance for RippleFlowRateNumber {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.number.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.number.base.unique_id
+    }
+
+    async fn notify_state(&self, _client: &HassClient) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+pub async fn mqtt_ripple_flow_rate_command(
+    Payload(value): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let percent = parse_percent("ripple flow rate", &value)?;
+    // Holds the device permit until this function returns. No follow-up
+    // poll: the lamp has no flow rate to read back.
+    let coordinator = state.resolve_device_for_control_without_poll(&id).await?;
+    let device = state
+        .device_by_id(&coordinator.id)
+        .await
+        .with_context(|| format!("device '{id}' not found"))?;
+    let packet = crate::lamp_parts::ripple_flow_rate_packet(&device.sku, percent)
+        .with_context(|| format!("{device} has no ripple flow rate"))?;
+    let lan_dev = device
+        .lan_device
+        .clone()
+        .with_context(|| format!("{device} is not reachable over LAN"))?;
+    log::info!("Ripple flow rate for {device}: {percent}%");
+    lan_dev
+        .send_real(crate::ble::Base64HexBytes::with_bytes(packet).base64())
+        .await
 }
 
 fn brightness_pref_state_topic(device: &ServiceDevice) -> String {

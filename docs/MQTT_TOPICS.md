@@ -50,6 +50,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/set-music-sensitivity` | `0` to `100` |
 | `gv2mqtt/<id>/clear-music-sensitivity` | Anything |
 | `gv2mqtt/<id>/set-effect-speed` | `0` to `100`. `50` is the effect as Govee made it |
+| `gv2mqtt/<id>/set-ripple-flow-rate` | `0` to `100`: how fast the Ripple Light of an H60B0 moves. LAN only |
 | `gv2mqtt/<id>/set-music-palette` | See [music mode](MUSIC_MODE.md). Off unless enabled |
 | `gv2mqtt/<id>/set-pixels` | Permanent outdoor lights (H706A/B/C) only. JSON such as `{"leds":"1-3:ff0000,5:00ff00","background":"000000","speed":0,"brightness":100}`. Light numbers start at 1, as in the Govee app. Lights not listed show `background`. `speed` 0 is still; higher values make the picture run |
 | `gv2mqtt/<id>/set-group-white` | Permanent outdoor lights (H706A/B/C) only. JSON such as `{"groups":"5-8","kelvin":2700}`. Groups start at 1 and hold five lights each. Uses the white LEDs (2000-9000 K) |

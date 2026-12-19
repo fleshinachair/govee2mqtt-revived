@@ -167,6 +167,21 @@ pub fn has_gradient_switch(sku: &str) -> bool {
     sku == "H16B0"
 }
 
+/// The packet that sets how fast the Ripple Light of an H60B0 moves, which
+/// the Govee app calls its flow rate: `33 05 2c 01 03 <percent>`. None for a
+/// lamp without one. The lamp does not report the rate over LAN.
+pub fn ripple_flow_rate_packet(sku: &str, percent: u8) -> Option<Vec<u8>> {
+    if sku != "H60B0" {
+        return None;
+    }
+    match part(sku, "ripple")?.control {
+        Control::Source { source, .. } => {
+            Some(Part::source_packet(source, 3, &[percent.min(100)], None))
+        }
+        Control::Segments { .. } => None,
+    }
+}
+
 pub fn part(sku: &str, slug: &str) -> Option<&'static Part> {
     parts(sku).iter().find(|part| part.slug == slug)
 }
@@ -462,6 +477,21 @@ mod tests {
             send("H60B0", "side", white(2000))[1],
             "33052c0201ffffff0a8cff00"
         );
+    }
+
+    /// The flow rate that kaisengit's H60B0 reacted to
+    #[test]
+    fn ripple_flow_rate() {
+        assert_eq!(
+            hex(&[ripple_flow_rate_packet("H60B0", 30).unwrap()]),
+            ["33052c01031e"]
+        );
+        assert_eq!(
+            hex(&[ripple_flow_rate_packet("H60B0", 250).unwrap()]),
+            ["33052c010364"]
+        );
+        assert_eq!(ripple_flow_rate_packet("H16B0", 30), None);
+        assert_eq!(ripple_flow_rate_packet("H7025", 30), None);
     }
 
     /// The packets that kaisengit's H16B0 and H7025 reacted to

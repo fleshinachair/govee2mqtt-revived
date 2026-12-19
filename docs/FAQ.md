@@ -115,6 +115,9 @@ you use one.
   Lower Light as the third switches the Ripple Light off, and switching on
   either of the others switches the Lower Light off. Setting a white for the
   whole lamp lights the Lower Light alone.
+* The H60B0 also gets a **Ripple Flow Rate** number, 0 to 100%: how fast the
+  Ripple Light moves, as in the Govee app. The lamp does not report it, so it
+  shows as unknown until you set it.
 * On the H16B0, the top section of the Bar takes the colour of the Upper Ring
   while the lamp's own Gradient setting is on, so the Bar covers its whole
   length only with Gradient off. The Govee app does the same. The **Gradient

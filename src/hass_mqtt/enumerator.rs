@@ -10,7 +10,7 @@ use crate::hass_mqtt::lamp_part::LampPartLight;
 use crate::hass_mqtt::light::DeviceLight;
 use crate::hass_mqtt::number::{
     has_adjustable_range, BrightnessPrefNumber, EffectSpeedNumber, MotionTimeoutNumber,
-    MusicSensitivityNumber, WorkModeNumber,
+    MusicSensitivityNumber, RippleFlowRateNumber, WorkModeNumber,
 };
 use crate::hass_mqtt::scene::SceneConfig;
 use crate::hass_mqtt::select::{
@@ -319,6 +319,9 @@ pub async fn enumerate_entities_for_device(
     if d.lan_device.is_some() {
         for part in crate::lamp_parts::parts(&d.sku) {
             entities.add(LampPartLight::for_device(d, state, part)?);
+        }
+        if crate::lamp_parts::ripple_flow_rate_packet(&d.sku, 0).is_some() {
+            entities.add(RippleFlowRateNumber::new(d)?);
         }
         // The gradient setting changes what the parts cover. Lamps with zone
         // switches already got theirs above.
@@ -937,6 +940,35 @@ mod test {
         assert_eq!(ids("H60B0", false).await, 0);
         assert_eq!(ids("H6062", true).await, 0);
         assert_eq!(ids("H2800", true).await, 0);
+    }
+
+    /// Only the H60B0 has a ripple flow rate, and only over LAN
+    #[tokio::test]
+    async fn ripple_flow_rate_for_the_h60b0() {
+        let count = |sku: &'static str, lan: bool| async move {
+            let mut device = ServiceDevice::new(sku, DEVICE_ID);
+            if lan {
+                device.set_lan_device(crate::lan_api::LanDevice {
+                    ip: "127.0.0.1".parse().unwrap(),
+                    device: DEVICE_ID.to_string(),
+                    sku: sku.to_string(),
+                    ble_version_hard: String::new(),
+                    ble_version_soft: String::new(),
+                    wifi_version_hard: String::new(),
+                    wifi_version_soft: String::new(),
+                });
+            }
+            let entities = enumerate_for_device(&device).await;
+            let ids = entities.unique_ids();
+            ids.iter()
+                .filter(|id| id.ends_with("-ripple-flow-rate"))
+                .count()
+        };
+
+        assert_eq!(count("H60B0", true).await, 1);
+        assert_eq!(count("H60B0", false).await, 0);
+        assert_eq!(count("H16B0", true).await, 0);
+        assert_eq!(count("H7025", true).await, 0);
     }
 
     /// The H16B0 gets the gradient switch alone, over LAN only; the H2800
