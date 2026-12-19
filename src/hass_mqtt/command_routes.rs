@@ -27,6 +27,7 @@ command_routes! {
     LIGHT_SEGMENT_COMMAND_ROUTE = "gv2mqtt/light/:id/command/:segment";
     LIGHT_ZONE_COMMAND_ROUTE = "gv2mqtt/light/:id/zone/:zone/command";
     LAMP_PART_COMMAND_ROUTE = "gv2mqtt/light/:id/part/:part/command";
+    VIBRANT_COLOR_COMMAND_ROUTE = "gv2mqtt/light/:id/vibrant/:slot/command";
     SWITCH_COMMAND_ROUTE = "gv2mqtt/switch/:id/command/:instance";
     ONECLICK_ROUTE = "gv2mqtt/oneclick";
     PURGE_CACHES_ROUTE = "gv2mqtt/purge-caches";
@@ -410,6 +411,7 @@ mod test {
                     ("units", "C"),
                     ("zone", "wall"),
                     ("part", "ripple"),
+                    ("slot", "1"),
                 ],
             )?;
             assert_eq!(

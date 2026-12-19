@@ -121,6 +121,18 @@ you use one.
   Toggle** switch of the lamp sets it; the lamp does not report the setting
   over the LAN, so the switch shows as unknown until you use it.
 
+### The Vibrant effect of the H16B0
+
+With LAN control, the effect list of the H16B0 has one more entry,
+**Vibrant**: the bridge paints the lamp with a blend of up to five colours,
+as the mode of that name in the Govee app does. The colours are the lights
+**Vibrant Color 1** to **5 (experimental)**, from the top of the bar down to
+the lower ring. Switching one of them off leaves it out of the blend.
+
+* Changing a colour while Vibrant is showing repaints the lamp at once.
+* The lamp does not report its painting, and the colours go back to the
+  defaults when the bridge restarts.
+
 The packets were worked out by kaisengit on their own lamps. Other models are
 not offered, as a wrong packet can leave a lamp dark; if you have one and would
 test it, open an issue.

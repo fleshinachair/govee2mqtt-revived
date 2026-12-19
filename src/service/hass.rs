@@ -9,7 +9,7 @@ use crate::hass_mqtt::command_routes::{
     SET_BRIGHTNESS_PREF_ROUTE, SET_GROUP_WHITE_ROUTE, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE,
     SET_MOTION_DISTANCE_ROUTE, SET_MOTION_TIMEOUT_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE,
     SET_POWER_MEMORY_ROUTE, SET_SCREEN_SYNC_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE,
-    SWITCH_COMMAND_ROUTE,
+    SWITCH_COMMAND_ROUTE, VIBRANT_COLOR_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -85,6 +85,8 @@ macro_rules! mqtt_routes {
             LIGHT_SEGMENT_COMMAND_ROUTE => mqtt_light_segment_command,
             LIGHT_ZONE_COMMAND_ROUTE => crate::hass_mqtt::zone_light::mqtt_zone_light_command,
             LAMP_PART_COMMAND_ROUTE => crate::hass_mqtt::lamp_part::mqtt_lamp_part_command,
+            VIBRANT_COLOR_COMMAND_ROUTE =>
+                crate::hass_mqtt::vibrant::mqtt_vibrant_color_command,
             SWITCH_COMMAND_ROUTE => mqtt_switch_command,
             ONECLICK_ROUTE => mqtt_oneclick,
             PURGE_CACHES_ROUTE => mqtt_purge_caches,
@@ -2327,6 +2329,10 @@ mod tests {
             (
                 "gv2mqtt/light/:id/part/:part/command",
                 "mqtt_lamp_part_command",
+            ),
+            (
+                "gv2mqtt/light/:id/vibrant/:slot/command",
+                "mqtt_vibrant_color_command",
             ),
             (
                 "gv2mqtt/switch/:id/command/:instance",

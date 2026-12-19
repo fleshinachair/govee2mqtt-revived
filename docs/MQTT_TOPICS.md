@@ -27,6 +27,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/light/<id>/command` | Home Assistant JSON light command, such as `{"state":"ON","brightness":50}`, with optional `color`, `color_temp` (kelvin), `effect` and `transition` |
 | `gv2mqtt/light/<id>/command/<segment>` | The same, for one segment |
 | `gv2mqtt/light/<id>/zone/<zone>/command` | For a light with separate light sources; so far only the H2800 is described that way. The same JSON, for one light source: on the H2800 `ambient`, `wall` or `desk`. LAN only |
+| `gv2mqtt/light/<id>/vibrant/<slot>/command` | Experimental: one of the five colours, `1` to `5`, that the Vibrant effect of an H16B0 blends. `{"state":"ON","color":{"r":255,"g":0,"b":0}}`; `OFF` leaves the colour out |
 | `gv2mqtt/light/<id>/part/<part>/command` | Experimental: the same JSON as a zone light, for one part of an H16B0, H60B0 or H7025 |
 | `gv2mqtt/switch/<id>/command/<instance>` | `ON` or `OFF`. `<instance>` is Govee's name, such as `powerSwitch` |
 | `gv2mqtt/fan/<id>/command` | `ON` or `OFF` |
@@ -69,6 +70,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/light/<id>/state` | Light state as JSON |
 | `gv2mqtt/light/<id>/state/<segment>` | Segment state as JSON |
 | `gv2mqtt/light/<id>/zone/<zone>/state` | Zone light state as JSON. So far only the H2800 has zone lights |
+| `gv2mqtt/light/<id>/vibrant/<slot>/state` | Experimental: one of the colours of the Vibrant effect, as JSON |
 | `gv2mqtt/light/<id>/part/<part>/state` | Experimental part light state as JSON |
 | `gv2mqtt/switch/<id>/<instance>/state` | `ON` or `OFF` |
 | `gv2mqtt/fan/<id>/state` | Fan power |

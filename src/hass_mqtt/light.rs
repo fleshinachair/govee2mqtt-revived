@@ -107,7 +107,16 @@ pub async fn effect_list(
     if std::env::var("GOVEE_DISABLE_EFFECTS").is_ok_and(|v| v == "true") {
         return Ok(vec![]);
     }
-    let scenes = state.device_list_scenes(device).await?;
+    let mut scenes = state.device_list_scenes(device).await?;
+    // Not a scene of Govee's: the bridge paints the lamp itself, over LAN
+    if device.lan_device.is_some()
+        && crate::lamp_painting::can_paint(&device.sku)
+        && !scenes
+            .iter()
+            .any(|s| s == crate::lamp_painting::VIBRANT_EFFECT)
+    {
+        scenes.push(crate::lamp_painting::VIBRANT_EFFECT.to_string());
+    }
     let allowed = std::env::var("GOVEE_ALLOWED_EFFECTS").ok();
     Ok(allowed_effects(scenes, allowed.as_deref()))
 }

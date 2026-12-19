@@ -5,6 +5,7 @@ use crate::ble::{
     NotifySegmentColors, NotifyZoneState, SegmentColor, ZoneToggle,
 };
 use crate::commands::serve::POLL_INTERVAL;
+use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
 use crate::lamp_parts::PartState;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{
@@ -374,6 +375,9 @@ pub struct Device {
     effects_with_speed: HashSet<String>,
     /// What was last asked of each part of a lamp, see `lamp_parts`
     lamp_parts: HashMap<&'static str, PartState>,
+    /// The colours chosen for the Vibrant effect, see `lamp_painting`. None
+    /// until one is set; they are not kept across a restart.
+    vibrant_slots: Option<[VibrantSlot; VIBRANT_SLOTS]>,
     /// What the light last said it is showing, kept for a catalog that loads
     /// later. A scene command from the bridge discards it.
     reported_light_mode: Option<LightModeReport>,
@@ -1692,6 +1696,24 @@ impl Device {
 
     pub fn set_lamp_part_state(&mut self, slug: &'static str, state: PartState) {
         self.lamp_parts.insert(slug, state);
+    }
+
+    /// The colours that the Vibrant effect blends
+    pub fn vibrant_slots(&self) -> [VibrantSlot; VIBRANT_SLOTS] {
+        self.vibrant_slots.unwrap_or(DEFAULT_SLOTS)
+    }
+
+    /// Sets one of the colours, counted from 0, or switches it. Without a
+    /// colour it keeps the one it has. A slot that does not exist is ignored.
+    pub fn set_vibrant_slot(&mut self, slot: usize, rgb: Option<(u8, u8, u8)>, on: bool) {
+        let mut slots = self.vibrant_slots();
+        if let Some(entry) = slots.get_mut(slot) {
+            if let Some(rgb) = rgb {
+                entry.rgb = rgb;
+            }
+            entry.on = on;
+            self.vibrant_slots = Some(slots);
+        }
     }
 
     pub fn set_effects_with_speed(&mut self, effects: HashSet<String>) {
