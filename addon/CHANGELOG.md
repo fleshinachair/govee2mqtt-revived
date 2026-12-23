@@ -1,5 +1,12 @@
 # Changelog
 
+## Eighty-second pre-release
+
+- H6079 Floor Lamp Pro with LAN Control on: segments go over the LAN and react at once, with nothing to set
+- H6079: a segment set over the LAN no longer goes back to its old colour for a few seconds in Home Assistant, and On lights a dark one (not tried on the lamp yet)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-first pre-release
 
 - H619A and H619C on the LAN: no more flash at the old brightness when the strip is switched on with a brightness or a fade

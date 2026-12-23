@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-second pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H6079 Floor Lamp Pro with LAN Control on | Dim a segment, change a few of segments 10 to 14 (the base), and switch some off and on again | Whether the right segments change at once, and whether Home Assistant flickers |
+
 New in the eighty-first pre-release:
 
 | You have | Try | Tell us |

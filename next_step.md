@@ -37,7 +37,19 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-first pre-release
+## Status: eighty-second pre-release
+
+On 2026-12-23: H6079 segments over the LAN by default (`RgbicPtReal`; fork #70,
+iskiselev's test of `lan_segments: H6079`: segments 2 and 3 changed at once and
+the lamp's report agreed). They go through the same batch as cloud commands
+(`SegmentRoute` in `state.rs`), so the new colour is assumed at once, On sends
+white, and a missed command is sent once more, through the cloud if there is one.
+The cloud is also used while the lamp or that part of it is off. Untried on the
+lamp: brightness, the base, several segments in one request.
+
+---
+
+## Earlier status: eighty-first pre-release
 
 On 2026-12-23: H619A and H619C get the brightness before the power-on for a
 brightness alone and for a fade too (`Quirk::brightness_before_power_on`,

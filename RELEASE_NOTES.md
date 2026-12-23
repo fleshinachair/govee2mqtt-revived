@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-first pre-release
+# Govee to MQTT (Revived): eighty-second pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,23 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-first pre-release
+
+* **H6079 Floor Lamp Pro: its segments react at once.** If the lamp has LAN
+  Control on, segment colours, brightness and Off now go over the LAN instead of
+  through Govee's cloud, with nothing to set. iskiselev found that the lamp takes
+  them that way (#70). The cloud is still used while the lamp, or its base or
+  pillar, is off, and once more for a command that the lamp's own report shows it
+  missed, which needs the Govee account sign-in.
+* **H6079: no more flicker, and On works.** With segments over the LAN, Home
+  Assistant went back to the old colour for about five seconds, and On did
+  nothing for a dark segment. The new colour now shows at once, and On lights a
+  dark segment white.
+
+The lamp's reports show two segments of its pillar changing over the LAN.
+Dimming, the base, and these two fixes **have not been tried on a lamp yet.**
+Only the H6079 changes. If you had set `lan_segments` for it, you can clear that.
 
 ## New since the eightieth pre-release
 

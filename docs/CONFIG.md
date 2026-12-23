@@ -263,7 +263,8 @@ Segments of most models go through Govee's cloud, one request each, so a light
 with many segments comes on one at a time. Some models already send them over
 the LAN. For a model that does not, this sends them in the form the H2800 takes,
 for the first 16 segments. It is not known which other models take that form,
-so nothing changes for a light you do not list. If a listed light's segments
+so nothing changes for a light you do not list. The H6079 does take it, and
+uses it without being listed. If a listed light's segments
 stop reacting, clear the setting. It needs the light to answer on the LAN and to
 already show segment entities. **The H60A1 does not take this form:** its
 segments received the commands and did not react
