@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): seventy-sixth pre-release
+# Govee to MQTT (Revived): seventy-seventh pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,20 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the seventy-sixth pre-release
+
+* **H6079 Floor Lamp Pro: a segment that misses a command gets it once more.**
+  When all 14 segments were switched off one after another, Govee's service
+  answered "success" each time, but three stayed on. The lamp's own report shows
+  which ones, so the bridge now sends those once more. It does so only if the
+  segment still shows what it did before the command, and not if the lamp has
+  since been given another command, plays a scene, or is off. This needs the
+  account sign-in, as the report comes that way. **Not tried on the lamp.**
+  Found from the log of iskiselev (#70).
+* **H6079: brightness set on several segments at once goes in one request,** and
+  the slider of a segment no longer jumps back for a few seconds until the lamp
+  has reported.
 
 ## New since the seventy-fifth pre-release
 

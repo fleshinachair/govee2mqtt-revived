@@ -37,7 +37,20 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: seventy-sixth pre-release
+## Status: seventy-seventh pre-release
+
+On 2026-12-23: H6079 segment commands that Govee accepted but the lamp's own
+report shows it missed are sent once more (`segment_resend.rs`,
+`Device::take_missed_segments`, `State::resend_missed_segments`; fork #70,
+iskiselev's log: 14 "success" replies, segments 7, 13 and 14 still white).
+Compared by "still shows what it did before", dropped after any other command
+(control generation), 60 s, a scene, or the lamp or that part being off.
+Brightness alone on an H6079 segment now goes through the batch as well. Untried
+on the lamp.
+
+---
+
+## Earlier status: seventy-sixth pre-release
 
 On 2026-12-23: H6054 brightness over IoT on the 20 to 254 scale
 (`iot_brightness_to_send`; fork #73, pcmike; caused by the 2026-12-14 quirk,

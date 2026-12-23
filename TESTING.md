@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the seventy-seventh pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H6079 Floor Lamp Pro and a Govee account login | Switch its 14 segments off quickly, one after another, and wait about 15 seconds | Whether all of them end up off, and whether the log says "reports that it missed a command" |
+
 New in the seventy-sixth pre-release:
 
 | You have | Try | Tell us |

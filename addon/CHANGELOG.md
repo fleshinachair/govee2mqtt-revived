@@ -1,5 +1,12 @@
 # Changelog
 
+## Seventy-seventh pre-release
+
+- H6079 Floor Lamp Pro: a segment command that Govee accepted but the lamp missed is sent once more (needs the account sign-in; not tried on the lamp)
+- H6079: the brightness of a segment no longer jumps back for a few seconds after it is set
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Seventy-sixth pre-release
 
 - H6054: brightness is sent on the lamp's own scale, so 100% no longer reads back as 35% (not tried on an H6054)
