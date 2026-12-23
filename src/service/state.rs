@@ -1951,7 +1951,7 @@ impl State {
     /// cloud, together with the other segment commands for the same device that
     /// arrive within a moment. Returns when they have been sent, with the
     /// error for this segment if its request failed.
-    pub async fn batch_cloud_segment(
+    pub async fn batch_segment(
         self: &Arc<Self>,
         device_id: &str,
         wish: SegmentWish,
@@ -2077,7 +2077,7 @@ impl State {
                 Ok(_) => {
                     self.device_mut(&device.sku, &device.id)
                         .await
-                        .note_cloud_segments(
+                        .note_sent_segments(
                             request,
                             device.generation(),
                             is_checked,
@@ -6669,9 +6669,9 @@ mod tests {
         };
         let results = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                state.batch_cloud_segment(ID, wish(0)),
-                state.batch_cloud_segment(ID, wish(1)),
-                state.batch_cloud_segment(ID, wish(2)),
+                state.batch_segment(ID, wish(0)),
+                state.batch_segment(ID, wish(1)),
+                state.batch_segment(ID, wish(2)),
             )
         })
         .await
@@ -6736,7 +6736,7 @@ mod tests {
         };
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            state.batch_cloud_segment("no-such-device", wish),
+            state.batch_segment("no-such-device", wish),
         )
         .await
         .expect("the command may not be left waiting");

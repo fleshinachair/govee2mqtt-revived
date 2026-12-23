@@ -943,7 +943,7 @@ impl Device {
     /// Records a request that Govee's cloud accepted, for a lamp that reports
     /// its segments. `generation` is the control generation it was sent with.
     /// If `is_checked`, the lamp's next report is compared with it.
-    pub fn note_cloud_segments(
+    pub fn note_sent_segments(
         &mut self,
         request: &SegmentRequest,
         generation: u64,
@@ -961,14 +961,14 @@ impl Device {
                 self.sent_segments.note(*segment, setting, known, now);
             }
         }
-        self.assume_cloud_segments(request.segments(), setting);
+        self.assume_sent_segments(request.segments(), setting);
     }
 
-    fn assume_cloud_segments(&mut self, segments: &[u32], setting: SegmentSetting) {
+    fn assume_sent_segments(&mut self, segments: &[u32], setting: SegmentSetting) {
         match setting {
-            SegmentSetting::Colour(rgb) => self.assume_cloud_segments_rgb(segments, rgb),
+            SegmentSetting::Colour(rgb) => self.assume_sent_segments_rgb(segments, rgb),
             SegmentSetting::Brightness(percent) => {
-                self.assume_cloud_segments_brightness(segments, percent)
+                self.assume_sent_segments_brightness(segments, percent)
             }
         }
     }
@@ -990,7 +990,7 @@ impl Device {
             .settings
             .retain(|(segment, _)| lamp_is_on && self.segment_wake(*segment).is_none());
         for (segment, setting) in &missed.settings {
-            self.assume_cloud_segments(&[*segment], *setting);
+            self.assume_sent_segments(&[*segment], *setting);
         }
         (!missed.settings.is_empty()).then_some(missed)
     }
@@ -998,7 +998,7 @@ impl Device {
     /// Records what a request to Govee's cloud set, for a lamp whose segments
     /// are shown from what we know: its own report comes some seconds later,
     /// and until then the older colours would be shown again
-    pub fn assume_cloud_segments_rgb(&mut self, segments: &[u32], (r, g, b): (u8, u8, u8)) {
+    pub fn assume_sent_segments_rgb(&mut self, segments: &[u32], (r, g, b): (u8, u8, u8)) {
         if self.reports_segment_colors_as_state() {
             for segment in segments {
                 self.assume_segment_rgb(*segment..segment.saturating_add(1), r, g, b);
@@ -1006,7 +1006,7 @@ impl Device {
         }
     }
 
-    pub fn assume_cloud_segments_brightness(&mut self, segments: &[u32], percent: u8) {
+    pub fn assume_sent_segments_brightness(&mut self, segments: &[u32], percent: u8) {
         if self.reports_segment_colors_as_state() {
             for segment in segments {
                 self.assume_segment_brightness(*segment..segment.saturating_add(1), percent);
@@ -2459,11 +2459,11 @@ mod test {
             page: 1,
             segments: [color(0, 255, 0); 4],
         });
-        device.assume_cloud_segments_rgb(&[0, 2], (0, 0, 0));
+        device.assume_sent_segments_rgb(&[0, 2], (0, 0, 0));
         assert_eq!(device.segment_color(0), Some(color(0, 0, 0)));
         assert_eq!(device.segment_color(1), Some(color(0, 255, 0)));
         assert_eq!(device.segment_color(2), Some(color(0, 0, 0)));
-        device.assume_cloud_segments_brightness(&[1], 40);
+        device.assume_sent_segments_brightness(&[1], 40);
         assert_eq!(
             device.segment_color(1),
             Some(SegmentColor {
@@ -2475,7 +2475,7 @@ mod test {
         );
 
         let mut other = Device::new("H6199", "AA:BB:CC:DD:EE:FF:61:99");
-        other.assume_cloud_segments_rgb(&[0], (1, 2, 3));
+        other.assume_sent_segments_rgb(&[0], (1, 2, 3));
         assert_eq!(other.segment_color(0), None);
     }
 

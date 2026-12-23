@@ -1298,7 +1298,7 @@ mod test {
                 segments: vec![segment],
                 rgb: (off, off, off),
             };
-            lamp.note_cloud_segments(&request, generation, true, start);
+            lamp.note_sent_segments(&request, generation, true, start);
         }
 
         let mut shown = [off; 14];

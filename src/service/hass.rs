@@ -1739,7 +1739,7 @@ async fn mqtt_light_segment_command(
         if (rgb.is_some() || is_brightness_alone) && device.sends_segments_through_cloud() {
             log::info!("Command for {device} segment {segment}: {payload}");
             return state
-                .batch_cloud_segment(
+                .batch_segment(
                     &device.id,
                     SegmentWish {
                         segment,
