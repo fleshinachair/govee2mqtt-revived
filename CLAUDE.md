@@ -333,6 +333,7 @@ beyond the local network.
 |---|---|
 | `pr.yml` | Format, tests, clippy. Called by `build.yml`; also runs on pushes to `community-revival` |
 | `build.yml` | After tests: cross-compiles and publishes images; builds the add-on on tags |
+| `audit.yml` | Checks `Cargo.lock` for known vulnerabilities, on pull requests to `main` and by hand. Releases do not wait for it |
 | `no-response.yml` | Closes issues awaiting a reply |
 
 Image names under `ghcr.io/fleshinachair/`:
