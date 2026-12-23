@@ -2504,6 +2504,28 @@ pub(crate) mod test {
                 .await;
             assert!(result.is_err(), "seed a cached upstream failure");
         }
+
+        /// Puts another scene library in the response cache for this model
+        pub(crate) async fn replace_library(
+            &mut self,
+            undoc: Vec<crate::undoc_api::LightEffectCategory>,
+        ) {
+            let key = format!("scenes-{}", self.info.sku);
+            crate::cache::invalidate_key("undoc-api", &key).expect("replace fixture key");
+            self.seed("undoc-api", key, undoc).await;
+        }
+
+        /// Makes reading the scene library of this model fail
+        pub(crate) async fn fail_library(&self) {
+            let key = format!("scenes-{}", self.info.sku);
+            crate::cache::invalidate_key("undoc-api", &key).expect("replace fixture key");
+            let result = cache_get::<Vec<crate::undoc_api::LightEffectCategory>, _>(
+                Self::options("undoc-api", &key),
+                async { anyhow::bail!("scene library fixture failure") },
+            )
+            .await;
+            assert!(result.is_err(), "seed a cached library failure");
+        }
     }
 
     impl Drop for SceneCatalogFixture {

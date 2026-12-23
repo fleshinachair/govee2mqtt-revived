@@ -69,9 +69,28 @@ struct PendingSegment {
     done: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
+/// How long the scenes borrowed from a model are kept in memory. They are
+/// looked up at every state change of a light, and the library they come from
+/// can be megabytes long.
+const BORROWED_SCENES_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long until a model is asked for again after its scenes could not be read
+const BORROWED_SCENES_RETRY: Duration = Duration::from_secs(300);
+
+/// The scenes that lights can borrow from one model
+struct BorrowedScenes {
+    /// `None` when the model has none that go over the LAN, or when they could
+    /// not be read
+    category: Option<SceneCatalogCategory>,
+    read_again: Instant,
+}
+
 #[derive(Default)]
 pub struct State {
+    /// The models whose scenes other lights are offered as well
     extra_scene_models: Vec<String>,
+    /// Their scenes, by model
+    borrowed_scenes: Mutex<HashMap<String, BorrowedScenes>>,
     pending_segments: Mutex<HashMap<String, Vec<PendingSegment>>>,
     /// Who was asked for a status when the IoT connection last dropped. Held
     /// only for a moment at a time, never across an await.
@@ -106,6 +125,7 @@ impl State {
         }
     }
 
+    /// The models that this device can borrow scenes from
     fn donors<'a>(&'a self, device: &'a Device) -> impl Iterator<Item = &'a str> {
         self.extra_scene_models
             .iter()
@@ -115,6 +135,8 @@ impl State {
             })
     }
 
+    /// The model and the scene that `label` stands for, if it is the name of a
+    /// borrowed scene, such as "Bonfire (H608B)"
     fn borrowed_scene<'a>(
         &'a self,
         device: &'a Device,
@@ -124,6 +146,38 @@ impl State {
         self.donors(device)
             .find(|sku| *sku == model)
             .map(|sku| (sku, name))
+    }
+
+    /// The scenes that lights can borrow from `model`. The lock is held while
+    /// they are read, so that they are read once, not once for each light.
+    async fn borrowed_scenes_of(&self, model: &str) -> Option<SceneCatalogCategory> {
+        let mut known = self.borrowed_scenes.lock().await;
+        let earlier = known.get(model);
+        if let Some(earlier) = earlier.filter(|e| Instant::now() < e.read_again) {
+            return earlier.category.clone();
+        }
+        let (category, keep_for) = match GoveeUndocumentedApi::get_scenes_for_device(model).await {
+            Ok(library) => {
+                let category = borrowed_category(model, &library);
+                if category.is_none() {
+                    log::warn!("{model} has no scenes for other lights to borrow over the LAN");
+                }
+                (category, BORROWED_SCENES_KEPT)
+            }
+            Err(err) => {
+                log::warn!("Unable to list the scenes to borrow from {model}: {err:#}");
+                let category = earlier.and_then(|e| e.category.clone());
+                (category, BORROWED_SCENES_RETRY)
+            }
+        };
+        known.insert(
+            model.to_string(),
+            BorrowedScenes {
+                category: category.clone(),
+                read_again: Instant::now() + keep_for,
+            },
+        );
+        category
     }
 
     pub async fn set_temperature_scale(&self, scale: TemperatureScale) {
@@ -2358,6 +2412,7 @@ impl State {
         for device in self.devices_by_id.lock().await.values_mut() {
             device.clear_scene_catalog();
         }
+        self.borrowed_scenes.lock().await.clear();
     }
 
     /// Returns the scene catalog with category structure preserved.
@@ -2372,24 +2427,24 @@ impl State {
             .device_by_id(&device.id)
             .await
             .unwrap_or_else(|| device.clone());
-        let mut donors = self.donors(&device).peekable();
+        // A borrowed scene only plays over the LAN. A light that is not there
+        // is not offered any: the Next Scene button would stop for good at the
+        // first one, as it fails.
+        let donors: Vec<&str> = if device.lan_device.is_some() {
+            self.donors(&device).collect()
+        } else {
+            vec![]
+        };
         let mut categories = match self.native_scene_catalog(&device).await {
             Ok(categories) => categories,
-            Err(err) if donors.peek().is_none() => return Err(err),
+            Err(err) if donors.is_empty() => return Err(err),
             Err(err) => {
                 log::warn!("Unable to list native scenes for {device}: {err:#}");
                 vec![]
             }
         };
         for model in donors {
-            match GoveeUndocumentedApi::get_scenes_for_device(model).await {
-                Ok(library) => {
-                    if let Some(category) = borrowed_category(model, &library) {
-                        categories.push(category);
-                    }
-                }
-                Err(err) => log::warn!("Unable to list scenes for {model}: {err:#}"),
-            }
+            categories.extend(self.borrowed_scenes_of(model).await);
         }
         Ok(categories)
     }
@@ -3632,6 +3687,67 @@ mod tests {
         assert_eq!(scenes[1].name, "Mysterious (H608B)");
     }
 
+    fn test_lan_device(id: &str) -> LanDevice {
+        LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: id.to_string(),
+            sku: "H619A".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn borrowed_scenes_are_read_once_and_kept() {
+        let mut donor =
+            SceneCatalogFixture::new(&[], scene_library(&[("Bonfire", &[(1, 5746)])])).await;
+        let target = SceneCatalogFixture::new(&["Native"], vec![]).await;
+        let (mut state, device) = state_with_scene_fixture(&target).await;
+        let model = donor.info.sku.clone();
+        state.extra_scene_models = vec![model.clone()];
+        state
+            .device_mut(&device.sku, &device.id)
+            .await
+            .set_lan_device(test_lan_device(&device.id));
+        let bonfire = [format!("Bonfire ({model})"), "Native".to_string()];
+        let forest = [format!("Forest ({model})"), "Native".to_string()];
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), bonfire);
+
+        // From memory, not from the library
+        let library = scene_library(&[("Forest", &[(2, 5747)])]);
+        donor.replace_library(library.clone()).await;
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), bonfire);
+
+        // Due to be read again, but that fails: the ones known stay
+        let read_again = |state: &State| {
+            let mut known = state.borrowed_scenes.try_lock().unwrap();
+            known.get_mut(&model).unwrap().read_again = Instant::now();
+        };
+        donor.fail_library().await;
+        read_again(&state);
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), bonfire);
+
+        // A failure is not followed by another attempt at the next state change
+        donor.replace_library(library).await;
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), bonfire);
+        read_again(&state);
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), forest);
+
+        // The Purge Caches button drops them
+        donor
+            .replace_library(scene_library(&[("Bonfire", &[(1, 5746)])]))
+            .await;
+        state.clear_scene_catalogs().await;
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), bonfire);
+
+        // A model without scenes adds nothing, and takes nothing away
+        donor.replace_library(vec![]).await;
+        state.clear_scene_catalogs().await;
+        assert_eq!(state.device_list_scenes(&device).await.unwrap(), ["Native"]);
+    }
+
     #[tokio::test]
     async fn borrowed_bonfire_uses_lan_even_with_a_platform_client() {
         use crate::platform_api::test::{capture_server, live_path_guard};
@@ -3668,6 +3784,19 @@ mod tests {
         let state = Arc::new(state);
         let label = format!("Bonfire ({})", donor.info.sku);
         let names = state.device_list_scenes(&device).await.unwrap();
+        assert_eq!(names, ["Native"], "nothing to borrow off the LAN");
+        let before = captured.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let err = state.device_set_scene(&device, &label).await.unwrap_err();
+        assert!(err.to_string().contains("requires a LAN connection"));
+
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        crate::lan_api::set_test_cmd_port(&device.id, sock.local_addr().unwrap().port());
+        device.set_lan_device(test_lan_device(&device.id));
+        state
+            .device_mut(&device.sku, &device.id)
+            .await
+            .set_lan_device(test_lan_device(&device.id));
+        let names = state.device_list_scenes(&device).await.unwrap();
         assert!(names.contains(&label));
         assert!(names.iter().any(|name| name == "Native"));
         let cached = state.device_by_id(&device.id).await.unwrap();
@@ -3675,20 +3804,6 @@ mod tests {
         assert_eq!(catalog.categories.len(), 1);
         assert_eq!(catalog.categories[0].scenes[0].name, "Native");
 
-        let before = captured.lock().unwrap_or_else(|e| e.into_inner()).len();
-        let err = state.device_set_scene(&device, &label).await.unwrap_err();
-        assert!(err.to_string().contains("requires a LAN connection"));
-        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
-        crate::lan_api::set_test_cmd_port(&device.id, sock.local_addr().unwrap().port());
-        device.set_lan_device(LanDevice {
-            ip: "127.0.0.1".parse().unwrap(),
-            device: device.id.clone(),
-            sku: "H619A".to_string(),
-            ble_version_hard: String::new(),
-            ble_version_soft: String::new(),
-            wifi_version_hard: String::new(),
-            wifi_version_soft: String::new(),
-        });
         let unknown = format!("Unknown ({})", donor.info.sku);
         let err = state.device_set_scene(&device, &unknown).await.unwrap_err();
         assert!(format!("{err:#}").contains("has no LAN form"));
