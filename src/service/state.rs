@@ -1,5 +1,6 @@
 use crate::ble::{
-    Base64HexBytes, SetElementToggle, SetHumidifierMode, SetHumidifierNightlightParams,
+    Base64HexBytes, SegmentRgbLayout, SetElementToggle, SetHumidifierMode,
+    SetHumidifierNightlightParams,
 };
 use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
 use crate::lan_api::{
@@ -58,7 +59,7 @@ pub struct SceneCatalogEntry {
 }
 
 /// How long segment commands for one device are gathered before they are
-/// sent through Govee's cloud together. Home Assistant sends the commands for
+/// sent together. Home Assistant sends the commands for
 /// a whole light a few milliseconds apart.
 const SEGMENT_BATCH_WINDOW: Duration = Duration::from_millis(150);
 
@@ -67,6 +68,92 @@ const SEGMENT_BATCH_WINDOW: Duration = Duration::from_millis(150);
 struct PendingSegment {
     wish: SegmentWish,
     done: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// How a batch of segment commands gets to a light
+#[derive(Clone, Copy)]
+enum SegmentRoute<'a> {
+    Lan(&'a LanDevice, SegmentRgbLayout),
+    Cloud(&'a GoveeApiClient, &'a HttpDeviceInfo),
+}
+
+impl<'a> SegmentRoute<'a> {
+    /// The LAN is faster, but only the cloud is known to light up a segment
+    /// that is dark because the lamp, or its part of it, is off. What a lamp
+    /// missed goes through the cloud too, in case the LAN is what failed.
+    fn choose(
+        device: &'a Device,
+        client: Option<&'a GoveeApiClient>,
+        segments: &[u32],
+        is_resend: bool,
+    ) -> Option<Self> {
+        let cloud = client
+            .zip(device.http_device_info.as_ref())
+            .map(|(client, info)| Self::Cloud(client, info));
+        let lan = device
+            .batched_lan_segments()
+            .filter(|_| {
+                segments
+                    .iter()
+                    .all(|segment| crate::ble::segment_fits_local_bitmask(*segment))
+            })
+            .map(|(lan_device, layout)| Self::Lan(lan_device, layout));
+        let is_cloud_better = is_resend
+            || segments
+                .iter()
+                .any(|segment| device.segment_wake(*segment).is_some());
+        if is_cloud_better {
+            cloud.or(lan)
+        } else {
+            lan.or(cloud)
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lan(..) => "LAN API",
+            Self::Cloud(..) => "Platform API",
+        }
+    }
+
+    /// How many segments a request can name, for a colour and for a brightness
+    fn limits(self) -> (usize, usize) {
+        match self {
+            // A bit for each, and `choose` checked that they fit
+            Self::Lan(..) => (usize::MAX, usize::MAX),
+            Self::Cloud(_, info) => (
+                info.segments_per_request("segmentedColorRgb"),
+                info.segments_per_request("segmentedBrightness"),
+            ),
+        }
+    }
+
+    async fn send(self, request: &SegmentRequest) -> anyhow::Result<()> {
+        match (self, request) {
+            (Self::Lan(lan_device, layout), SegmentRequest::Colour { segments, rgb }) => {
+                let (r, g, b) = *rgb;
+                lan_device
+                    .send_segments_rgb(layout, segments, DeviceColor { r, g, b })
+                    .await
+            }
+            (Self::Lan(lan_device, _), SegmentRequest::Brightness { segments, percent }) => {
+                lan_device
+                    .send_segments_brightness(segments, *percent)
+                    .await
+            }
+            (Self::Cloud(client, info), SegmentRequest::Colour { segments, rgb }) => {
+                let (r, g, b) = *rgb;
+                client.set_segments_rgb(info, segments, r, g, b).await?;
+                Ok(())
+            }
+            (Self::Cloud(client, info), SegmentRequest::Brightness { segments, percent }) => {
+                client
+                    .set_segments_brightness(info, segments, *percent)
+                    .await?;
+                Ok(())
+            }
+        }
+    }
 }
 
 /// How long the scenes borrowed from a model are kept in memory. They are
@@ -1947,9 +2034,8 @@ impl State {
         }
     }
 
-    /// Sets one segment's colour (and brightness, if given) through Govee's
-    /// cloud, together with the other segment commands for the same device that
-    /// arrive within a moment. Returns when they have been sent, with the
+    /// Sets one segment's colour (and brightness, if given), together with the
+    /// other segment commands for the same device that arrive within a moment. Returns when they have been sent, with the
     /// error for this segment if its request failed.
     pub async fn batch_segment(
         self: &Arc<Self>,
@@ -1999,8 +2085,8 @@ impl State {
         }
     }
 
-    /// Sends `wishes` in as few cloud requests as Govee allows. Returns the
-    /// error for each segment whose request failed.
+    /// Sends `wishes` in as few requests as possible. Returns the error for
+    /// each segment whose request failed.
     async fn send_segment_wishes(
         self: &Arc<Self>,
         device_id: &str,
@@ -2023,9 +2109,9 @@ impl State {
                 return failed;
             }
         };
-        let (Some(client), Some(info)) =
-            (self.get_platform_client().await, &device.http_device_info)
-        else {
+        let client = self.get_platform_client().await;
+        let segments: Vec<u32> = wishes.iter().map(|wish| wish.segment).collect();
+        let Some(route) = SegmentRoute::choose(&device, client.as_ref(), &segments, false) else {
             fail_all(
                 &mut failed,
                 format!("Unable to control the segments of {device}"),
@@ -2033,12 +2119,9 @@ impl State {
             return failed;
         };
 
-        let requests = plan_requests(
-            wishes,
-            info.segments_per_request("segmentedColorRgb"),
-            info.segments_per_request("segmentedBrightness"),
-        );
-        self.send_segment_requests(&device, &client, info, &requests, true)
+        let (colour_limit, brightness_limit) = route.limits();
+        let requests = plan_requests(wishes, colour_limit, brightness_limit);
+        self.send_segment_requests(&device, route, &requests, true)
             .await
     }
 
@@ -2048,8 +2131,7 @@ impl State {
     async fn send_segment_requests(
         self: &Arc<Self>,
         device: &Coordinator,
-        client: &GoveeApiClient,
-        info: &HttpDeviceInfo,
+        route: SegmentRoute<'_>,
         requests: &[SegmentRequest],
         is_checked: bool,
     ) -> HashMap<u32, String> {
@@ -2057,24 +2139,17 @@ impl State {
         let mut sent_any = false;
         let mut recoloured = false;
         for request in requests {
-            let sent = match request {
-                SegmentRequest::Colour { segments, rgb } => {
-                    log::info!("Using Platform API to set {device} segments {segments:?} color");
-                    client
-                        .set_segments_rgb(info, segments, rgb.0, rgb.1, rgb.2)
-                        .await
-                }
-                SegmentRequest::Brightness { segments, percent } => {
-                    log::info!(
-                        "Using Platform API to set {device} segments {segments:?} brightness"
-                    );
-                    client
-                        .set_segments_brightness(info, segments, *percent)
-                        .await
-                }
+            let what = match request {
+                SegmentRequest::Colour { .. } => "color",
+                SegmentRequest::Brightness { .. } => "brightness",
             };
-            match sent {
-                Ok(_) => {
+            log::info!(
+                "Using {} to set {device} segments {:?} {what}",
+                route.name(),
+                request.segments()
+            );
+            match route.send(request).await {
+                Ok(()) => {
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .note_sent_segments(
@@ -2156,29 +2231,22 @@ impl State {
         if device.generation() != missed.generation.wrapping_add(1) {
             return Ok(false);
         }
-        let client = self
-            .get_platform_client()
-            .await
-            .context("the Platform API is not in use")?;
-        let info = device
-            .http_device_info
-            .as_ref()
-            .context("the Platform API does not know the device")?;
+        let client = self.get_platform_client().await;
+        let segments: Vec<u32> = missed
+            .settings
+            .iter()
+            .map(|(segment, _)| *segment)
+            .collect();
+        let route = SegmentRoute::choose(&device, client.as_ref(), &segments, true)
+            .context("neither the Platform API nor the LAN can reach its segments")?;
         log::info!(
-            "{device} reports that it missed a command for segments {:?}; sending it once more",
-            missed
-                .settings
-                .iter()
-                .map(|(segment, _)| segment)
-                .collect::<Vec<_>>()
+            "{device} reports that it missed a command for segments {segments:?}; \
+             sending it once more"
         );
-        let requests = requests_for(
-            &missed.settings,
-            info.segments_per_request("segmentedColorRgb"),
-            info.segments_per_request("segmentedBrightness"),
-        );
+        let (colour_limit, brightness_limit) = route.limits();
+        let requests = requests_for(&missed.settings, colour_limit, brightness_limit);
         // Errors are logged there
-        self.send_segment_requests(&device, &client, info, &requests, false)
+        self.send_segment_requests(&device, route, &requests, false)
             .await;
         Ok(true)
     }
@@ -6724,6 +6792,120 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(state.control_generation(ID).await, later);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#70
+    #[test]
+    fn segment_commands_go_over_the_lan_unless_the_cloud_is_better() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:79";
+        let info = |sku: &str| -> HttpDeviceInfo {
+            serde_json::from_value(serde_json::json!({
+                "sku": sku,
+                "device": ID,
+                "deviceName": "Lamp",
+                "type": "devices.types.light",
+                "capabilities": [],
+            }))
+            .unwrap()
+        };
+        let lan_device = |sku: &str| LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: ID.to_string(),
+            sku: sku.to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        };
+        let client = GoveeApiClient::new("test-key");
+        let route = |device: &Device, has_client: bool, segments: &[u32], is_resend: bool| {
+            let client = has_client.then_some(&client);
+            SegmentRoute::choose(device, client, segments, is_resend).map(SegmentRoute::name)
+        };
+        let lan = Some("LAN API");
+        let cloud = Some("Platform API");
+
+        let mut lamp = Device::new("H6079", ID);
+        assert_eq!(route(&lamp, true, &[0], false), None);
+        assert!(!lamp.batches_segments());
+        lamp.set_http_device_info(info("H6079"));
+        assert_eq!(route(&lamp, true, &[0], false), cloud);
+        assert!(lamp.batches_segments());
+
+        lamp.set_lan_device(lan_device("H6079"));
+        lamp.set_lan_device_status(LanDeviceStatus {
+            on: true,
+            brightness: 100,
+            ..Default::default()
+        });
+        assert!(lamp.batches_segments());
+        assert_eq!(route(&lamp, true, &[0, 13], false), lan);
+        // What the lamp missed over the LAN, if there is another way
+        assert_eq!(route(&lamp, true, &[0, 13], true), cloud);
+        assert_eq!(route(&lamp, false, &[0, 13], true), lan);
+        // More than the LAN request can name
+        assert_eq!(route(&lamp, true, &[0, 16], false), cloud);
+        assert_eq!(route(&lamp, false, &[0, 16], false), None);
+
+        // A dark part of the lamp, which the cloud is known to light up
+        lamp.set_floor_lamp_lights(crate::ble::NotifyFloorLampLights {
+            base: true,
+            pillar: false,
+        });
+        assert_eq!(route(&lamp, true, &[0], false), cloud);
+        assert_eq!(route(&lamp, false, &[0], false), lan);
+        assert_eq!(route(&lamp, true, &[9], false), lan);
+        lamp.set_lan_device_status(LanDeviceStatus::default());
+        assert_eq!(route(&lamp, true, &[9], false), cloud);
+
+        // A model that does not report its segments is left as it was: sent at
+        // once where its segments work over the LAN, else through the cloud
+        for (sku, is_batched) in [("H6061", false), ("H6199", true)] {
+            let mut other = Device::new(sku, ID);
+            other.set_http_device_info(info(sku));
+            other.set_lan_device(lan_device(sku));
+            assert_eq!(other.batches_segments(), is_batched, "{sku}");
+            assert_eq!(route(&other, true, &[0], false), cloud, "{sku}");
+        }
+    }
+
+    /// Without the Platform API, what the lamp missed is sent over the LAN
+    /// again, and only that
+    #[tokio::test]
+    async fn missed_segments_go_over_the_lan_without_a_cloud_client() {
+        const ID: &str = "H6:07:9M:IS:SE:D0:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .device_mut("H6079", ID)
+            .await
+            .set_lan_device(LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: ID.to_string(),
+                sku: "H6079".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+
+        let missed = MissedSegments {
+            generation: state.control_generation(ID).await,
+            settings: vec![
+                (6, SegmentSetting::Colour((0, 0, 0))),
+                (11, SegmentSetting::Colour((0, 0, 0))),
+            ],
+        };
+        assert!(state.send_missed_segments(ID, &missed).await.unwrap());
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            crate::ble::encode_segment_rgb(SegmentRgbLayout::Rgbic, &[6, 11], 0, 0, 0)
+                .unwrap()
+                .base64()
+        );
     }
 
     #[tokio::test]

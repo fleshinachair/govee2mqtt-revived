@@ -737,8 +737,11 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H6052", DESK).with_iot_api_support(false),
         Quirk::lan_api_capable_light("H6063", WALL_SCONCE),
         // fleshinachair/govee2mqtt-revived#70: the lamp has 14 segments, and
-        // reports them in four pages; the Platform API says 16
-        Quirk::lan_api_capable_light("H6079", FLOOR_LAMP).with_segment_count_override(14),
+        // reports them in four pages; the Platform API says 16. It takes
+        // segment colours over the LAN, going by its owner and its own report.
+        Quirk::lan_api_capable_light("H6079", FLOOR_LAMP)
+            .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 14)
+            .with_segment_count_override(14),
         // See H60B0: same power-on behaviour (revived#11)
         Quirk::lan_api_capable_light("H607C", FLOOR_LAMP)
             .with_color_temp_range(2200, 6500)

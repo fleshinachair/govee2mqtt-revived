@@ -3,7 +3,7 @@ use crate::ble::{
     NotifyEnergyMonitoring, NotifyFloorLampLights, NotifyHumidifierNightlightParams,
     NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm,
     NotifyRiceCookerProgramParams, NotifySegmentColors, NotifyTankWater, NotifyZoneState,
-    SegmentColor, ZoneToggle,
+    SegmentColor, SegmentRgbLayout, ZoneToggle,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
@@ -940,8 +940,9 @@ impl Device {
         }
     }
 
-    /// Records a request that Govee's cloud accepted, for a lamp that reports
-    /// its segments. `generation` is the control generation it was sent with.
+    /// Records a request that was sent over the LAN, or that Govee's cloud
+    /// accepted, for a lamp that reports its segments. `generation` is the
+    /// control generation it was sent with.
     /// If `is_checked`, the lamp's next report is compared with it.
     pub fn note_sent_segments(
         &mut self,
@@ -973,7 +974,7 @@ impl Device {
         }
     }
 
-    /// The segment commands that Govee accepted but the lamp did not carry
+    /// The segment commands that were sent but that the lamp did not carry
     /// out, going by its own report, which must have been stored already. Each
     /// is returned once, to be sent once more, and until then the segments
     /// keep showing what was asked for. A segment that is dark because the
@@ -995,8 +996,8 @@ impl Device {
         (!missed.settings.is_empty()).then_some(missed)
     }
 
-    /// Records what a request to Govee's cloud set, for a lamp whose segments
-    /// are shown from what we know: its own report comes some seconds later,
+    /// Records what a segment request set, for a lamp whose segments are shown
+    /// from what we know: its own report comes some seconds later,
     /// and until then the older colours would be shown again
     pub fn assume_sent_segments_rgb(&mut self, segments: &[u32], (r, g, b): (u8, u8, u8)) {
         if self.reports_segment_colors_as_state() {
@@ -2320,10 +2321,26 @@ impl Device {
             })
     }
 
-    /// A segment colour for this device goes through Govee's cloud, where
-    /// several segments can share a request
-    pub fn sends_segments_through_cloud(&self) -> bool {
-        !self.supports_local_segments() && self.http_device_info.is_some()
+    /// Segment commands for this device wait a moment for each other, so that
+    /// several can share a request: those that go through Govee's cloud, and
+    /// those for a lamp that reports its segments, whose report is compared
+    /// with what was sent
+    pub fn batches_segments(&self) -> bool {
+        if self.supports_local_segments() {
+            self.batched_lan_segments().is_some()
+        } else {
+            self.http_device_info.is_some()
+        }
+    }
+
+    /// How to send a batch of segment commands over the LAN, for a lamp that
+    /// reports its segments
+    pub fn batched_lan_segments(&self) -> Option<(&LanDevice, SegmentRgbLayout)> {
+        if !self.reports_segment_colors_as_state() {
+            return None;
+        }
+        let layout = self.local_segment_protocol()?.segment_rgb_layout()?;
+        Some((self.lan_device.as_ref()?, layout))
     }
 
     pub fn supports_local_segments(&self) -> bool {

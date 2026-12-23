@@ -1,11 +1,11 @@
-//! Segment commands that go through Govee's cloud, gathered into fewer
-//! requests.
+//! Segment commands, gathered into fewer requests.
 //!
 //! Home Assistant sends one command for each segment, so switching a whole
 //! ceiling light on arrives as a dozen commands a moment apart. Govee's cloud
 //! takes a list of segments in one request, but only one colour (or one
 //! brightness) for the whole list. So commands that arrive together are
-//! grouped by what they ask for, and each group goes in one request.
+//! grouped by what they ask for, and each group goes in one request. A lamp
+//! that takes them over the LAN works the same way.
 
 use crate::ble::SegmentColor;
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ pub struct SegmentWish {
     pub brightness: Option<u8>,
 }
 
-/// One thing that Govee's cloud can set on a segment
+/// One thing that a request can set on a segment
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentSetting {
     Brightness(u8),
@@ -42,7 +42,7 @@ impl SegmentSetting {
     }
 }
 
-/// One cloud request
+/// One request, to Govee's cloud or over the LAN
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SegmentRequest {
     Brightness { segments: Vec<u32>, percent: u8 },

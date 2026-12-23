@@ -2,8 +2,9 @@
 //!
 //! Govee's cloud can answer "success" to a segment command that the lamp never
 //! carries out: of 14 segments switched off one after another, an H6079 went on
-//! showing three (fleshinachair/govee2mqtt-revived#70). A lamp that reports its
-//! segments shows which ones, so that those can be sent once more.
+//! showing three (fleshinachair/govee2mqtt-revived#70). Over the LAN there is no
+//! answer at all. A lamp that reports its segments shows which ones it missed,
+//! so that those can be sent once more.
 //!
 //! A command only counts as missed if the segment still shows what it showed
 //! before. Anything else was set by someone else since, and is left alone.
@@ -25,7 +26,7 @@ const TOO_LATE: Duration = Duration::from_secs(60);
 /// wheel sends many
 const EARLIER_LIMIT: usize = 8;
 
-/// A command that Govee accepted, waiting for the lamp's report
+/// A command that was sent, waiting for the lamp's report
 #[derive(Clone, Debug)]
 struct SentSetting {
     segment: u32,
@@ -65,7 +66,7 @@ impl SentSegments {
         self.generation = generation;
     }
 
-    /// Records a command that Govee accepted. `known` is what the segment was
+    /// Records a command that was sent. `known` is what the segment was
     /// thought to show until now; without it there is nothing to compare the
     /// report with.
     pub fn note(

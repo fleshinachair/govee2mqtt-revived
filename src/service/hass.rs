@@ -1720,8 +1720,8 @@ async fn mqtt_light_segment_command(
         wake_segment(&state, &id, segment).await?;
     }
 
-    // A colour that goes through Govee's cloud waits a moment for the other
-    // segments of the light, so that they can share a request. That wait has
+    // For most lights a colour waits a moment for the other segments of the
+    // light, so that they can share a request. That wait has
     // to come before the device's turn to be controlled, which one command at a
     // time would hold up the rest.
     let named_color = command.color.as_ref().map(|c| (c.r, c.g, c.b));
@@ -1736,7 +1736,7 @@ async fn mqtt_light_segment_command(
             && wants_on
             && command.brightness.is_some()
             && device.reports_segment_colors_as_state();
-        if (rgb.is_some() || is_brightness_alone) && device.sends_segments_through_cloud() {
+        if (rgb.is_some() || is_brightness_alone) && device.batches_segments() {
             log::info!("Command for {device} segment {segment}: {payload}");
             return state
                 .batch_segment(
@@ -1753,6 +1753,12 @@ async fn mqtt_light_segment_command(
 
     let device = state.resolve_device_for_control_without_poll(&id).await?;
     log::info!("Command for {device} segment {segment}: {payload}");
+
+    if command.state == "OFF" && device.reports_segment_colors_as_state() {
+        // Dark already, as the lamp or that part of it is off: see
+        // `segment_color_to_send`
+        return Ok(());
+    }
 
     if command.state == "OFF" && device.supports_local_segments() {
         // Black turns one panel off without affecting the others. Not sent to a
@@ -2384,6 +2390,120 @@ mod tests {
                 "{sku} {payload}"
             );
         }
+    }
+
+    /// fleshinachair/govee2mqtt-revived#70: the segments of an H6079 go over
+    /// the LAN, several in one request, and show what was asked for at once
+    #[tokio::test]
+    async fn the_segments_of_an_h6079_go_over_the_lan() {
+        use crate::ble::{
+            encode_segment_brightness, encode_segment_rgb, NotifyFloorLampLights,
+            NotifySegmentColors, SegmentColor, SegmentRgbLayout,
+        };
+        const ID: &str = "H6:07:9S:EG:ME:NT:00:01";
+        const OFF: &str = r#"{"state":"OFF"}"#;
+        const ON: &str = r#"{"state":"ON"}"#;
+
+        let (state, sock) = light_with_loopback_lan("H6079", ID).await;
+        {
+            let mut lamp = state.device_mut("H6079", ID).await;
+            lamp.set_lan_device_status(crate::lan_api::DeviceStatus {
+                on: true,
+                brightness: 100,
+                ..Default::default()
+            });
+            lamp.set_floor_lamp_lights(NotifyFloorLampLights {
+                base: true,
+                pillar: true,
+            });
+            let green = SegmentColor {
+                brightness: 100,
+                r: 0,
+                g: 255,
+                b: 0,
+            };
+            for page in 1..=4 {
+                lamp.set_segment_colors(&NotifySegmentColors {
+                    page,
+                    segments: [green; 4],
+                });
+            }
+        }
+
+        let command = |segment: u32, payload: &str| {
+            mqtt_light_segment_command(
+                Payload(payload.to_string()),
+                Params(IdAndSeg {
+                    id: ID.to_string(),
+                    segment: segment.to_string(),
+                }),
+                State(state.clone()),
+            )
+        };
+        let sent = || async {
+            let mut buf = [0u8; 1500];
+            let len = tokio::time::timeout(Duration::from_secs(5), sock.recv(&mut buf))
+                .await
+                .expect("a command was sent")
+                .expect("recv");
+            let message: serde_json::Value = serde_json::from_slice(&buf[..len]).unwrap();
+            serde_json::from_value::<Vec<String>>(message["msg"]["data"]["command"].clone())
+                .expect("a ptReal command")
+        };
+        let colour = |segments: &[u32], (r, g, b): (u8, u8, u8)| {
+            encode_segment_rgb(SegmentRgbLayout::Rgbic, segments, r, g, b)
+                .unwrap()
+                .base64()
+        };
+        let shown = |segment: u32| {
+            let state = state.clone();
+            async move {
+                let lamp = state.device_by_id(ID).await.unwrap();
+                let color = lamp.segment_color(segment).unwrap();
+                (color.brightness, (color.r, color.g, color.b))
+            }
+        };
+
+        // Off is black, and two at a time share a request
+        let (first, second) = tokio::join!(command(1, OFF), command(12, OFF));
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(sent().await, colour(&[1, 12], (0, 0, 0)));
+        assert_eq!(shown(1).await, (100, (0, 0, 0)));
+        assert_eq!(shown(12).await, (100, (0, 0, 0)));
+
+        // A plain On brings a black segment back as white
+        command(1, ON).await.unwrap();
+        assert_eq!(sent().await, colour(&[1], (255, 255, 255)));
+        assert_eq!(shown(1).await, (100, (255, 255, 255)));
+
+        command(12, r#"{"state":"ON","color":{"r":215,"g":150,"b":255}}"#)
+            .await
+            .unwrap();
+        assert_eq!(sent().await, colour(&[12], (215, 150, 255)));
+        assert_eq!(shown(12).await, (100, (215, 150, 255)));
+
+        command(2, r#"{"state":"ON","brightness":40}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            sent().await,
+            encode_segment_brightness(&[2], 40).unwrap().base64()
+        );
+        assert_eq!(shown(2).await, (40, (0, 255, 0)));
+
+        // Off is not sent to a segment that is dark because the pillar is off,
+        // as it could wake it: the next thing to arrive is for the base
+        state
+            .device_mut("H6079", ID)
+            .await
+            .set_floor_lamp_lights(NotifyFloorLampLights {
+                base: true,
+                pillar: false,
+            });
+        command(1, OFF).await.unwrap();
+        command(13, OFF).await.unwrap();
+        assert_eq!(sent().await, colour(&[13], (0, 0, 0)));
     }
 
     #[test]
