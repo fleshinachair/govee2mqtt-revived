@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-first pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H619A or H619C strip on the LAN | From off, set only a low brightness; from off again, start a fade | Whether it still flashes brighter first |
+
 New in the eightieth pre-release:
 
 | You have | Try | Tell us |

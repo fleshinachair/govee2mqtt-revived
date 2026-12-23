@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eightieth pre-release
+# Govee to MQTT (Revived): eighty-first pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -30,6 +30,18 @@ cannot recover by itself, and relies on being restarted.
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
 
+## New since the eightieth pre-release
+
+* **H619A and H619C strips no longer flash when switched on dim.** Setting only
+  a brightness, or starting a fade, on a strip that is off lit it at its previous
+  brightness for about a quarter of a second. The brightness now goes first, as
+  it already did for a scene. Over the LAN only. The H61C3 keeps the old order
+  for these two, as nobody has tried it there. Found by mnbf9rca on their H619C
+  (#75); **the new order has not been tried on a strip for these two cases.**
+
+mnbf9rca has also confirmed that borrowed scenes play on their H619A and H619C,
+and that Next Scene steps through them (#74).
+
 ## New since the seventy-ninth pre-release
 
 * **Security updates to the libraries inside.** Nine libraries, among them those
@@ -38,9 +50,9 @@ References such as `wez#739` are issues and pull requests in
 * **The cache file is read by a maintained library.** The saved sign-in, device
   lists and scenes were stored through a library that held the bridge on an old
   SQLite with a known vulnerability. The file and its contents stay as they are,
-  so your sign-in should carry over. That is tested automatically, but
-  **has not been tried with a real Govee sign-in:** if you are asked to sign in
-  again after this update, tell us (#77).
+  so your sign-in should carry over. That is tested automatically, but **has not
+  been tried with a real Govee sign-in:** if you are asked to sign in again
+  after this update, tell us (#77).
 * **Pull requests are checked for vulnerable libraries** (#78).
 
 All three from mnbf9rca.

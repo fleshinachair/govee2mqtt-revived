@@ -37,7 +37,17 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eightieth pre-release
+## Status: eighty-first pre-release
+
+On 2026-12-23: H619A and H619C get the brightness before the power-on for a
+brightness alone and for a fade too (`Quirk::brightness_before_power_on`,
+`brightness_goes_first`; fork #75). mnbf9rca saw the flash in both cases on an
+H619C with the seventy-ninth's code. The H61C3 is left out: if it does not report
+a new brightness while off, the power-on would wait five seconds.
+
+---
+
+## Earlier status: eightieth pre-release
 
 On 2026-12-23: fork PRs 76, 77 and 78 from mnbf9rca. `Cargo.lock` security
 updates; `sqlite-cache` replaced by `rusqlite` with the same file format

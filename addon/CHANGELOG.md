@@ -1,5 +1,11 @@
 # Changelog
 
+## Eighty-first pre-release
+
+- H619A and H619C on the LAN: no more flash at the old brightness when the strip is switched on with a brightness or a fade
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eightieth pre-release
 
 - Security updates to nine of the libraries inside
