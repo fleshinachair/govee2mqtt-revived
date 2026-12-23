@@ -182,6 +182,13 @@ pub struct Quirk {
     /// If true, the device applies brightness, colour and effect commands
     /// while staying switched off, so it has to be switched on as well
     pub explicit_power_on: bool,
+    /// With `explicit_power_on`, over the LAN: the brightness goes before the
+    /// power-on for a brightness alone and for a fade too, not only with a
+    /// scene, as the light would flash at its previous brightness. Only for
+    /// models known to report a new brightness while off: the power-on waits
+    /// for that, up to five seconds
+    /// (fleshinachair/govee2mqtt-revived#75).
+    pub brightness_before_power_on: bool,
     /// Over the LAN, a lamp that was off and whose last mode was a music
     /// mode or a scene wakes up resuming that mode and drops a colour or
     /// colour temperature that arrives in the same burst as the power-on
@@ -232,6 +239,7 @@ impl Quirk {
             show_as_preset_buttons: None,
             energy_monitoring: false,
             explicit_power_on: false,
+            brightness_before_power_on: false,
             power_on_colour_settle: None,
             zone_toggles: false,
             hardware_settings: false,
@@ -345,6 +353,11 @@ impl Quirk {
 
     pub fn with_explicit_power_on(mut self) -> Self {
         self.explicit_power_on = true;
+        self
+    }
+
+    pub fn with_brightness_before_power_on(mut self) -> Self {
+        self.brightness_before_power_on = true;
         self
     }
 
@@ -640,7 +653,9 @@ fn load_quirks() -> HashMap<String, Quirk> {
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
         Quirk::lan_api_capable_light("H619B", STRIP),
-        Quirk::lan_api_capable_light("H619C", STRIP).with_explicit_power_on(),
+        Quirk::lan_api_capable_light("H619C", STRIP)
+            .with_explicit_power_on()
+            .with_brightness_before_power_on(),
         Quirk::lan_api_capable_light("H619Z", STRIP),
         Quirk::lan_api_capable_light("H7060", FLOOD),
         Quirk::lan_api_capable_light("H6046", TV_BACK),
@@ -682,7 +697,9 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H618C", STRIP),
         Quirk::lan_api_capable_light("H618E", STRIP),
         Quirk::lan_api_capable_light("H618F", STRIP),
-        Quirk::lan_api_capable_light("H619A", STRIP).with_explicit_power_on(),
+        Quirk::lan_api_capable_light("H619A", STRIP)
+            .with_explicit_power_on()
+            .with_brightness_before_power_on(),
         Quirk::lan_api_capable_light("H619D", STRIP),
         Quirk::lan_api_capable_light("H619E", STRIP),
         Quirk::lan_api_capable_light("H61A0", STRIP),

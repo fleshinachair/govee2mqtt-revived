@@ -1227,18 +1227,23 @@ fn leaving_effect(
     command
 }
 
-/// Set scene brightness before waking a light that would flash at its previous level.
-fn scene_brightness_first(
-    explicit_power_on: bool,
+/// Whether the brightness goes before the power-on, for a light that needs a
+/// power-on of its own and would flash at its previous brightness: with a
+/// scene, and for the models it is known to suit, whenever there is a
+/// brightness
+fn brightness_goes_first(
+    quirk: Option<&Quirk>,
     has_lan: bool,
     known_on: Option<bool>,
     command: &HassLightCommand,
 ) -> bool {
-    explicit_power_on
-        && has_lan
+    let Some(quirk) = quirk.filter(|quirk| quirk.explicit_power_on) else {
+        return false;
+    };
+    has_lan
         && known_on == Some(false)
-        && command.effect.is_some()
         && command.brightness.is_some()
+        && (command.effect.is_some() || quirk.brightness_before_power_on)
 }
 
 /// How long to wait between the power-on and the colour frame, if at all:
@@ -1514,7 +1519,7 @@ async fn run_light_command(
         // power-on get switched on first and a moment to settle (revived#11)
         let settle = power_on_colour_settle(quirk.as_ref(), has_lan, known_on, command);
         let brightness_first =
-            scene_brightness_first(explicit_power_on, has_lan, known_on, command);
+            is_light && brightness_goes_first(quirk.as_ref(), has_lan, known_on, command);
         // Without attributes, the power-on below covers it
         if is_light
             && command.has_attributes()
@@ -1562,6 +1567,12 @@ async fn run_light_command(
             let started = state.device_set_brightness(device, from).await;
             carry_on_if_unconfirmed(started, device, "the start of a fade")
                 .context("mqtt_light_command: state.device_set_brightness")?;
+            if brightness_first {
+                state
+                    .device_light_power_on(device, true)
+                    .await
+                    .context("mqtt_light_command: state.device_power_on")?;
+            }
             if let Some(color) = &command.color {
                 state
                     .device_set_color_rgb(device, color.r, color.g, color.b)
@@ -2305,12 +2316,9 @@ mod tests {
     }
 
     #[test]
-    fn scene_brightness_precedes_explicit_power_on_only_when_off_over_lan() {
+    fn brightness_precedes_explicit_power_on_only_when_off_over_lan() {
         let scene = light_command(r#"{"state":"ON","brightness":1,"effect":"Bonfire"}"#);
-        let first = |sku, lan, on| {
-            let explicit = resolve_quirk(sku).is_some_and(|q| q.explicit_power_on);
-            scene_brightness_first(explicit, lan, on, &scene)
-        };
+        let first = |sku, lan, on| brightness_goes_first(resolve_quirk(sku), lan, on, &scene);
         assert!(first("H619A", true, Some(false)));
         assert!(first("H619C", true, Some(false)));
         assert!(first("H61C3", true, Some(false)));
@@ -2321,9 +2329,61 @@ mod tests {
 
         let plain = light_command(r#"{"state":"ON","brightness":1}"#);
         let effect = light_command(r#"{"state":"ON","effect":"Bonfire"}"#);
-        let before = |cmd| scene_brightness_first(true, true, Some(false), cmd);
-        assert!(!before(&plain));
-        assert!(!before(&effect));
+        let fade = light_command(r#"{"state":"ON","brightness":50,"transition":5}"#);
+        let before = |sku, cmd| brightness_goes_first(resolve_quirk(sku), true, Some(false), cmd);
+        for sku in ["H619A", "H619C"] {
+            assert!(before(sku, &plain));
+            assert!(before(sku, &fade));
+            assert!(!before(sku, &effect), "no brightness to send");
+        }
+        // Not tried on this one, see `Quirk::brightness_before_power_on`
+        assert!(!before("H61C3", &plain));
+        assert!(!before("H61C3", &fade));
+        assert!(!before("H61A0", &plain));
+    }
+
+    /// What goes out first over the LAN for a strip that is off. A command
+    /// ends there in a unit test: waiting for the strip's reply needs a
+    /// `LanClient`, which binds UDP 4002.
+    #[tokio::test]
+    async fn a_strip_that_is_off_gets_its_brightness_before_the_power_on() {
+        const DIM: &str = r#"{"state":"ON","brightness":1}"#;
+        const FADE: &str = r#"{"state":"ON","brightness":50,"transition":5}"#;
+        const PLAIN: &str = r#"{"state":"ON"}"#;
+        let cases = [
+            ("H619C", "H6:19:0C:OF:F0:00:00:01", DIM, "brightness", 1),
+            ("H619C", "H6:19:0C:OF:F0:00:00:02", FADE, "brightness", 1),
+            ("H619A", "H6:19:0A:OF:F0:00:00:03", DIM, "brightness", 1),
+            ("H619A", "H6:19:0A:OF:F0:00:00:04", PLAIN, "turn", 1),
+            ("H61C3", "H6:1C:03:OF:F0:00:00:05", DIM, "turn", 1),
+            ("H61C3", "H6:1C:03:OF:F0:00:00:06", FADE, "turn", 1),
+        ];
+        for (sku, id, payload, cmd, value) in cases {
+            let (state, sock) = light_with_loopback_lan(sku, id).await;
+            state
+                .device_mut(sku, id)
+                .await
+                .set_lan_device_status(crate::lan_api::DeviceStatus {
+                    on: false,
+                    brightness: 100,
+                    ..Default::default()
+                });
+
+            let result = apply_light_command(payload, id, &state).await;
+            assert!(result.is_err(), "the status poll has no LAN client");
+
+            let mut buf = [0u8; 1500];
+            let len = tokio::time::timeout(Duration::from_secs(5), sock.recv(&mut buf))
+                .await
+                .expect("a command was sent")
+                .expect("recv");
+            let sent: serde_json::Value = serde_json::from_slice(&buf[..len]).unwrap();
+            assert_eq!(
+                sent,
+                serde_json::json!({"msg": {"cmd": cmd, "data": {"value": value}}}),
+                "{sku} {payload}"
+            );
+        }
     }
 
     #[test]
