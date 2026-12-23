@@ -316,7 +316,6 @@ remove it.
 
 |ENV|App Config|Default|Purpose|
 |---|----------|-------|-------|
-|`GOVEE_EXTRA_SCENE_MODELS=H608B`|`extra_scene_models`|*(none)*|Borrow scenes from comma-separated models. Effects such as Bonfire (H608B) require LAN control and may not work on every light.|
 |`GOVEE_PREFER_LAN_SCENES=true`|`prefer_lan_scenes`|*(off)*|Send a light's scenes over the LAN first, even when an API key is set|
 
 With an API key, scenes go through Govee's cloud, which can take seconds or
@@ -350,6 +349,29 @@ cannot be reached over the LAN, and the bridge waits up to 15 seconds for the
 scene library, rather than 3, before giving up on the LAN. From smint86's work
 on [wez/govee2mqtt#754](https://github.com/wez/govee2mqtt/pull/754); tried by
 them on an H6871 only.
+
+### Scenes from other models
+
+|ENV|App Config|Default|Purpose|
+|---|----------|-------|-------|
+|`GOVEE_EXTRA_SCENE_MODELS=H608B`|`extra_scene_models`|*(none)*|Offer the scenes of these models, separated by commas, on your other lights too|
+
+Some lights can play scenes that Govee only lists for another model. With
+`H608B` here, each light on the LAN also gets the scenes of the H608B, with the
+model in the name, such as `Bonfire (H608B)`. Its own scenes stay as they are.
+
+* A borrowed scene goes over the LAN, whether or not there is an API key. A
+  light that is not on the LAN is not offered any. One that is first found on
+  the LAN after the bridge has started gets them the next time the bridge
+  restarts.
+* It may look different on your light, or do nothing.
+* If you use `allowed_effects`, add the borrowed scenes you want to it by their
+  full name.
+* A model with a long list makes the effect list of every light longer. See
+  [Effects (Scenes)](#effects-scenes) if that is a problem for Google Home.
+
+From mnbf9rca, who tried Bonfire and Mysterious of the H608B on H619A and H619C
+strips.
 
 ## Music Mode
 
