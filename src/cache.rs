@@ -77,21 +77,28 @@ impl Cache {
             self.next_gc = Instant::now() + Duration::from_secs(900 * 1024);
         }
         let table = self.table(topic)?;
-        let value: Option<(Vec<u8>, i64)> = self
+        let value: Option<(Vec<u8>, i64, i64)> = self
             .connection
             .query_row(
-                &format!("SELECT v, ttl FROM {table} WHERE k = ?1"),
+                &format!("SELECT v, ttl, expiry FROM {table} WHERE k = ?1"),
                 [key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some((data, ttl)) = value {
-            // A read-only disk must not make a saved login unusable.
-            if let Err(err) = self.connection.execute(
-                &format!("UPDATE {table} SET expiry = ?1 WHERE k = ?2"),
-                rusqlite::params![now.saturating_add(ttl), key],
-            ) {
-                log::debug!("Could not extend cache retention: {err:#}");
+        if let Some((data, ttl, expiry)) = value {
+            // An entry in use is kept, but reads are frequent (several at each
+            // state change of a device without scenes) and each write wears the
+            // SD card that many bridges run from. So it is only written once
+            // half of its time has gone.
+            let is_due = expiry.saturating_sub(now) < ttl / 2;
+            if is_due {
+                // A read-only disk must not make a saved login unusable.
+                if let Err(err) = self.connection.execute(
+                    &format!("UPDATE {table} SET expiry = ?1 WHERE k = ?2"),
+                    rusqlite::params![now.saturating_add(ttl), key],
+                ) {
+                    log::debug!("Could not extend cache retention: {err:#}");
+                }
             }
             Ok(Some(data))
         } else {
@@ -1213,6 +1220,40 @@ mod test {
             assert!(expiry >= Utc::now().timestamp() + 3500);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Each write wears the SD card that many bridges run from
+    #[test]
+    fn a_read_extends_an_entry_only_once_half_its_time_has_gone() {
+        const TTL: i64 = 3600;
+        let cache = fresh_cache();
+        let mut cache = cache.lock();
+        cache
+            .set("test", "key", b"value", Duration::from_secs(TTL as u64))
+            .unwrap();
+        let mut expiry_after_read = |remaining: i64| -> (i64, i64) {
+            let before = Utc::now().timestamp() + remaining;
+            cache
+                .connection
+                .execute("UPDATE topic_ORSXG5A SET expiry = ?1", [before])
+                .unwrap();
+            assert_eq!(cache.read("test", "key").unwrap().unwrap(), b"value");
+            let after = cache
+                .connection
+                .query_row("SELECT expiry FROM topic_ORSXG5A", [], |row| row.get(0))
+                .unwrap();
+            (before, after)
+        };
+
+        let (before, after) = expiry_after_read(TTL - 60);
+        assert_eq!(after, before, "nothing to write yet");
+        let (before, after) = expiry_after_read(TTL / 2 + 60);
+        assert_eq!(after, before, "nothing to write yet");
+        let (before, after) = expiry_after_read(TTL / 2 - 60);
+        assert!(after >= before + TTL / 2, "kept for its full time again");
+        // Expired, but not cleaned up yet
+        let (before, after) = expiry_after_read(-60);
+        assert!(after >= before + TTL, "kept for its full time again");
     }
 
     #[tokio::test]
