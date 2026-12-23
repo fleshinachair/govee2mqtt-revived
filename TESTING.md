@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the seventy-ninth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H619A, H619C or H61C3 strip on the LAN | With the strip off, start a scene together with a low brightness; then, from off again, set only a low brightness | Whether it flashes brighter first, whether Home Assistant shows it as on, and whether an H61C3 takes several seconds to start |
+
 New in the seventy-eighth pre-release:
 
 | You have | Try | Tell us |

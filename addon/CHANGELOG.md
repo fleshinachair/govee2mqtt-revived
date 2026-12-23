@@ -1,5 +1,12 @@
 # Changelog
 
+## Seventy-ninth pre-release
+
+- H619A and H619C: the strip no longer shows as off while an effect plays
+- H619A, H619C and H61C3 on the LAN: a dim scene started from off no longer flashes at the old brightness first (not tried on an H61C3)
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Seventy-eighth pre-release
 
 - New setting `extra_scene_models`, empty by default: offer the scenes of another model, such as `H608B`, on your other lights. Only for lights on the LAN

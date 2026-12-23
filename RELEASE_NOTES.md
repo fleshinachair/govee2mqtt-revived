@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): seventy-eighth pre-release
+# Govee to MQTT (Revived): seventy-ninth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,19 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the seventy-eighth pre-release
+
+* **H619A and H619C strips no longer show as off while an effect plays.** They
+  take a brightness, colour or effect without counting as switched on, so the
+  bridge now switches them on as well, as it already did for the H61C3.
+* **A dim scene no longer starts with a bright flash on these strips.** When a
+  scene and a brightness are sent together over the LAN to an H619A, H619C or
+  H61C3 that is off, the brightness now goes first, then the power, then the
+  scene. **Not tried on an H61C3:** if yours now takes about five seconds longer
+  to start a scene from off, tell us.
+
+Both from mnbf9rca, who tried them on an H619A and an H619C (#75).
 
 ## New since the seventy-seventh pre-release
 

@@ -37,7 +37,18 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: seventy-eighth pre-release
+## Status: seventy-ninth pre-release
+
+On 2026-12-23: fork PR 75 from mnbf9rca. H619A and H619C get
+`explicit_power_on`, and a scene with a brightness sent over the LAN to such a
+light that is known to be off goes brightness, power, scene
+(`scene_brightness_first`), as power first flashed at the old brightness. Tried
+by the author on both strips, not on an H61C3. Open: a brightness alone, or a
+fade, from off still powers on first and may flash.
+
+---
+
+## Earlier status: seventy-eighth pre-release
 
 On 2026-12-23: fork PR 74 from mnbf9rca, `extra_scene_models`: lights are also
 offered the scenes of other models, labelled `Bonfire (H608B)` and sent over the
