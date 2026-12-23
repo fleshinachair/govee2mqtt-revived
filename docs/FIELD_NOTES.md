@@ -76,6 +76,11 @@ and H60B0 rules are in `src/ble.rs`.
   third-party [ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble)
   specs, marked speculative, call the second block "ripple" (the side ring) and
   use subtype `5a`; that form was also accepted and looked the same.
+- With the first three bytes dropped, an H60B0 ripple light that is not yet
+  moving stands still; one that is moving keeps moving, which the comparisons
+  above could not show. Sent as `5a <length - 1>` without the `0a`, Ocean, Nebula
+  and Saturn set it moving after White Light (firmware 1.00.15). Saturn then
+  matched the Govee app by eye. This is the form now sent.
 - The H60B0's bottom white downlight stayed off during every scene, the cloud
   one included.
 - On four `sceneType` 2 models the generic `02` looks right: sending the same

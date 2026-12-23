@@ -800,10 +800,11 @@ struct ScenePrefixRules {
     skus: &'static [&'static str],
     /// The multi-packet line prefix. Almost every model uses 0xa3.
     line_prefix: u8,
-    /// `(marker, length)` of a header to drop before the prefixes are applied,
-    /// for models whose parameters begin with a marker byte and a length
-    /// instead of with the scene data.
-    header: Option<(u8, usize)>,
+    /// `(library marker, upload marker)`, for models whose parameters are
+    /// wrapped as `<marker> <length, 2 bytes> 0a <layers> <second block>`.
+    /// They are sent with the upload marker and without the 0x0a, which the
+    /// length counts. The prefixes do not apply to them.
+    header: Option<(u8, u8)>,
     /// Ordered (prefix_to_remove, prefix_to_add) pairs. The first entry whose
     /// `prefix_to_remove` matches the start of the scene parameters wins.
     prefixes: &'static [(&'static [u8], &'static [u8])],
@@ -839,14 +840,16 @@ const SCENE_PREFIX_RULES: &[ScenePrefixRules] = &[
         prefixes: &[(&[0x0a], &[0x0a]), (&[], &[0x02])],
     },
     // Same scene data as the H607C, but wrapped: `51 <length, 2 bytes>`, the
-    // 0x0a block, then a second length-prefixed block. The lamp ignores the
-    // upload with the header on it, and plays a different animation with the
-    // generic 0x02 in front. Everything after the header, sent as one upload,
-    // matched the Platform API by eye.
+    // 0x0a block, then a second length-prefixed block for the ripple light.
+    // The lamp ignores the upload with the header on it, and plays a different
+    // animation with the generic 0x02 in front. With only the header dropped
+    // the colours are right, but a ripple light that is not yet moving stands
+    // still. Sent as `5a <length - 1>` and without the 0x0a it moves (Ocean,
+    // Nebula and Saturn on an H60B0 with firmware 1.00.15).
     ScenePrefixRules {
         skus: &["H60B0"],
         line_prefix: 0xa3,
-        header: Some((0x51, 3)),
+        header: Some((0x51, 0x5a)),
         prefixes: &[(&[0x0a], &[0x0a]), (&[], &[0x02])],
     },
     ScenePrefixRules {
@@ -900,7 +903,7 @@ const SCENE_PREFIX_RULES: &[ScenePrefixRules] = &[
 /// The `sceneType` of a scene library entry whose parameters all start with
 /// 0x0a (or with `51 <length, 2 bytes>` and then 0x0a). Seen on the H2800,
 /// H607C, H16B0, H610A, H6079 and H60B0 libraries, and the rules above for
-/// those models all send 0x0a parameters unchanged (after the H60B0 header).
+/// those models all send 0x0a parameters unchanged (or rewrapped, for the H60B0).
 const SCENE_TYPE_6: u32 = 6;
 
 /// Used for a model with no entry above whose scene says it is `sceneType` 6:
@@ -909,7 +912,7 @@ const SCENE_TYPE_6: u32 = 6;
 const SCENE_TYPE_6_RULES: ScenePrefixRules = ScenePrefixRules {
     skus: &[],
     line_prefix: 0xa3,
-    header: Some((0x51, 3)),
+    header: Some((0x51, 0x5a)),
     prefixes: &[(&[0x0a], &[0x0a]), (&[], &[0x02])],
 };
 
@@ -934,12 +937,17 @@ impl ScenePrefixRules {
     /// Strip the model's expected prefix and substitute the replacement.
     /// If no rule matches, the parameters are used verbatim.
     fn apply(&self, params: Vec<u8>) -> Vec<u8> {
-        let params = match self.header {
-            Some((marker, len)) if params.first() == Some(&marker) && params.len() > len => {
-                params[len..].to_vec()
+        if let (Some((library, upload)), [marker, high, low, 0x0a, rest @ ..]) =
+            (self.header, params.as_slice())
+        {
+            let len = u16::from_be_bytes([*high, *low]);
+            if let Some(len) = len.checked_sub(1).filter(|_| *marker == library) {
+                let mut result = vec![upload];
+                result.extend_from_slice(&len.to_be_bytes());
+                result.extend_from_slice(rest);
+                return result;
             }
-            _ => params,
-        };
+        }
         for (remove, add) in self.prefixes {
             if params.starts_with(remove) {
                 let mut result = add.to_vec();
@@ -3033,16 +3041,34 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
     }
 
     #[test]
-    fn scene_prefix_rules_h60b0_drop_the_wrapper_header() {
+    fn scene_prefix_rules_h60b0_rewrap_the_parameters() {
         let rules = ScenePrefixRules::for_sku("H60B0");
         // Start of the "Ocean" parameters from the H60B0 scene library
         assert_eq!(
             rules.apply(vec![0x51, 0x00, 0x6d, 0x0a, 0x03, 0x25]),
-            vec![0x0a, 0x03, 0x25]
+            vec![0x5a, 0x00, 0x6c, 0x03, 0x25]
         );
-        // Too short to hold anything after the header: left for the prefixes
+        // Too short to be wrapped: left for the prefixes
         assert_eq!(rules.apply(vec![0x51]), vec![0x02, 0x51]);
         assert_eq!(rules.apply(vec![]), vec![0x02]);
+    }
+
+    /// The upload that set the ripple light of an H60B0 moving
+    #[test]
+    fn h60b0_nebula_frames() {
+        const NEBULA_PARAM: &str =
+            "UQAuCgErAAAAAQIB/00BgBQUA6oUBf86Nxak/g+l//8zSP8AAAAAgAAAygAAAgAB/wAMAQoBAAE7NwEAAAEA";
+        let command = SetSceneCode::new(15879, NEBULA_PARAM.to_string(), "H60B0".to_string(), None);
+        assert_eq!(
+            scene_hex(&command).lines().collect::<Vec<_>>(),
+            [
+                "a3 00 01 04 5a 00 2d 01 2b 00 00 00 01 02 01 ff 4d 01 80 ca",
+                "a3 01 14 14 03 aa 14 05 ff 3a 37 16 a4 fe 0f a5 ff ff 33 3d",
+                "a3 02 48 ff 00 00 00 00 80 00 00 ca 00 00 02 00 01 ff 00 a0",
+                "a3 ff 0c 01 0a 01 00 01 3b 37 01 00 00 01 00 00 00 00 00 57",
+                "33 05 04 07 3e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0b",
+            ]
+        );
     }
 
     #[test]
@@ -3104,8 +3130,8 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
             ),
             (
                 "H60B0",
-                &[0x51, 0x00, 0x06, 0x0a, 0x04, 0x27, 0x00],
-                "a3 ff 01 01 0a 04 27 00 00 00 00 00 00 00 00 00 00 00 00 75",
+                &[0x51, 0x00, 0x04, 0x0a, 0x04, 0x27, 0x00],
+                "a3 ff 01 01 5a 00 03 04 27 00 00 00 00 00 00 00 00 00 00 26",
             ),
             (
                 "H6022",
