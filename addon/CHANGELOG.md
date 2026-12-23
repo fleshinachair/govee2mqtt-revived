@@ -1,5 +1,11 @@
 # Changelog
 
+## Seventy-eighth pre-release
+
+- New setting `extra_scene_models`, empty by default: offer the scenes of another model, such as `H608B`, on your other lights. Only for lights on the LAN
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Seventy-seventh pre-release
 
 - H6079 Floor Lamp Pro: a segment command that Govee accepted but the lamp missed is sent once more (needs the account sign-in; not tried on the lamp)

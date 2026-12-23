@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the seventy-eighth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light on the LAN that plays scenes | Set `extra_scene_models` to `H608B`, restart, and pick a few effects that end in `(H608B)` | Your light's model, and which of them play, look different or do nothing |
+
 New in the seventy-seventh pre-release:
 
 | You have | Try | Tell us |

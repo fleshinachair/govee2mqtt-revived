@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): seventy-seventh pre-release
+# Govee to MQTT (Revived): seventy-eighth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,20 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the seventy-seventh pre-release
+
+* **Borrow scenes from another model.** A new setting, empty by default
+  (`extra_scene_models`, `GOVEE_EXTRA_SCENE_MODELS`). List a model there, such
+  as `H608B`, and your other lights on the LAN also get its scenes, with the
+  model in the name: `Bonfire (H608B)`. A borrowed scene always goes over the
+  LAN, and may look different on your light or do nothing. With the setting
+  empty, nothing changes. From mnbf9rca, who tried two scenes of the H608B on
+  H619A and H619C strips (#74). See
+  [Scenes from other models](docs/CONFIG.md#scenes-from-other-models).
+
+Wueschli has since confirmed that Ocean starts the ripple light of their H60B0
+(#72).
 
 ## New since the seventy-sixth pre-release
 

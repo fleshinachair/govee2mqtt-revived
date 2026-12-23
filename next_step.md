@@ -37,7 +37,19 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: seventy-seventh pre-release
+## Status: seventy-eighth pre-release
+
+On 2026-12-23: fork PR 74 from mnbf9rca, `extra_scene_models`: lights are also
+offered the scenes of other models, labelled `Bonfire (H608B)` and sent over the
+LAN only. Added on top: only lights on the LAN are offered them (Next Scene
+stopped at the first one elsewhere), and `State::borrowed_scenes` keeps them in
+memory for a day (5 minutes after a failure), as the list is looked up at every
+state change. Known gap: a solid colour picked in the Govee app does not end the
+name of a borrowed scene, as for a DIY scene.
+
+---
+
+## Earlier status: seventy-seventh pre-release
 
 On 2026-12-23: H6079 segment commands that Govee accepted but the lamp's own
 report shows it missed are sent once more (`segment_resend.rs`,
