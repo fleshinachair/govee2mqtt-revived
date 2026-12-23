@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): seventy-fifth pre-release
+# Govee to MQTT (Revived): seventy-sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,26 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the seventy-fifth pre-release
+
+* **H6054: brightness no longer stops at 35%.** Since the pre-release that made
+  its colours work (14 December), brightness went to the H6054 as 0 to 100 over
+  Govee's account connection, where the lamp counts from 20 to 254. Setting 100%
+  read back as 35%, and a scene saved from that got darker each time it was
+  applied. It is now sent on the lamp's own scale. **Not tried on an H6054**, so
+  tell us if it is too bright or too dim. Found by pcmike (#73).
+* **H60B0: scenes over the LAN start the ripple light.** After a white scene, a
+  scene such as Ocean lit the ripple light but left it standing still, unlike
+  the Govee app. Scenes are now packed the way that sets it moving. From
+  Wueschli, who tried the packets by hand on their lamp (#72). The same packing
+  is used for a model we have no rule for, if its scenes are wrapped in the same
+  way; that has not been tried.
+* **H6079 Floor Lamp Pro: segments follow the base and the pillar.** Segments 1
+  to 9 are the pillar and 10 to 14 the base. With only one of the two on, the
+  segments of the other now show as off. Turning a segment on while the lamp is
+  off now turns the lamp on, and turning one on while only its part is off turns
+  that part on; before, nothing happened. From iskiselev (#70).
 
 ## New since the seventy-fourth pre-release
 

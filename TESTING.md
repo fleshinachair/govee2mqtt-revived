@@ -66,6 +66,14 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the seventy-sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H6054 and a Govee account login | Set brightness to 100%, 50% and 10% in Home Assistant | Whether the slider stays where you put it, and whether the light matches what the Govee app shows |
+| An H60B0 on the LAN, with LAN scenes on | Pick White Light, then Ocean, Nebula or Saturn | Whether the ripple light moves, and whether any scene looks wrong |
+| An H6079 Floor Lamp Pro | Turn on only the base, then turn on one of segments 1 to 9; turn the lamp off and turn a segment on | Whether segments 1 to 9 show as off at first, and whether the pillar, and then the lamp, comes on |
+
 New in the seventy-fifth pre-release:
 
 | You have | Try | Tell us |

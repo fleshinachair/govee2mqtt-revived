@@ -37,7 +37,19 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: seventy-fifth pre-release
+## Status: seventy-sixth pre-release
+
+On 2026-12-23: H6054 brightness over IoT on the 20 to 254 scale
+(`iot_brightness_to_send`; fork #73, pcmike; caused by the 2026-12-14 quirk,
+inferred from 100 reading back as exactly 35%, untried on the lamp); fork PR 72
+(Wueschli) merged: H60B0 scenes rewrapped as `5a <len - 1>`, also in the
+fallback for unlisted `sceneType` 6 models; H6079 segments follow base and
+pillar (`Device::segment_wake`; fork #70, iskiselev, who does not want the
+"only one segment" option).
+
+---
+
+## Earlier status: seventy-fifth pre-release
 
 On 2026-12-21: three H6079 segment fixes after iskiselev's test of the 74th
 (fork #70): cloud segment commands are remembered (`assume_cloud_segments_*`),

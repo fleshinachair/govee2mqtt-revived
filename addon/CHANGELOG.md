@@ -1,5 +1,13 @@
 # Changelog
 
+## Seventy-sixth pre-release
+
+- H6054: brightness is sent on the lamp's own scale, so 100% no longer reads back as 35% (not tried on an H6054)
+- H60B0: scenes sent over the LAN start the ripple light moving
+- H6079 Floor Lamp Pro: segments show as off while their part of the lamp (base or pillar) is off, and turning a segment on wakes the lamp or that part
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Seventy-fifth pre-release
 
 - H6079 Floor Lamp Pro: a segment switched off no longer shows as on again for a few seconds, the lamp has 14 segments instead of 16, and its segments show as off while the lamp is off
