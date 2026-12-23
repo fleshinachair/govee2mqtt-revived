@@ -1,5 +1,12 @@
 # Changelog
 
+## Eightieth pre-release
+
+- Security updates to nine of the libraries inside
+- The cache file, with your saved sign-in, is read by a maintained library. The file stays as it is; if you are asked to sign in again after this update, please tell us
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Seventy-ninth pre-release
 
 - H619A and H619C: the strip no longer shows as off while an effect plays

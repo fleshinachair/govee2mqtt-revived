@@ -37,7 +37,19 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: seventy-ninth pre-release
+## Status: eightieth pre-release
+
+On 2026-12-23: fork PRs 76, 77 and 78 from mnbf9rca. `Cargo.lock` security
+updates; `sqlite-cache` replaced by `rusqlite` with the same file format
+(`cache.rs`); `cargo audit` on pull requests (`audit.yml`). Added on top: a read
+extends an entry on disk only once half its time has gone, not at every read.
+Known: Purge Caches empties the file and no longer deletes it, so it does not
+repair a corrupt one; and a purge or invalidation during a sign-in drops the
+result of that sign-in. Upgrade tried by the author with an API key only.
+
+---
+
+## Earlier status: seventy-ninth pre-release
 
 On 2026-12-23: fork PR 75 from mnbf9rca. H619A and H619C get
 `explicit_power_on`, and a scene with a brightness sent over the LAN to such a
@@ -715,10 +727,9 @@ Seen and not taken, to revisit if someone with the device or symptom appears:
 
 * A power-off sent just after a scene can be undone by the scene finishing
   (sabsteef/govee2mqtt@d43050489).
-* Bundled SQLite is affected by RUSTSEC-2026-0459. It needs a crafted database
-  and WAL file in the cache directory. Upgrading means replacing `sqlite-cache`,
-  which holds the saved sign-in (mnbf9rca/govee2mqtt, branch
-  `replace-sqlite-cache`).
+* Bundled SQLite was affected by RUSTSEC-2026-0459, which needs a crafted
+  database and WAL file in the cache directory. Done in the eightieth
+  pre-release.
 * Features: H7105 fan modes (lsjohnston626), H7129 purifier (skwash), H5192
   meat thermometer (IamTheLoki), brightness-only segments (Felix-Chaos).
 

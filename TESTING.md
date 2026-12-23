@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eightieth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A Govee account signed in, with or without two-step verification | Update from the previous version and restart | Whether you stay signed in, or are asked for your sign-in or a code again |
+
 New in the seventy-ninth pre-release:
 
 | You have | Try | Tell us |

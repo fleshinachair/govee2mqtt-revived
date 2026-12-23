@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): seventy-ninth pre-release
+# Govee to MQTT (Revived): eightieth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,24 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the seventy-ninth pre-release
+
+* **Security updates to the libraries inside.** Nine libraries, among them those
+  for encrypted connections, move to versions without known vulnerabilities
+  (#76).
+* **The cache file is read by a maintained library.** The saved sign-in, device
+  lists and scenes were stored through a library that held the bridge on an old
+  SQLite with a known vulnerability. The file and its contents stay as they are,
+  so your sign-in should carry over. That is tested automatically, but
+  **has not been tried with a real Govee sign-in:** if you are asked to sign in
+  again after this update, tell us (#77).
+* **Pull requests are checked for vulnerable libraries** (#78).
+
+All three from mnbf9rca.
+
+iskiselev has since confirmed on their H6079 that a segment that misses a command
+gets it again: all 14 now end up off (#70).
 
 ## New since the seventy-eighth pre-release
 
