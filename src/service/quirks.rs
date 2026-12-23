@@ -640,7 +640,7 @@ fn load_quirks() -> HashMap<String, Quirk> {
         // at <https://app-h5.govee.com/user-manual/wlan-guide>
         Quirk::lan_api_capable_light("H6072", FLOOR_LAMP),
         Quirk::lan_api_capable_light("H619B", STRIP),
-        Quirk::lan_api_capable_light("H619C", STRIP),
+        Quirk::lan_api_capable_light("H619C", STRIP).with_explicit_power_on(),
         Quirk::lan_api_capable_light("H619Z", STRIP),
         Quirk::lan_api_capable_light("H7060", FLOOD),
         Quirk::lan_api_capable_light("H6046", TV_BACK),
@@ -682,7 +682,7 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H618C", STRIP),
         Quirk::lan_api_capable_light("H618E", STRIP),
         Quirk::lan_api_capable_light("H618F", STRIP),
-        Quirk::lan_api_capable_light("H619A", STRIP),
+        Quirk::lan_api_capable_light("H619A", STRIP).with_explicit_power_on(),
         Quirk::lan_api_capable_light("H619D", STRIP),
         Quirk::lan_api_capable_light("H619E", STRIP),
         Quirk::lan_api_capable_light("H61A0", STRIP),
@@ -932,8 +932,10 @@ mod test {
     }
 
     #[test]
-    fn only_the_h61c3_needs_an_explicit_power_on() {
+    fn explicit_power_on_for_h619a_h619c_and_h61c3() {
         let needs = |sku| resolve_quirk(sku).map(|q| q.explicit_power_on);
+        assert_eq!(needs("H619A"), Some(true));
+        assert_eq!(needs("H619C"), Some(true));
         assert_eq!(needs("H61C3"), Some(true));
         assert_eq!(needs("H61A0"), Some(false));
     }
