@@ -226,8 +226,7 @@ fn open_cache_file(cache_file: &Path) -> anyhow::Result<Mutex<Cache>> {
     if let Some(dir) = cache_file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {dir:?}"))?;
     }
-    let conn = Connection::open(cache_file)
-        .with_context(|| format!("opening {cache_file:?}"))?;
+    let conn = Connection::open(cache_file).with_context(|| format!("opening {cache_file:?}"))?;
     new_cache(conn).with_context(|| format!("initializing {cache_file:?}"))
 }
 
@@ -571,9 +570,11 @@ mod test {
         })
         .await
         .expect("seed the login entry");
-        cache_get_inner(&cache, opts("purge-dropped-scenes", Duration::ZERO), async {
-            Ok::<_, anyhow::Error>(CacheComputeResult::Value("SCENES".to_string()))
-        })
+        cache_get_inner(
+            &cache,
+            opts("purge-dropped-scenes", Duration::ZERO),
+            async { Ok::<_, anyhow::Error>(CacheComputeResult::Value("SCENES".to_string())) },
+        )
         .await
         .expect("seed the device data entry");
 
@@ -1053,13 +1054,22 @@ mod test {
         cache.memory_put("mem-b", "shared", b"b".to_vec(), ttl);
         cache.memory_put("mem-a", "expired", b"x".to_vec(), Duration::ZERO);
 
-        assert_eq!(cache.memory_get("mem-a", "shared").as_deref(), Some(&b"a"[..]));
-        assert_eq!(cache.memory_get("mem-b", "shared").as_deref(), Some(&b"b"[..]));
+        assert_eq!(
+            cache.memory_get("mem-a", "shared").as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            cache.memory_get("mem-b", "shared").as_deref(),
+            Some(&b"b"[..])
+        );
         assert_eq!(cache.memory_get("mem-a", "expired"), None);
 
         cache.invalidate("mem-a", "shared").unwrap();
         assert_eq!(cache.memory_get("mem-a", "shared"), None);
-        assert_eq!(cache.memory_get("mem-b", "shared").as_deref(), Some(&b"b"[..]));
+        assert_eq!(
+            cache.memory_get("mem-b", "shared").as_deref(),
+            Some(&b"b"[..])
+        );
     }
 
     /// wez/govee2mqtt#702: when the disk cache stops accepting writes while it
@@ -1189,7 +1199,9 @@ mod test {
             let expiry: i64 = cache
                 .lock()
                 .connection
-                .query_row("SELECT expiry FROM topic_OVXGI33DFVQXA2I", [], |row| row.get(0))
+                .query_row("SELECT expiry FROM topic_OVXGI33DFVQXA2I", [], |row| {
+                    row.get(0)
+                })
                 .unwrap();
             assert!(expiry >= Utc::now().timestamp() + 3500);
         }

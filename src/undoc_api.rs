@@ -760,7 +760,12 @@ impl GoveeUndocumentedApi {
             }
             None => {}
         }
-        cache.set("undoc-api", "account-info-owner", account.as_bytes(), ONE_YEAR)
+        cache.set(
+            "undoc-api",
+            "account-info-owner",
+            account.as_bytes(),
+            ONE_YEAR,
+        )
     }
 
     /// Cache entries that hold this account's sign-in state rather than device
