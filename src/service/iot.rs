@@ -107,8 +107,9 @@ impl IotClient {
         Ok(())
     }
 
-    pub async fn set_brightness(&self, device: &DeviceEntry, percent: u8) -> anyhow::Result<()> {
-        log::trace!("set_brightness for {} to {percent}", device.device);
+    /// `value` is a percentage for most models, see `iot_brightness_to_send`
+    pub async fn set_brightness(&self, device: &DeviceEntry, value: u8) -> anyhow::Result<()> {
+        log::trace!("set_brightness for {} to {value}", device.device);
         let device_topic = device.device_topic()?;
         self.client
             .publish(
@@ -117,7 +118,7 @@ impl IotClient {
                     "msg": {
                         "cmd": "brightness",
                         "data": {
-                            "val": percent,
+                            "val": value,
                         },
                         "cmdVersion": 0,
                         "transaction": format!("v_{}000", ms_timestamp()),

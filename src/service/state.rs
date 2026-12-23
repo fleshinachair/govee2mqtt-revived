@@ -13,7 +13,7 @@ use crate::platform_api::{
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_login::AccountLogin;
 use crate::service::coordinator::Coordinator;
-use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
+use crate::service::device::{iot_brightness_to_send, lan_scenes_wanted, Device, GroupLight};
 use crate::service::hass::{topic_safe_id, HassClient};
 use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
@@ -959,7 +959,8 @@ impl State {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} brightness");
-                    iot.set_brightness(&info.entry, percent).await?;
+                    let value = iot_brightness_to_send(&device.sku, percent);
+                    iot.set_brightness(&info.entry, value).await?;
                     return Ok(());
                 }
             }

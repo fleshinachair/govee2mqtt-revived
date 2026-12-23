@@ -42,9 +42,9 @@ pub const ZONE_LIGHT_POSITIONS: usize = 17;
 /// accept those commands and ignore them.
 const NO_IOT_CONTROL_ENV_VAR: &str = "GOVEE_NO_IOT_CONTROL";
 
-/// Some models take brightness as a percentage but report it on another scale,
-/// to both the Platform API and AWS IoT. Returns what such a model reports at
-/// 1% and at 100%.
+/// Some models take brightness as a percentage from the Platform API but report
+/// it on another scale, to both the Platform API and AWS IoT. Returns what such
+/// a model reports at 1% and at 100%.
 fn brightness_report_range(sku: &str) -> Option<(u32, u32)> {
     match sku {
         // wez/govee2mqtt#756: 1% reads as 20, 50% as 136, 100% as 254
@@ -66,6 +66,20 @@ pub(crate) fn reported_brightness_percent(sku: &str, reported: u32) -> u8 {
             (1 + (above * 99 + span / 2) / span) as u8
         }
         _ => reported as u8,
+    }
+}
+
+/// The number to send over AWS IoT for a brightness in percent. Unlike the
+/// Platform API, which takes a percentage from every model, AWS IoT takes the
+/// scale that the model reports: an H6054 that was sent 100 reported 100, which
+/// is 35% (fleshinachair/govee2mqtt-revived#73). Zero stays zero.
+pub(crate) fn iot_brightness_to_send(sku: &str, percent: u8) -> u8 {
+    match brightness_report_range(sku) {
+        Some((low, high)) if percent > 0 => {
+            let above = u32::from(percent.min(100)) - 1;
+            (low + (above * (high - low) + 49) / 99) as u8
+        }
+        _ => percent,
     }
 }
 
@@ -2507,6 +2521,29 @@ mod test {
         assert_eq!(reported_brightness_percent("H6054", 0), 0);
         // Other models are left alone
         assert_eq!(reported_brightness_percent("H6072", 50), 50);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#73: 100 was sent and read back as 35%,
+    /// so that a scene saved from it went to 35, then 7, then 1
+    #[test]
+    fn h6054_brightness_goes_over_iot_on_the_scale_it_reports() {
+        assert_eq!(reported_brightness_percent("H6054", 100), 35);
+        assert_eq!(reported_brightness_percent("H6054", 35), 7);
+
+        assert_eq!(iot_brightness_to_send("H6054", 100), 254);
+        assert_eq!(iot_brightness_to_send("H6054", 50), 136);
+        assert_eq!(iot_brightness_to_send("H6054", 1), 20);
+        assert_eq!(iot_brightness_to_send("H6054", 0), 0);
+        assert_eq!(iot_brightness_to_send("H6054", 255), 254);
+        for percent in 1..=100 {
+            let sent = iot_brightness_to_send("H6054", percent);
+            assert_eq!(reported_brightness_percent("H6054", sent.into()), percent);
+        }
+
+        // Other models go on taking a percentage
+        for percent in [0, 1, 50, 100] {
+            assert_eq!(iot_brightness_to_send("H6072", percent), percent);
+        }
     }
 
     /// wez/govee2mqtt#756, with the reporter's readings
