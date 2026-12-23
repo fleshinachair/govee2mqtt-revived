@@ -23,7 +23,9 @@ use crate::lan_api::{DeviceColor, StatusTimeout};
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
 use crate::service::coordinator::Coordinator;
-use crate::service::device::{Device as ServiceDevice, DeviceState, EnergyCounterState};
+use crate::service::device::{
+    Device as ServiceDevice, DeviceState, EnergyCounterState, SegmentWake,
+};
 use crate::service::platform_mqtt::{classify_ca, system_ca_location, CaLocation};
 use crate::service::quirks::Quirk;
 use crate::service::segment_batch::SegmentWish;
@@ -1645,6 +1647,32 @@ struct IdAndSeg {
     segment: String,
 }
 
+/// Switches on the lamp, or the part of it that the segment belongs to, if
+/// that is what keeps the segment dark
+async fn wake_segment(state: &StateHandle, id: &str, segment: u32) -> anyhow::Result<()> {
+    let asleep = state
+        .resolve_device(id)
+        .await
+        .is_some_and(|device| device.segment_wake(segment).is_some());
+    if !asleep {
+        return Ok(());
+    }
+    let permit = state.resolve_device_for_control(id).await?;
+    // The command for another segment may have done it while this one waited
+    let Some(device) = state.device_by_id(&permit.id).await else {
+        return Ok(());
+    };
+    match device.segment_wake(segment) {
+        Some(SegmentWake::Lamp) => state.device_light_power_on(&device, true).await,
+        Some(SegmentWake::Part(instance)) => {
+            state
+                .device_set_element_toggle(&device, instance, true)
+                .await
+        }
+        None => Ok(()),
+    }
+}
+
 async fn mqtt_light_segment_command(
     Payload(payload): Payload<String>,
     Params(IdAndSeg { id, segment }): Params<IdAndSeg>,
@@ -1652,6 +1680,12 @@ async fn mqtt_light_segment_command(
 ) -> anyhow::Result<()> {
     let segment: u32 = segment.parse()?;
     let command: HassLightCommand = from_json(&payload)?;
+
+    // A colour or a brightness lights the lamp up by itself; a plain "on" is
+    // not sent to the segment, so it would do nothing while the lamp is off
+    if command.state != "OFF" && !command.has_attributes() {
+        wake_segment(&state, &id, segment).await?;
+    }
 
     // A colour that goes through Govee's cloud waits a moment for the other
     // segments of the light, so that they can share a request. That wait has

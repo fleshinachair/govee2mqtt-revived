@@ -150,10 +150,10 @@ pub struct DeviceLight {
 }
 
 /// What Home Assistant is told about a segment that the lamp reported. Black
-/// is how the lamp's app switches a segment off, and with the lamp off no
-/// segment is lit.
-fn segment_light_state(color: crate::ble::SegmentColor, lamp_is_on: bool) -> serde_json::Value {
-    if !lamp_is_on || (color.r == 0 && color.g == 0 && color.b == 0) {
+/// is how the lamp's app switches a segment off, and a segment is not lit while
+/// the lamp, or the part of it that the segment belongs to, is off.
+fn segment_light_state(color: crate::ble::SegmentColor, is_lit: bool) -> serde_json::Value {
+    if !is_lit || (color.r == 0 && color.g == 0 && color.b == 0) {
         return json!({"state": "OFF"});
     }
     json!({
@@ -183,11 +183,11 @@ impl EntityInstance for DeviceLight {
                 if let Some(device) = self.state.device_by_id(&self.device_id).await {
                     if device.reports_segment_colors_as_state() {
                         if let Some(color) = device.segment_color(position) {
-                            let lamp_is_on = device.device_state().is_none_or(|state| state.on);
+                            let is_lit = device.segment_wake(position).is_none();
                             return client
                                 .publish_obj(
                                     &self.light.state_topic,
-                                    &segment_light_state(color, lamp_is_on),
+                                    &segment_light_state(color, is_lit),
                                 )
                                 .await;
                         }

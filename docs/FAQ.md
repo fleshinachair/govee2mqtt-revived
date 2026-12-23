@@ -30,6 +30,8 @@ entity UI.
 An exception is the H6079 Floor Lamp Pro, whose app switches a segment off by
 making it black: there, Off sends black and On brings a black segment back as
 white, and the lamp's own report of its segments keeps the lights up to date.
+Segments 1 to 9 are its pillar and 10 to 14 its base; while the lamp or that
+part of it is off they show as off, and On switches the lamp or that part on.
 
 ## Why is my control over a Segment limited?
 

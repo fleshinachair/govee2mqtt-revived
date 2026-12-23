@@ -33,6 +33,18 @@ const SCENE_COMMAND_SETTLE: Duration = Duration::from_secs(2);
 /// colour temperature. Seen on the H2800, H607C and H7020.
 const SOLID_COLOUR_MODE: u8 = 0x15;
 
+/// How many of the H6079's segments are on its pillar; the rest are its base
+const FLOOR_LAMP_PILLAR_SEGMENTS: u32 = 9;
+
+/// What keeps a segment dark, see `Device::segment_wake`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentWake {
+    /// The whole lamp is off
+    Lamp,
+    /// The part of the lamp that this Platform API toggle switches is off
+    Part(&'static str),
+}
+
 /// How many positions the zone lights cover: ambient 0..8, wall 8..16 and
 /// the desk at 16.
 pub const ZONE_LIGHT_POSITIONS: usize = 17;
@@ -767,10 +779,36 @@ impl Device {
         self.sku == "H6079"
     }
 
+    /// What has to be switched on before a segment of such a lamp can light up,
+    /// or `None` if nothing is known to be off. The first nine segments of an
+    /// H6079 are its pillar and the other five its base, and each of those two
+    /// has a switch of its own (fleshinachair/govee2mqtt-revived#70).
+    pub fn segment_wake(&self, segment: u32) -> Option<SegmentWake> {
+        if !self.reports_segment_colors_as_state() {
+            return None;
+        }
+        if !self.device_state()?.on {
+            return Some(SegmentWake::Lamp);
+        }
+        let lights = self.floor_lamp_lights?;
+        // A lamp that is on has at least one of the two lit, so this report is
+        // from before it was switched on
+        if !lights.base && !lights.pillar {
+            return None;
+        }
+        let (lit, instance) = if segment < FLOOR_LAMP_PILLAR_SEGMENTS {
+            (lights.pillar, "pillarLightToggle")
+        } else {
+            (lights.base, "baseLightToggle")
+        };
+        (!lit).then_some(SegmentWake::Part(instance))
+    }
+
     /// The colour to send for a command to one segment of such a lamp.
     /// `explicit` is the colour the command names. "Off" is black, and not
-    /// sent to a lamp that is off, as it could wake it. "On" without a colour
-    /// brings a segment that is black back as white.
+    /// sent to a segment that is dark because the lamp, or its part of the
+    /// lamp, is off, as it could wake it. "On" without a colour brings a
+    /// segment that is black back as white.
     pub fn segment_color_to_send(
         &self,
         segment: u32,
@@ -782,7 +820,7 @@ impl Device {
         }
         if !wants_on {
             let lamp_is_on = self.device_state().is_some_and(|state| state.on);
-            return lamp_is_on.then_some((0, 0, 0));
+            return (lamp_is_on && self.segment_wake(segment).is_none()).then_some((0, 0, 0));
         }
         explicit.or_else(|| {
             self.segment_color(segment)
@@ -2435,6 +2473,69 @@ mod test {
             other.segment_color_to_send(1, true, Some((1, 2, 3))),
             Some((1, 2, 3))
         );
+    }
+
+    /// fleshinachair/govee2mqtt-revived#70: with only the base on, the segments
+    /// of the pillar are dark
+    #[test]
+    fn a_segment_of_an_h6079_is_dark_while_its_part_of_the_lamp_is_off() {
+        let lamp = |on| LanDeviceStatus {
+            on,
+            brightness: 100,
+            color: DeviceColor::default(),
+            color_temperature_kelvin: 0,
+            mode: None,
+        };
+        let pillar = Some(SegmentWake::Part("pillarLightToggle"));
+        let base = Some(SegmentWake::Part("baseLightToggle"));
+        let mut device = Device::new("H6079", "AA:BB:CC:DD:EE:FF:60:79");
+
+        // Nothing is known yet
+        assert_eq!(device.segment_wake(0), None);
+
+        device.set_iot_device_status(lamp(false));
+        for segment in [0, 8, 9, 13] {
+            assert_eq!(device.segment_wake(segment), Some(SegmentWake::Lamp));
+        }
+
+        device.set_iot_device_status(lamp(true));
+        for (lights, segment, expected) in [
+            ((true, true), 0, None),
+            ((true, true), 13, None),
+            ((true, false), 0, pillar),
+            ((true, false), 8, pillar),
+            ((true, false), 9, None),
+            ((false, true), 8, None),
+            ((false, true), 9, base),
+            ((false, true), 13, base),
+            // Left over from when the lamp was off
+            ((false, false), 0, None),
+            ((false, false), 13, None),
+        ] {
+            let (base, pillar) = lights;
+            device.set_floor_lamp_lights(NotifyFloorLampLights { base, pillar });
+            assert_eq!(
+                device.segment_wake(segment),
+                expected,
+                "{lights:?} {segment}"
+            );
+        }
+
+        // Off is not sent to a segment that is dark already
+        device.set_floor_lamp_lights(NotifyFloorLampLights {
+            base: true,
+            pillar: false,
+        });
+        assert_eq!(device.segment_color_to_send(0, false, None), None);
+        assert_eq!(
+            device.segment_color_to_send(9, false, None),
+            Some((0, 0, 0))
+        );
+
+        // Another model has no such parts
+        let mut other = Device::new("H6199", "AA:BB:CC:DD:EE:FF:61:99");
+        other.set_iot_device_status(lamp(false));
+        assert_eq!(other.segment_wake(0), None);
     }
 
     /// fleshinachair/govee2mqtt-revived#69
