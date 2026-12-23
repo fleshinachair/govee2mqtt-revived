@@ -71,9 +71,9 @@ impl Cache {
         }
         let now = Utc::now().timestamp();
         if Instant::now() >= self.next_gc {
-            let transaction = self.connection.unchecked_transaction()?;
-            self.clear_rows(Some(now))?;
-            transaction.commit()?;
+            if let Err(err) = self.collect_expired(now) {
+                log::warn!("Could not remove expired cache entries: {err:#}");
+            }
             self.next_gc = Instant::now() + Duration::from_secs(900 * 1024);
         }
         let table = self.table(topic)?;
@@ -91,7 +91,7 @@ impl Cache {
                 &format!("UPDATE {table} SET expiry = ?1 WHERE k = ?2"),
                 rusqlite::params![now.saturating_add(ttl), key],
             ) {
-                log::warn!("Could not extend cache retention: {err:#}");
+                log::debug!("Could not extend cache retention: {err:#}");
             }
             Ok(Some(data))
         } else {
@@ -136,6 +136,13 @@ impl Cache {
         self.memory.clear();
         self.next_gc = Instant::now() + Duration::from_secs(900 * 1024);
         self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+
+    fn collect_expired(&self, now: i64) -> anyhow::Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        self.clear_rows(Some(now))?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -1206,6 +1213,34 @@ mod test {
             assert!(expiry >= Utc::now().timestamp() + 3500);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_does_not_block_reads_or_repeat_on_every_read() {
+        let cache = fresh_cache();
+        let options = opts("login", Duration::ZERO);
+        cache_get_inner(&cache, options, async { Ok(CacheComputeResult::Value(42u32)) })
+            .await
+            .unwrap();
+        {
+            let mut cache = cache.lock();
+            cache
+                .connection
+                .execute_batch(
+                    "UPDATE topic_ORSXG5A SET expiry = 0;
+                     CREATE TRIGGER fail_cleanup BEFORE DELETE ON topic_ORSXG5A
+                     BEGIN SELECT raise(ABORT, 'read-only'); END;",
+                )
+                .unwrap();
+            cache.next_gc = Instant::now();
+        }
+        let value = cache_get_inner::<u32, _>(&cache, options, async {
+            anyhow::bail!("cleanup must not force a refresh")
+        })
+        .await
+        .unwrap();
+        assert_eq!(value, 42);
+        assert!(cache.lock().next_gc > Instant::now());
     }
 
     #[tokio::test]
