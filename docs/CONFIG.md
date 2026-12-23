@@ -316,6 +316,7 @@ remove it.
 
 |ENV|App Config|Default|Purpose|
 |---|----------|-------|-------|
+|`GOVEE_EXTRA_SCENE_MODELS=H608B`|`extra_scene_models`|*(none)*|Borrow scenes from comma-separated models. Effects such as Bonfire (H608B) require LAN control and may not work on every light.|
 |`GOVEE_PREFER_LAN_SCENES=true`|`prefer_lan_scenes`|*(off)*|Send a light's scenes over the LAN first, even when an API key is set|
 
 With an API key, scenes go through Govee's cloud, which can take seconds or
