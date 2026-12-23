@@ -71,6 +71,7 @@ struct PendingSegment {
 
 #[derive(Default)]
 pub struct State {
+    extra_scene_models: Vec<String>,
     pending_segments: Mutex<HashMap<String, Vec<PendingSegment>>>,
     /// Who was asked for a status when the IoT connection last dropped. Held
     /// only for a moment at a time, never across an await.
@@ -98,7 +99,31 @@ pub type StateHandle = Arc<State>;
 
 impl State {
     pub fn new() -> Self {
-        Self::default()
+        let models = std::env::var("GOVEE_EXTRA_SCENE_MODELS").unwrap_or_default();
+        Self {
+            extra_scene_models: parse_scene_models(&models),
+            ..Self::default()
+        }
+    }
+
+    fn donors<'a>(&'a self, device: &'a Device) -> impl Iterator<Item = &'a str> {
+        self.extra_scene_models
+            .iter()
+            .map(String::as_str)
+            .filter(move |sku| {
+                !sku.eq_ignore_ascii_case(&device.sku) && device.device_type() == DeviceType::Light
+            })
+    }
+
+    fn borrowed_scene<'a>(
+        &'a self,
+        device: &'a Device,
+        label: &'a str,
+    ) -> Option<(&'a str, &'a str)> {
+        let (name, model) = label.strip_suffix(')')?.rsplit_once(" (")?;
+        self.donors(device)
+            .find(|sku| *sku == model)
+            .map(|sku| (sku, name))
     }
 
     pub async fn set_temperature_scale(&self, scale: TemperatureScale) {
@@ -2347,18 +2372,44 @@ impl State {
             .device_by_id(&device.id)
             .await
             .unwrap_or_else(|| device.clone());
+        let mut donors = self.donors(&device).peekable();
+        let mut categories = match self.native_scene_catalog(&device).await {
+            Ok(categories) => categories,
+            Err(err) if donors.peek().is_none() => return Err(err),
+            Err(err) => {
+                log::warn!("Unable to list native scenes for {device}: {err:#}");
+                vec![]
+            }
+        };
+        for model in donors {
+            match GoveeUndocumentedApi::get_scenes_for_device(model).await {
+                Ok(library) => {
+                    if let Some(category) = borrowed_category(model, &library) {
+                        categories.push(category);
+                    }
+                }
+                Err(err) => log::warn!("Unable to list scenes for {model}: {err:#}"),
+            }
+        }
+        Ok(categories)
+    }
+
+    async fn native_scene_catalog(
+        &self,
+        device: &Device,
+    ) -> anyhow::Result<Vec<SceneCatalogCategory>> {
         let mut cached = device.scene_catalog_cache().cloned();
         if let Some(cached) = &mut cached {
             retain_executable_scenes(&mut cached.categories);
         }
 
         if let Some(cached) = &cached {
-            if !self.should_refresh_scene_catalog(&device, cached).await {
+            if !self.should_refresh_scene_catalog(device, cached).await {
                 return Ok(cached.categories.clone());
             }
         }
 
-        let mut catalog = match self.fetch_scene_catalog(&device).await {
+        let mut catalog = match self.fetch_scene_catalog(device).await {
             Ok(catalog) => catalog,
             Err(err) => {
                 if let Some(cached) = cached {
@@ -2392,7 +2443,7 @@ impl State {
         // metadata hasn't loaded yet isn't pinned to "no scenes".
         if !catalog.categories.is_empty() {
             let (names_by_code, with_speed) =
-                self.index_scene_library(&device, &catalog.categories).await;
+                self.index_scene_library(device, &catalog.categories).await;
             let mut canonical = self.device_mut(&device.sku, &device.id).await;
             canonical.set_scene_catalog(catalog.clone());
             canonical.set_scene_names_by_code(names_by_code);
@@ -2585,6 +2636,14 @@ impl State {
         device: &Device,
         name: &str,
     ) -> anyhow::Result<LightEffectEntry> {
+        if let Some((model, scene)) = self.borrowed_scene(device, name) {
+            let library = GoveeUndocumentedApi::get_scenes_for_device(model)
+                .await
+                .with_context(|| format!("loading {name} for {device}"))?;
+            return lan_scene_effect(&library, &[], scene, lan_scenes_wanted())
+                .cloned()
+                .with_context(|| format!("scene {name} has no LAN form for {device}"));
+        }
         let library = GoveeUndocumentedApi::get_scenes_for_device(&device.sku).await?;
         // A device that avoids the Platform API is offered the library's names
         let platform_scenes = match (
@@ -2897,6 +2956,18 @@ impl State {
             self.device_paint_vibrant(device).await?;
             return Ok(ScenePath::Lan);
         }
+        if self.borrowed_scene(device, scene).is_some() {
+            let lan = device.lan_device.as_ref().with_context(|| {
+                format!("Borrowed scene {scene} requires a LAN connection to {device}")
+            })?;
+            self.send_scene_over_lan(device, lan, scene)
+                .await
+                .with_context(|| format!("sending {scene} over LAN to {device}"))?;
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .set_active_scene(Some(scene));
+            return Ok(ScenePath::Lan);
+        }
         // TODO: some plumbing to maintain offline scene controls for preferred-LAN control
         if let Some(style) = device.lan_music_style(scene) {
             // Read fresh, as the Platform API path below does
@@ -3149,6 +3220,42 @@ fn retain_executable_scenes(categories: &mut Vec<SceneCatalogCategory>) {
         category.scenes.retain(|scene| !scene.name.is_empty());
     }
     categories.retain(|category| !category.scenes.is_empty());
+}
+
+fn parse_scene_models(value: &str) -> Vec<String> {
+    let mut models: Vec<_> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect();
+    models.sort();
+    models.dedup();
+    models
+}
+
+fn borrowed_category(model: &str, library: &[LightEffectCategory]) -> Option<SceneCatalogCategory> {
+    let mut seen = HashSet::new();
+    let mut scenes = vec![];
+    let allow_zero = lan_scenes_wanted();
+    for scene in library.iter().flat_map(|cat| &cat.scenes) {
+        let name = &scene.scene_name;
+        if name.trim().is_empty()
+            || !seen.insert(name)
+            || lan_scene_effect(library, &[], name, allow_zero).is_none()
+        {
+            continue;
+        }
+        scenes.push(SceneCatalogEntry {
+            name: format!("{name} ({model})"),
+            icon_urls: scene.icon_urls.clone(),
+            hint: (!scene.scenes_hint.is_empty()).then(|| scene.scenes_hint.clone()),
+        });
+    }
+    (!scenes.is_empty()).then(|| SceneCatalogCategory {
+        name: model.to_string(),
+        scenes,
+    })
 }
 
 pub fn sort_and_dedup_scenes(mut scenes: Vec<String>) -> Vec<String> {
@@ -3491,6 +3598,108 @@ mod tests {
             "scenes": scenes,
         }]))
         .unwrap()
+    }
+
+    #[test]
+    fn borrowed_labels_only_match_other_configured_models_on_lights() {
+        let state = State {
+            extra_scene_models: parse_scene_models(" h608b, H619a, , H608B "),
+            ..State::default()
+        };
+        let light = Device::new("H619A", "light");
+        assert!(parse_scene_models(" , ").is_empty());
+        assert_eq!(state.donors(&light).collect::<Vec<_>>(), ["H608B"]);
+        let humidifier = Device::new("H7160", "mist");
+        assert!(state.donors(&humidifier).next().is_none());
+        assert_eq!(state.borrowed_scene(&light, "Bonfire"), None);
+        assert_eq!(state.borrowed_scene(&light, "Bonfire (H619A)"), None);
+        assert_eq!(state.borrowed_scene(&light, "Bonfire (H6008)"), None);
+        assert_eq!(
+            state.borrowed_scene(&light, "Bonfire (H608B)"),
+            Some(("H608B", "Bonfire"))
+        );
+
+        let library = scene_library(&[
+            ("Bonfire", &[(1, 5746)]),
+            ("Bonfire", &[(2, 5746)]),
+            ("Mysterious", &[(3, 5787)]),
+            ("Platform only", &[(4, 100)]),
+            (" ", &[(5, 1)]),
+        ]);
+        let scenes = borrowed_category("H608B", &library).unwrap().scenes;
+        assert_eq!(scenes.len(), 2);
+        assert_eq!(scenes[0].name, "Bonfire (H608B)");
+        assert_eq!(scenes[1].name, "Mysterious (H608B)");
+    }
+
+    #[tokio::test]
+    async fn borrowed_bonfire_uses_lan_even_with_a_platform_client() {
+        use crate::platform_api::test::{capture_server, live_path_guard};
+
+        let _guard = live_path_guard();
+        let (_, captured) = capture_server();
+        let mut library = scene_library(&[("Bonfire", &[(1, 5746)])]);
+        let effect = &mut library[0].scenes[0].light_effects[0];
+        effect.scene_type = 2;
+        let param = "BRokAAABAgFBJQOAFBQC4woB/zkHFwDtEwD3ABokAAABAgFJJwOAFBQCgBQB/0cHFwD5AACAAB0AAAABAgGqBAPaCgoA9BQC/wAA/0AHAACAAACAABokAAABAgFNJQOAFBQCgBQB/xcHFQD8AACAAB0AAgUBAAFcNgPiCgoA9BQC/xwH/0AHAACAAACAAA==";
+        effect.scence_param = param.to_string();
+        let packets = scene_effect_packets("H619A", effect).unwrap();
+        assert_eq!(packets, scene_effect_packets("H619C", effect).unwrap());
+        assert_eq!(
+            packets,
+            [
+                "owABCQIFGiQAAAECAUElA4AUFHc=",
+                "owEC4woB/zkHFwDtEwD3ABokAKk=",
+                "owIAAQIBSScDgBQUAoAUAf9HB2Y=",
+                "owMXAPkAAIAAHQAAAAECAaoEA3w=",
+                "owTaCgoA9BQC/wAA/0AHAACAAFg=",
+                "owUAgAAaJAAAAQIBTSUDgBQUAvM=",
+                "owaAFAH/FwcVAPwAAIAAHQACBaw=",
+                "owcBAAFcNgPiCgoA9BQC/xwH/9Y=",
+                "o/9ABwAAgAAAgAAAAAAAAAAAABs=",
+                "MwUEchYAAAAAAAAAAAAAAAAAAFY=",
+            ]
+        );
+
+        let donor = SceneCatalogFixture::new(&[], library).await;
+        let target = SceneCatalogFixture::new(&["Native"], vec![]).await;
+        let (mut state, mut device) = state_with_scene_fixture(&target).await;
+        state.extra_scene_models = vec![donor.info.sku.clone()];
+        let state = Arc::new(state);
+        let label = format!("Bonfire ({})", donor.info.sku);
+        let names = state.device_list_scenes(&device).await.unwrap();
+        assert!(names.contains(&label));
+        assert!(names.iter().any(|name| name == "Native"));
+        let cached = state.device_by_id(&device.id).await.unwrap();
+        let catalog = cached.scene_catalog_cache().unwrap();
+        assert_eq!(catalog.categories.len(), 1);
+        assert_eq!(catalog.categories[0].scenes[0].name, "Native");
+
+        let before = captured.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let err = state.device_set_scene(&device, &label).await.unwrap_err();
+        assert!(err.to_string().contains("requires a LAN connection"));
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        crate::lan_api::set_test_cmd_port(&device.id, sock.local_addr().unwrap().port());
+        device.set_lan_device(LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: device.id.clone(),
+            sku: "H619A".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        let unknown = format!("Unknown ({})", donor.info.sku);
+        let err = state.device_set_scene(&device, &unknown).await.unwrap_err();
+        assert!(format!("{err:#}").contains("has no LAN form"));
+        assert_no_datagram(&sock).await;
+
+        state.device_set_scene(&device, &label).await.unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, packets);
+        let current = state.device_by_id(&device.id).await.unwrap();
+        assert_eq!(current.active_scene_name(), Some(label.as_str()));
+        let sent = captured.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(sent.len(), before);
     }
 
     fn platform_scene_options(options: &[(&str, u32)]) -> Vec<DeviceCapability> {
