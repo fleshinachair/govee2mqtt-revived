@@ -1,6 +1,6 @@
 #![allow(unused)]
 use crate::cache::{
-    cache_get, cache_get_inner, CacheComputeResult, CacheGetOptions, NoCacheError, CACHE,
+    cache_get, cache_get_inner, Cache, CacheComputeResult, CacheGetOptions, NoCacheError, CACHE,
 };
 use crate::lan_api::{boolean_int, truthy};
 use crate::opt_env_var;
@@ -13,6 +13,7 @@ use crate::sensitive::{
     should_log_sensitive_data,
 };
 use anyhow::Context;
+use parking_lot::Mutex;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -748,19 +749,23 @@ impl GoveeUndocumentedApi {
     /// A cache with no record of the account, as written by earlier versions,
     /// is taken to belong to the configured one, so that upgrading does not ask
     /// for a new verification code.
-    fn forget_login_of_other_account(&self, cache: &sqlite_cache::Cache) -> anyhow::Result<()> {
-        let topic = cache.topic("undoc-api")?;
+    fn forget_login_of_other_account(&self, cache: &Mutex<Cache>) -> anyhow::Result<()> {
+        let mut cache = cache.lock();
         let account = self.account_hash();
-        match topic.get("account-info-owner")? {
-            Some(owner) if owner.data == account.as_bytes() => return Ok(()),
+        match cache.read("undoc-api", "account-info-owner")? {
+            Some(owner) if owner == account.as_bytes() => return Ok(()),
             Some(_) => {
                 log::info!("The Govee account has changed; signing in again");
-                topic.delete("account-info")?;
+                cache.invalidate("undoc-api", "account-info")?;
             }
             None => {}
         }
-        topic.set("account-info-owner", account.as_bytes(), ONE_YEAR)?;
-        Ok(())
+        cache.set(
+            "undoc-api",
+            "account-info-owner",
+            account.as_bytes(),
+            ONE_YEAR,
+        )
     }
 
     /// Cache entries that hold this account's sign-in state rather than device
@@ -905,15 +910,11 @@ impl GoveeUndocumentedApi {
         format!("2fa-verification-request-{}", self.account_hash())
     }
 
-    fn invalidate_2fa_request_cache(&self, cache: &sqlite_cache::Cache) -> anyhow::Result<()> {
+    fn invalidate_2fa_request_cache(&self, cache: &Mutex<Cache>) -> anyhow::Result<()> {
         let cache_key = self.verification_request_cache_key();
-        // A record that could not be written to disk is kept in memory, and
-        // memory is read first
-        crate::cache::memory_forget("undoc-api", &cache_key);
         cache
-            .topic("undoc-api")
-            .context("opening the undocumented API cache for 2FA request invalidation")?
-            .delete(&cache_key)
+            .lock()
+            .invalidate("undoc-api", &cache_key)
             .with_context(|| {
                 // Key, not the raw account address: this string reaches the log.
                 format!("invalidating the cached Govee 2FA verification request {cache_key}")
@@ -933,21 +934,18 @@ impl GoveeUndocumentedApi {
     /// for recently. Only for when the user asks: the new code makes the
     /// previous one useless.
     pub async fn resend_2fa_code(&self) -> anyhow::Result<()> {
-        let cache = CACHE.load();
-        self.invalidate_2fa_request_cache(&cache)?;
-        self.request_2fa_code_cached(&cache, self.request_2fa_code_impl())
+        self.invalidate_2fa_request_cache(&CACHE)?;
+        self.request_2fa_code_cached(&CACHE, self.request_2fa_code_impl())
             .await
     }
 
     /// Suppress duplicate emails for one account for 15 minutes.
     ///
-    /// Best-effort, not a lock: `cache_get_inner` builds a fresh `Topic` (and so
-    /// a fresh per-key listener map) on every call, so two concurrent logins
-    /// could both miss the marker. Not reachable today -- initial discovery in
+    /// Two concurrent logins could miss the marker. Initial discovery in
     /// `serve` is sequential and bails before the periodic task is spawned.
     async fn request_2fa_code_cached<Fut>(
         &self,
-        cache: &sqlite_cache::Cache,
+        cache: &Mutex<Cache>,
         request: Fut,
     ) -> anyhow::Result<()>
     where
@@ -994,7 +992,7 @@ impl GoveeUndocumentedApi {
     /// clears the marker so the next no-code attempt can send another email.
     async fn handle_2fa_status<Fut>(
         &self,
-        cache: &sqlite_cache::Cache,
+        cache: &Mutex<Cache>,
         status: u64,
         request_code: Fut,
     ) -> anyhow::Result<Option<NoCacheError>>
@@ -1061,10 +1059,9 @@ impl GoveeUndocumentedApi {
         let (url, status, body_bytes) = read_login_response_body(response).await?;
 
         if let Some(api_status) = classify_login_status(&body_bytes) {
-            let cache = CACHE.load();
-            let request_code = self.request_2fa_code_cached(&cache, self.request_2fa_code_impl());
+            let request_code = self.request_2fa_code_cached(&CACHE, self.request_2fa_code_impl());
             if let Some(err) = self
-                .handle_2fa_status(&cache, api_status, request_code)
+                .handle_2fa_status(&CACHE, api_status, request_code)
                 .await?
             {
                 // Defense-in-depth: clear any pre-existing entry under this key
@@ -1099,7 +1096,7 @@ impl GoveeUndocumentedApi {
     }
 
     pub async fn login_account_cached(&self) -> anyhow::Result<LoginAccountResponse> {
-        if let Err(err) = self.forget_login_of_other_account(&CACHE.load()) {
+        if let Err(err) = self.forget_login_of_other_account(&CACHE) {
             log::warn!("Could not check which account the cached login is for: {err:#}");
         }
         cache_get(
@@ -2131,18 +2128,8 @@ mod test {
         Ok((response, server))
     }
 
-    fn fresh_cache() -> sqlite_cache::Cache {
-        let connection = sqlite_cache::rusqlite::Connection::open_in_memory()
-            .expect("open in-memory SQLite connection");
-        sqlite_cache::Cache::new(
-            sqlite_cache::CacheConfig {
-                flush_gc_ratio: 1024,
-                flush_interval: Duration::from_secs(900),
-                max_ttl: None,
-            },
-            connection,
-        )
-        .expect("create in-memory cache")
+    fn fresh_cache() -> Mutex<Cache> {
+        crate::cache::new_cache(rusqlite::Connection::open_in_memory().unwrap()).unwrap()
     }
 
     #[derive(Debug, Deserialize)]
@@ -2462,10 +2449,16 @@ mod test {
     #[test]
     fn a_cached_login_is_dropped_only_when_the_account_changes() {
         let cache = fresh_cache();
-        let topic = cache.topic("undoc-api").expect("open topic");
-        let stored = || topic.get("account-info").expect("read login").is_some();
-        topic
-            .set("account-info", b"login", ONE_WEEK)
+        let stored = || {
+            cache
+                .lock()
+                .read("undoc-api", "account-info")
+                .expect("read login")
+                .is_some()
+        };
+        cache
+            .lock()
+            .set("undoc-api", "account-info", b"login", ONE_WEEK)
             .expect("seed a login");
 
         // A cache from an earlier version has no record of the account

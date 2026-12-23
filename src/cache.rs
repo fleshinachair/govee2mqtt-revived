@@ -1,21 +1,20 @@
 use anyhow::Context;
-use arc_swap::ArcSwap;
 use chrono::{DateTime, Utc};
+use data_encoding::BASE32_NOPAD;
 use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sqlite_cache::{Cache, CacheConfig, KeyUpdater};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-pub static CACHE: Lazy<ArcSwap<Cache>> = Lazy::new(|| {
+pub(crate) static CACHE: Lazy<Mutex<Cache>> = Lazy::new(|| {
     open_cache()
         // Only reachable if SQLite cannot even create an in-memory database
         .expect("failed to create an in-memory cache")
-        .into()
 });
 
 /// Fallback tier for entries the on-disk cache refused to accept.
@@ -28,56 +27,181 @@ pub static CACHE: Lazy<ArcSwap<Cache>> = Lazy::new(|| {
 ///
 /// An entry exists here only while it is newer than what is on disk: a
 /// successful write removes it.
-static MEMORY_FALLBACK: Lazy<Mutex<HashMap<(String, String), MemoryEntry>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-
 struct MemoryEntry {
     data: Vec<u8>,
     expires: DateTime<Utc>,
 }
 
-fn memory_get(topic: &str, key: &str) -> Option<Vec<u8>> {
-    let mut map = MEMORY_FALLBACK.lock().ok()?;
-    let map_key = (topic.to_string(), key.to_string());
-    match map.get(&map_key) {
-        Some(entry) if Utc::now() < entry.expires => Some(entry.data.clone()),
-        Some(_) => {
-            map.remove(&map_key);
-            None
-        }
-        None => None,
-    }
+pub(crate) struct Cache {
+    memory: HashMap<(String, String), MemoryEntry>,
+    connection: Connection,
+    revision: u64,
+    next_gc: Instant,
 }
 
-fn memory_put(topic: &str, key: &str, data: Vec<u8>, hard_ttl: Duration) {
-    if let Ok(mut map) = MEMORY_FALLBACK.lock() {
-        map.insert(
+impl Cache {
+    fn new(connection: Connection) -> anyhow::Result<Self> {
+        connection.execute_batch("PRAGMA journal_mode = WAL;")?;
+        Ok(Self {
+            connection,
+            memory: HashMap::new(),
+            revision: 0,
+            next_gc: Instant::now() + Duration::from_secs(900 * 1024),
+        })
+    }
+
+    fn table(&self, topic: &str) -> anyhow::Result<String> {
+        let table = format!("topic_{}", BASE32_NOPAD.encode(topic.as_bytes()));
+        self.connection.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                k TEXT PRIMARY KEY NOT NULL,
+                v BLOB NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER)),
+                expiry INTEGER NOT NULL,
+                ttl INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS {table}_by_expiry ON {table} (expiry);"
+        ))?;
+        Ok(table)
+    }
+
+    pub(crate) fn read(&mut self, topic: &str, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        if let Some(data) = self.memory_get(topic, key) {
+            return Ok(Some(data));
+        }
+        let now = Utc::now().timestamp();
+        if Instant::now() >= self.next_gc {
+            if let Err(err) = self.collect_expired(now) {
+                log::warn!("Could not remove expired cache entries: {err:#}");
+            }
+            self.next_gc = Instant::now() + Duration::from_secs(900 * 1024);
+        }
+        let table = self.table(topic)?;
+        let value: Option<(Vec<u8>, i64)> = self
+            .connection
+            .query_row(
+                &format!("SELECT v, ttl FROM {table} WHERE k = ?1"),
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((data, ttl)) = value {
+            // A read-only disk must not make a saved login unusable.
+            if let Err(err) = self.connection.execute(
+                &format!("UPDATE {table} SET expiry = ?1 WHERE k = ?2"),
+                rusqlite::params![now.saturating_add(ttl), key],
+            ) {
+                log::debug!("Could not extend cache retention: {err:#}");
+            }
+            Ok(Some(data))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn set(
+        &self,
+        topic: &str,
+        key: &str,
+        data: &[u8],
+        ttl: Duration,
+    ) -> anyhow::Result<()> {
+        let table = self.table(topic)?;
+        let ttl = ttl.as_secs().min(i64::MAX as u64) as i64;
+        let expiry = Utc::now().timestamp().saturating_add(ttl);
+        self.connection.execute(
+            &format!("REPLACE INTO {table} (k, v, expiry, ttl) VALUES (?1, ?2, ?3, ?4)"),
+            rusqlite::params![key, data, expiry, ttl],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn invalidate(&mut self, topic: &str, key: &str) -> anyhow::Result<()> {
+        let table = self.table(topic)?;
+        self.connection
+            .execute(&format!("DELETE FROM {table} WHERE k = ?1"), [key])?;
+        self.memory.remove(&(topic.to_string(), key.to_string()));
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+
+    fn purge(&mut self, keep: &[(&str, &str)]) -> anyhow::Result<()> {
+        let kept = snapshot_entries(self, keep)?;
+        let transaction = self.connection.unchecked_transaction()?;
+        self.clear_rows(None)?;
+        for entry in kept {
+            self.set(&entry.topic, &entry.key, &entry.data, entry.ttl)?;
+        }
+        transaction.commit()?;
+        self.memory.clear();
+        self.next_gc = Instant::now() + Duration::from_secs(900 * 1024);
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+
+    fn collect_expired(&self, now: i64) -> anyhow::Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        self.clear_rows(Some(now))?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn clear_rows(&self, expiry_before: Option<i64>) -> anyhow::Result<()> {
+        let tables = {
+            let mut statement = self.connection.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'topic_*'",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for table in tables {
+            let table = table.replace('"', r#""""#);
+            self.connection.execute(
+                &format!(r#"DELETE FROM "{table}" WHERE (?1 IS NULL OR expiry < ?1)"#),
+                [expiry_before],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn memory_get(&mut self, topic: &str, key: &str) -> Option<Vec<u8>> {
+        let map_key = (topic.to_string(), key.to_string());
+        let entry = self.memory.get(&map_key)?;
+        if Utc::now() < entry.expires {
+            return Some(entry.data.clone());
+        }
+        self.memory.remove(&map_key);
+        None
+    }
+
+    fn memory_put(&mut self, topic: &str, key: &str, data: Vec<u8>, hard_ttl: Duration) {
+        self.memory.insert(
             (topic.to_string(), key.to_string()),
             MemoryEntry {
                 data,
-                expires: Utc::now() + hard_ttl,
+                expires: chrono::Duration::from_std(hard_ttl)
+                    .ok()
+                    .and_then(|ttl| Utc::now().checked_add_signed(ttl))
+                    .unwrap_or(DateTime::<Utc>::MAX_UTC),
             },
         );
     }
 }
 
-pub(crate) fn memory_forget(topic: &str, key: &str) {
-    if let Ok(mut map) = MEMORY_FALLBACK.lock() {
-        map.remove(&(topic.to_string(), key.to_string()));
-    }
-}
-
-fn memory_clear() {
-    if let Ok(mut map) = MEMORY_FALLBACK.lock() {
-        map.clear();
-    }
-}
-
 /// Persist a cache entry. A failed write must not discard a successful result,
 /// so it is logged and the value is kept in memory instead.
-fn persist(updater: KeyUpdater, data: &[u8], options: &CacheGetOptions<'_>) {
-    match updater.write(data, options.hard_ttl) {
-        Ok(()) => memory_forget(options.topic, options.key),
+fn persist(cache: &Mutex<Cache>, revision: u64, data: &[u8], options: &CacheGetOptions<'_>) {
+    let mut cache = cache.lock();
+    // Purge and invalidation also discard outstanding refreshes.
+    if cache.revision != revision {
+        return;
+    }
+    match cache.set(options.topic, options.key, data, options.hard_ttl) {
+        Ok(()) => {
+            cache
+                .memory
+                .remove(&(options.topic.to_string(), options.key.to_string()));
+        }
         Err(err) => {
             log::warn!(
                 "cache write failed for {}/{}: {err:#}. Keeping the value in memory; \
@@ -86,7 +210,7 @@ fn persist(updater: KeyUpdater, data: &[u8], options: &CacheGetOptions<'_>) {
                 options.topic,
                 options.key
             );
-            memory_put(options.topic, options.key, data.to_vec(), options.hard_ttl);
+            cache.memory_put(options.topic, options.key, data.to_vec(), options.hard_ttl);
         }
     }
 }
@@ -101,31 +225,22 @@ fn cache_file_name() -> anyhow::Result<PathBuf> {
     Ok(cache_dir.join("govee2mqtt-cache.sqlite"))
 }
 
-fn new_cache(conn: sqlite_cache::rusqlite::Connection) -> anyhow::Result<Arc<Cache>> {
-    Ok(Arc::new(Cache::new(
-        // We have low cardinality and can be pretty relaxed
-        CacheConfig {
-            flush_gc_ratio: 1024,
-            flush_interval: Duration::from_secs(900),
-            max_ttl: None,
-        },
-        conn,
-    )?))
+pub(crate) fn new_cache(conn: Connection) -> anyhow::Result<Mutex<Cache>> {
+    Ok(Mutex::new(Cache::new(conn)?))
 }
 
-fn open_cache_file(cache_file: &Path) -> anyhow::Result<Arc<Cache>> {
+fn open_cache_file(cache_file: &Path) -> anyhow::Result<Mutex<Cache>> {
     if let Some(dir) = cache_file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {dir:?}"))?;
     }
-    let conn = sqlite_cache::rusqlite::Connection::open(cache_file)
-        .with_context(|| format!("opening {cache_file:?}"))?;
+    let conn = Connection::open(cache_file).with_context(|| format!("opening {cache_file:?}"))?;
     new_cache(conn).with_context(|| format!("initializing {cache_file:?}"))
 }
 
 /// Open the cache file, or fall back to memory if that is not possible.
 /// Running without a persistent cache costs a fresh Govee login and discovery
 /// on each restart, which is far better than not running at all.
-fn open_cache_or_memory(cache_file: anyhow::Result<PathBuf>) -> anyhow::Result<Arc<Cache>> {
+fn open_cache_or_memory(cache_file: anyhow::Result<PathBuf>) -> anyhow::Result<Mutex<Cache>> {
     match cache_file.and_then(|file| open_cache_file(&file)) {
         Ok(cache) => Ok(cache),
         Err(err) => {
@@ -134,31 +249,18 @@ fn open_cache_or_memory(cache_file: anyhow::Result<PathBuf>) -> anyhow::Result<A
                  cache, which is lost on restart. Check that the directory is writable \
                  by the user running the bridge."
             );
-            new_cache(sqlite_cache::rusqlite::Connection::open_in_memory()?)
+            new_cache(Connection::open_in_memory()?)
         }
     }
 }
 
-fn open_cache() -> anyhow::Result<Arc<Cache>> {
+fn open_cache() -> anyhow::Result<Mutex<Cache>> {
     // Production-path tests seed synthetic scene metadata through the same
     // global cache API. Never open or modify a developer's persistent cache.
     if cfg!(test) {
-        new_cache(sqlite_cache::rusqlite::Connection::open_in_memory()?)
+        new_cache(Connection::open_in_memory()?)
     } else {
         open_cache_or_memory(cache_file_name())
-    }
-}
-
-fn remove_cache_file() -> anyhow::Result<()> {
-    if cfg!(test) {
-        return Ok(());
-    }
-    let cache_file = cache_file_name()?;
-    match std::fs::remove_file(&cache_file) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(err).with_context(|| format!("removing cache file {cache_file:?}"))
-        }
-        _ => Ok(()),
     }
 }
 
@@ -188,37 +290,23 @@ fn remaining_ttl_of_success(data: &[u8], now: DateTime<Utc>) -> Option<Duration>
         .filter(|ttl| !ttl.is_zero())
 }
 
-fn snapshot_entries(cache: &Cache, keep: &[(&str, &str)]) -> Vec<KeptEntry> {
+fn snapshot_entries(cache: &mut Cache, keep: &[(&str, &str)]) -> anyhow::Result<Vec<KeptEntry>> {
     let now = Utc::now();
-    keep.iter()
-        .filter_map(|(topic, key)| {
-            let data = memory_get(topic, key)
-                .or_else(|| cache.topic(topic).ok()?.get(key).ok()?.map(|v| v.data))?;
-            let ttl = remaining_ttl_of_success(&data, now)?;
-            Some(KeptEntry {
+    let mut kept = Vec::new();
+    for &(topic, key) in keep {
+        let Some(data) = cache.read(topic, key)? else {
+            continue;
+        };
+        if let Some(ttl) = remaining_ttl_of_success(&data, now) {
+            kept.push(KeptEntry {
                 topic: topic.to_string(),
                 key: key.to_string(),
                 data,
                 ttl,
-            })
-        })
-        .collect()
-}
-
-fn restore_entries(cache: &Cache, kept: Vec<KeptEntry>) {
-    for entry in kept {
-        let written = cache
-            .topic(&entry.topic)
-            .and_then(|topic| topic.set(&entry.key, &entry.data, entry.ttl));
-        if let Err(err) = written {
-            log::warn!(
-                "could not carry {}/{} across the cache purge: {err:#}. Keeping it in memory",
-                entry.topic,
-                entry.key
-            );
-            memory_put(&entry.topic, &entry.key, entry.data, entry.ttl);
+            });
         }
     }
+    Ok(kept)
 }
 
 /// Discard everything in the cache except the `(topic, key)` entries in `keep`.
@@ -228,12 +316,7 @@ fn restore_entries(cache: &Cache, kept: Vec<KeptEntry>) {
 /// new login needs a code from the user's inbox, so dropping it turns the next
 /// restart into a failed startup until a fresh code is configured.
 pub fn purge_cache(keep: &[(&str, &str)]) -> anyhow::Result<()> {
-    let kept = snapshot_entries(&CACHE.load(), keep);
-    memory_clear();
-    let removed = remove_cache_file();
-    CACHE.store(open_cache()?);
-    restore_entries(&CACHE.load(), kept);
-    removed
+    CACHE.lock().purge(keep)
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -288,9 +371,7 @@ impl<T> CacheComputeResult<T> {
 }
 
 pub fn invalidate_key(topic: &str, key: &str) -> anyhow::Result<()> {
-    memory_forget(topic, key);
-    let topic = CACHE.load().topic(topic)?;
-    Ok(topic.delete(key)?)
+    CACHE.lock().invalidate(topic, key)
 }
 
 /// Marker error: when a cached future returns `Err(anyhow::Error::from(NoCacheError(_)))`,
@@ -323,14 +404,14 @@ where
     T: Serialize + DeserializeOwned + std::fmt::Debug + Clone,
     Fut: Future<Output = anyhow::Result<CacheComputeResult<T>>>,
 {
-    cache_get_inner(&CACHE.load(), options, future).await
+    cache_get_inner(&CACHE, options, future).await
 }
 
-/// Inner cache_get that takes an explicit `&Cache`. Exposed at crate visibility
+/// Inner cache_get that takes an explicit cache. Exposed at crate visibility
 /// so unit tests can construct hermetic caches and verify the negative-cache
 /// bypass without touching the global singleton.
 pub(crate) async fn cache_get_inner<T, Fut>(
-    cache: &Cache,
+    cache: &Mutex<Cache>,
     options: CacheGetOptions<'_>,
     future: Fut,
 ) -> anyhow::Result<T>
@@ -338,49 +419,46 @@ where
     T: Serialize + DeserializeOwned + std::fmt::Debug + Clone,
     Fut: Future<Output = anyhow::Result<CacheComputeResult<T>>>,
 {
-    let topic = cache.topic(options.topic)?;
-    let (updater, current_value) = topic.get_for_update(options.key).await?;
-    let now = Utc::now();
-
     let mut cache_entry: Option<CacheEntry<T>> = None;
+    let revision = {
+        let mut cache = cache.lock();
+        let cached_bytes = cache.read(options.topic, options.key)?;
+        let now = Utc::now();
 
-    // Memory first: an entry there is newer than the row on disk, which the
-    // library keeps returning after it has expired.
-    let cached_bytes = memory_get(options.topic, options.key)
-        .or_else(|| current_value.map(|current| current.data));
-
-    if let Some(bytes) = &cached_bytes {
-        match serde_json::from_slice::<CacheEntry<T>>(bytes) {
-            Ok(entry) => {
-                let is_legacy_error = matches!(
-                    &entry.result,
-                    CacheResult::Err(message) if message != CACHED_ERROR_MESSAGE
-                );
-                if is_legacy_error {
-                    // A pre-fix error may contain credentials or response
-                    // tokens and may also have a longer negative TTL. Remove
-                    // it before recomputing so neither the bytes nor the old
-                    // suppression window survive this cache access.
-                    topic.delete(options.key)?;
-                } else if now < entry.expires {
-                    log::trace!("cache hit for {}", options.key);
-                    return entry.result.into_result();
-                } else {
-                    cache_entry.replace(entry);
+        if let Some(bytes) = &cached_bytes {
+            match serde_json::from_slice::<CacheEntry<T>>(bytes) {
+                Ok(entry) => {
+                    let is_legacy_error = matches!(
+                        &entry.result,
+                        CacheResult::Err(message) if message != CACHED_ERROR_MESSAGE
+                    );
+                    if is_legacy_error {
+                        // A pre-fix error may contain credentials or response
+                        // tokens and may also have a longer negative TTL. Remove
+                        // it before recomputing so neither the bytes nor the old
+                        // suppression window survive this cache access.
+                        cache.invalidate(options.topic, options.key)?;
+                    } else if now < entry.expires {
+                        log::trace!("cache hit for {}", options.key);
+                        return entry.result.into_result();
+                    } else {
+                        cache_entry.replace(entry);
+                    }
+                }
+                Err(err) => {
+                    log::warn!(
+                        "{}",
+                        cache_parse_failure_message::<T>(&options, &err, bytes.len())
+                    );
+                    // The payload is unusable and may predate the cache-safe
+                    // error format. Delete it before recomputing so a transient
+                    // NoCacheError cannot leave secret-bearing bytes behind.
+                    cache.invalidate(options.topic, options.key)?;
                 }
             }
-            Err(err) => {
-                log::warn!(
-                    "{}",
-                    cache_parse_failure_message::<T>(&options, &err, bytes.len())
-                );
-                // The payload is unusable and may predate the cache-safe
-                // error format. Delete it before recomputing so a transient
-                // NoCacheError cannot leave secret-bearing bytes behind.
-                topic.delete(options.key)?;
-            }
         }
-    }
+        cache.revision
+    };
 
     log::trace!("cache miss for {}", options.key);
     let value: anyhow::Result<CacheComputeResult<T>> = future.await;
@@ -392,7 +470,7 @@ where
             };
 
             let data = serde_json::to_string_pretty(&entry)?;
-            persist(updater, data.as_bytes(), &options);
+            persist(cache, revision, data.as_bytes(), &options);
             Ok(value)
         }
         Ok(CacheComputeResult::Value(value)) => {
@@ -402,7 +480,7 @@ where
             };
 
             let data = serde_json::to_string_pretty(&entry)?;
-            persist(updater, data.as_bytes(), &options);
+            persist(cache, revision, data.as_bytes(), &options);
             Ok(value)
         }
         Err(err) => {
@@ -425,7 +503,7 @@ where
                     log::warn!("{err:#}, will use prior results");
 
                     let data = serde_json::to_string_pretty(&entry)?;
-                    persist(updater, data.as_bytes(), &options);
+                    persist(cache, revision, data.as_bytes(), &options);
 
                     entry.result.into_result()
                 }
@@ -439,7 +517,7 @@ where
                     };
 
                     let data = serde_json::to_string_pretty(&entry)?;
-                    persist(updater, data.as_bytes(), &options);
+                    persist(cache, revision, data.as_bytes(), &options);
                     Err(err)
                 }
             }
@@ -472,18 +550,8 @@ mod test {
 
     /// Fresh in-memory SQLite-backed cache for each test. No global state, no
     /// cross-test pollution, no risk of writing to the user's real cache file.
-    fn fresh_cache() -> Cache {
-        let conn =
-            sqlite_cache::rusqlite::Connection::open_in_memory().expect("open in-memory sqlite");
-        Cache::new(
-            CacheConfig {
-                flush_gc_ratio: 1024,
-                flush_interval: Duration::from_secs(900),
-                max_ttl: None,
-            },
-            conn,
-        )
-        .expect("Cache::new")
+    fn fresh_cache() -> Mutex<Cache> {
+        new_cache(Connection::open_in_memory().unwrap()).unwrap()
     }
 
     fn opts(key: &'static str, negative_ttl: Duration) -> CacheGetOptions<'static> {
@@ -498,29 +566,32 @@ mod test {
     }
 
     #[tokio::test]
-    async fn purge_carries_a_live_success_into_the_new_cache() {
-        let old = fresh_cache();
+    async fn purge_keeps_a_live_success() {
+        let cache = fresh_cache();
         let kept_options = CacheGetOptions {
             topic: "undoc-api",
             ..opts("purge-kept-login", Duration::from_secs(10))
         };
-        cache_get_inner(&old, kept_options, async {
+        cache_get_inner(&cache, kept_options, async {
             Ok::<_, anyhow::Error>(CacheComputeResult::Value("TOKEN".to_string()))
         })
         .await
         .expect("seed the login entry");
-        cache_get_inner(&old, opts("purge-dropped-scenes", Duration::ZERO), async {
-            Ok::<_, anyhow::Error>(CacheComputeResult::Value("SCENES".to_string()))
-        })
+        cache_get_inner(
+            &cache,
+            opts("purge-dropped-scenes", Duration::ZERO),
+            async { Ok::<_, anyhow::Error>(CacheComputeResult::Value("SCENES".to_string())) },
+        )
         .await
         .expect("seed the device data entry");
 
-        let kept = snapshot_entries(&old, &[("undoc-api", "purge-kept-login")]);
-        let new = fresh_cache();
-        restore_entries(&new, kept);
+        cache
+            .lock()
+            .purge(&[("undoc-api", "purge-kept-login")])
+            .unwrap();
 
         let calls = AtomicUsize::new(0);
-        let login: String = cache_get_inner(&new, kept_options, async {
+        let login: String = cache_get_inner(&cache, kept_options, async {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok::<_, anyhow::Error>(CacheComputeResult::Value("NEW LOGIN".to_string()))
         })
@@ -534,9 +605,9 @@ mod test {
             "a kept login must not trigger a new login"
         );
         assert!(
-            new.topic("test")
-                .expect("open test topic")
-                .get("purge-dropped-scenes")
+            cache
+                .lock()
+                .read("test", "purge-dropped-scenes")
                 .expect("read dropped entry")
                 .is_none(),
             "entries outside the keep list must not survive the purge"
@@ -655,12 +726,11 @@ mod test {
         assert!(format!("{first:#}").contains(SECRET), "{first:#}");
 
         let stored = cache
-            .topic("test")
-            .expect("open test topic")
-            .get("secret-error")
+            .lock()
+            .read("test", "secret-error")
             .expect("read cached error")
             .expect("negative-cache entry must exist");
-        let stored = String::from_utf8(stored.data).expect("cache entry must be UTF-8 JSON");
+        let stored = String::from_utf8(stored).expect("cache entry must be UTF-8 JSON");
         assert!(
             !stored.contains(SECRET),
             "secret persisted in cache: {stored}"
@@ -754,18 +824,14 @@ mod test {
         const SECRET: &str = "LEGACY_SECRET_SENTINEL";
 
         let cache = fresh_cache();
-        let topic = cache.topic("test").expect("open test topic");
-        let (updater, _) = topic
-            .get_for_update("legacy-error")
-            .await
-            .expect("open legacy error for update");
         let legacy = CacheEntry::<u64> {
             expires: Utc::now() + Duration::from_secs(60),
             result: CacheResult::Err(SECRET.to_string()),
         };
         let legacy = serde_json::to_vec(&legacy).expect("serialize legacy cached error");
-        updater
-            .write(&legacy, Duration::from_secs(60))
+        cache
+            .lock()
+            .set("test", "legacy-error", &legacy, Duration::from_secs(60))
             .expect("seed legacy cached error");
 
         let calls = AtomicUsize::new(0);
@@ -788,8 +854,9 @@ mod test {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         assert!(
-            topic
-                .get("legacy-error")
+            cache
+                .lock()
+                .read("test", "legacy-error")
                 .expect("read removed legacy cached error")
                 .is_none(),
             "legacy error must be deleted when recomputation is not cacheable"
@@ -802,18 +869,19 @@ mod test {
 
         let cache = fresh_cache();
         let calls = AtomicUsize::new(0);
-        let topic = cache.topic("test").expect("open test topic");
-        let (updater, _) = topic
-            .get_for_update("expired-legacy-error")
-            .await
-            .expect("open expired legacy error for update");
         let legacy = CacheEntry::<u64> {
             expires: Utc::now() - Duration::from_secs(1),
             result: CacheResult::Err(SECRET.to_string()),
         };
         let legacy = serde_json::to_vec(&legacy).expect("serialize expired legacy cached error");
-        updater
-            .write(&legacy, Duration::from_secs(60))
+        cache
+            .lock()
+            .set(
+                "test",
+                "expired-legacy-error",
+                &legacy,
+                Duration::from_secs(60),
+            )
             .expect("seed expired legacy cached error");
 
         let error = cache_get_inner(
@@ -834,8 +902,9 @@ mod test {
         assert!(!rendered.contains(SECRET), "{rendered}");
         assert!(rendered.contains("CURRENT_TRANSIENT_FAILURE"), "{rendered}");
         assert!(
-            topic
-                .get("expired-legacy-error")
+            cache
+                .lock()
+                .read("test", "expired-legacy-error")
                 .expect("read removed expired legacy error")
                 .is_none(),
             "expired legacy error must be deleted before returning NoCacheError"
@@ -865,13 +934,11 @@ mod test {
         const SECRET: &str = "MALFORMED_CACHE_SECRET_SENTINEL";
 
         let cache = fresh_cache();
-        let topic = cache.topic("test").expect("open test topic");
-        let (updater, _) = topic
-            .get_for_update("malformed-error")
-            .await
-            .expect("open malformed error for update");
-        updater
-            .write(
+        cache
+            .lock()
+            .set(
+                "test",
+                "malformed-error",
                 format!(r#"{{"result":{{"Err":"{SECRET}"}}}}"#).as_bytes(),
                 Duration::from_secs(60),
             )
@@ -890,8 +957,9 @@ mod test {
         .expect_err("the current transient failure must be returned");
 
         assert!(
-            topic
-                .get("malformed-error")
+            cache
+                .lock()
+                .read("test", "malformed-error")
                 .expect("read removed malformed cached value")
                 .is_none(),
             "malformed cache data must be deleted before returning NoCacheError"
@@ -987,19 +1055,28 @@ mod test {
 
     #[test]
     fn memory_fallback_honours_ttl_topic_and_key() {
+        let mut cache = Cache::new(Connection::open_in_memory().unwrap()).unwrap();
         let ttl = Duration::from_secs(60);
-        memory_put("mem-a", "shared", b"a".to_vec(), ttl);
-        memory_put("mem-b", "shared", b"b".to_vec(), ttl);
-        memory_put("mem-a", "expired", b"x".to_vec(), Duration::ZERO);
+        cache.memory_put("mem-a", "shared", b"a".to_vec(), ttl);
+        cache.memory_put("mem-b", "shared", b"b".to_vec(), ttl);
+        cache.memory_put("mem-a", "expired", b"x".to_vec(), Duration::ZERO);
 
-        assert_eq!(memory_get("mem-a", "shared").as_deref(), Some(&b"a"[..]));
-        assert_eq!(memory_get("mem-b", "shared").as_deref(), Some(&b"b"[..]));
-        assert_eq!(memory_get("mem-a", "expired"), None);
+        assert_eq!(
+            cache.memory_get("mem-a", "shared").as_deref(),
+            Some(&b"a"[..])
+        );
+        assert_eq!(
+            cache.memory_get("mem-b", "shared").as_deref(),
+            Some(&b"b"[..])
+        );
+        assert_eq!(cache.memory_get("mem-a", "expired"), None);
 
-        memory_forget("mem-a", "shared");
-        assert_eq!(memory_get("mem-a", "shared"), None);
-        assert_eq!(memory_get("mem-b", "shared").as_deref(), Some(&b"b"[..]));
-        memory_forget("mem-b", "shared");
+        cache.invalidate("mem-a", "shared").unwrap();
+        assert_eq!(cache.memory_get("mem-a", "shared"), None);
+        assert_eq!(
+            cache.memory_get("mem-b", "shared").as_deref(),
+            Some(&b"b"[..])
+        );
     }
 
     /// wez/govee2mqtt#702: when the disk cache stops accepting writes while it
@@ -1008,16 +1085,8 @@ mod test {
     async fn failed_write_keeps_result_despite_expired_disk_entry() {
         let path =
             std::env::temp_dir().join(format!("govee-cache-test-{}.sqlite", uuid::Uuid::new_v4()));
-        let open = || sqlite_cache::rusqlite::Connection::open(&path).expect("open sqlite");
-        let cache = Cache::new(
-            CacheConfig {
-                flush_gc_ratio: 1024,
-                flush_interval: Duration::from_secs(900),
-                max_ttl: None,
-            },
-            open(),
-        )
-        .expect("Cache::new");
+        let open = || Connection::open(&path).expect("open sqlite");
+        let cache = new_cache(open()).unwrap();
         let options = CacheGetOptions {
             topic: "test-unwritable",
             ..opts("account", Duration::from_secs(10))
@@ -1058,7 +1127,6 @@ mod test {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "must not recompute");
 
-        memory_forget("test-unwritable", "account");
         drop(other);
         drop(cache);
         let _ = std::fs::remove_file(&path);
@@ -1088,6 +1156,112 @@ mod test {
         }
 
         let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[tokio::test]
+    async fn reads_existing_schema_after_reopening() {
+        let path =
+            std::env::temp_dir().join(format!("govee-cache-{}.sqlite", uuid::Uuid::new_v4()));
+        let entry = CacheEntry {
+            expires: Utc::now() + Duration::from_secs(300),
+            result: CacheResult::Ok(42u32),
+        };
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE topic_OVXGI33DFVQXA2I (
+                        k TEXT PRIMARY KEY NOT NULL,
+                        v BLOB NOT NULL,
+                        created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER)),
+                        expiry INTEGER NOT NULL,
+                        ttl INTEGER NOT NULL
+                    );",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO topic_OVXGI33DFVQXA2I (k, v, expiry, ttl) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        "account-info",
+                        serde_json::to_vec_pretty(&entry).unwrap(),
+                        Utc::now().timestamp() + 100,
+                        3600
+                    ],
+                )
+                .unwrap();
+        }
+        {
+            let cache = open_cache_file(&path).unwrap();
+            let options = CacheGetOptions {
+                topic: "undoc-api",
+                ..opts("account-info", Duration::ZERO)
+            };
+            let value = cache_get_inner::<u32, _>(&cache, options, async {
+                anyhow::bail!("a fresh persisted value must avoid a network fetch")
+            })
+            .await
+            .unwrap();
+            assert_eq!(value, 42u32);
+            let expiry: i64 = cache
+                .lock()
+                .connection
+                .query_row("SELECT expiry FROM topic_OVXGI33DFVQXA2I", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert!(expiry >= Utc::now().timestamp() + 3500);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_does_not_block_reads_or_repeat_on_every_read() {
+        let cache = fresh_cache();
+        let options = opts("login", Duration::ZERO);
+        cache_get_inner(&cache, options, async {
+            Ok(CacheComputeResult::Value(42u32))
+        })
+        .await
+        .unwrap();
+        {
+            let mut cache = cache.lock();
+            cache
+                .connection
+                .execute_batch(
+                    "UPDATE topic_ORSXG5A SET expiry = 0;
+                     CREATE TRIGGER fail_cleanup BEFORE DELETE ON topic_ORSXG5A
+                     BEGIN SELECT raise(ABORT, 'read-only'); END;",
+                )
+                .unwrap();
+            cache.next_gc = Instant::now();
+        }
+        let value = cache_get_inner::<u32, _>(&cache, options, async {
+            anyhow::bail!("cleanup must not force a refresh")
+        })
+        .await
+        .unwrap();
+        assert_eq!(value, 42);
+        assert!(cache.lock().next_gc > Instant::now());
+    }
+
+    #[tokio::test]
+    async fn invalidation_and_purge_discard_in_flight_writes() {
+        let cache = fresh_cache();
+        let options = opts("key", Duration::ZERO);
+        for purge in [false, true] {
+            cache_get_inner(&cache, options, async {
+                if purge {
+                    cache.lock().purge(&[])?;
+                } else {
+                    cache.lock().invalidate("test", "key")?;
+                }
+                Ok(CacheComputeResult::Value(1u32))
+            })
+            .await
+            .unwrap();
+            assert!(cache.lock().read("test", "key").unwrap().is_none());
+        }
     }
 
     #[test]
