@@ -1219,9 +1219,11 @@ mod test {
     async fn failed_cleanup_does_not_block_reads_or_repeat_on_every_read() {
         let cache = fresh_cache();
         let options = opts("login", Duration::ZERO);
-        cache_get_inner(&cache, options, async { Ok(CacheComputeResult::Value(42u32)) })
-            .await
-            .unwrap();
+        cache_get_inner(&cache, options, async {
+            Ok(CacheComputeResult::Value(42u32))
+        })
+        .await
+        .unwrap();
         {
             let mut cache = cache.lock();
             cache
