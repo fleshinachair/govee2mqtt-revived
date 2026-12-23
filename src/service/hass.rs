@@ -1695,21 +1695,26 @@ async fn mqtt_light_segment_command(
     if let Some(device) = state.resolve_device(&id).await {
         // A lamp whose app switches a segment off with black is switched off,
         // and a black one on, the same way
-        let color = device.segment_color_to_send(segment, command.state != "OFF", named_color);
-        if let Some(rgb) = color {
-            if device.sends_segments_through_cloud() {
-                log::info!("Command for {device} segment {segment}: {payload}");
-                return state
-                    .batch_cloud_segment(
-                        &device.id,
-                        SegmentWish {
-                            segment,
-                            rgb,
-                            brightness: command.brightness,
-                        },
-                    )
-                    .await;
-            }
+        let wants_on = command.state != "OFF";
+        let rgb = device.segment_color_to_send(segment, wants_on, named_color);
+        // Brightness alone goes the same way for a lamp that reports its
+        // segments, so that it is compared with the report too
+        let is_brightness_alone = rgb.is_none()
+            && wants_on
+            && command.brightness.is_some()
+            && device.reports_segment_colors_as_state();
+        if (rgb.is_some() || is_brightness_alone) && device.sends_segments_through_cloud() {
+            log::info!("Command for {device} segment {segment}: {payload}");
+            return state
+                .batch_cloud_segment(
+                    &device.id,
+                    SegmentWish {
+                        segment,
+                        rgb,
+                        brightness: command.brightness,
+                    },
+                )
+                .await;
         }
     }
 

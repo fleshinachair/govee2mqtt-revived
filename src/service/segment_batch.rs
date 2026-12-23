@@ -7,6 +7,7 @@
 //! brightness) for the whole list. So commands that arrive together are
 //! grouped by what they ask for, and each group goes in one request.
 
+use crate::ble::SegmentColor;
 use std::collections::HashMap;
 
 /// A colour as red, green and blue
@@ -16,8 +17,29 @@ pub type Rgb = (u8, u8, u8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SegmentWish {
     pub segment: u32,
-    pub rgb: Rgb,
+    pub rgb: Option<Rgb>,
     pub brightness: Option<u8>,
+}
+
+/// One thing that Govee's cloud can set on a segment
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentSetting {
+    Brightness(u8),
+    Colour(Rgb),
+}
+
+impl SegmentSetting {
+    pub fn is_same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
+    /// What the lamp reports for the thing that this sets
+    pub fn reported_as(self, color: SegmentColor) -> Self {
+        match self {
+            Self::Brightness(_) => Self::Brightness(color.brightness),
+            Self::Colour(_) => Self::Colour((color.r, color.g, color.b)),
+        }
+    }
 }
 
 /// One cloud request
@@ -33,6 +55,13 @@ impl SegmentRequest {
             Self::Brightness { segments, .. } | Self::Colour { segments, .. } => segments,
         }
     }
+
+    pub fn setting(&self) -> SegmentSetting {
+        match self {
+            Self::Brightness { percent, .. } => SegmentSetting::Brightness(*percent),
+            Self::Colour { rgb, .. } => SegmentSetting::Colour(*rgb),
+        }
+    }
 }
 
 fn add_to_group<K: PartialEq>(groups: &mut Vec<(K, Vec<u32>)>, key: K, segment: u32) {
@@ -45,23 +74,19 @@ fn add_to_group<K: PartialEq>(groups: &mut Vec<(K, Vec<u32>)>, key: K, segment: 
 /// The requests that carry out `wishes`, in the order they arrived.
 ///
 /// A later command for a segment replaces an earlier one, except that it keeps
-/// an earlier brightness if it names none. Brightness goes first, as it does
-/// for a single command. A request names at most `limit` segments, and Govee's
-/// own limit for brightness may differ from the one for colour.
+/// an earlier colour or brightness if it names none.
 pub fn plan_requests(
     wishes: &[SegmentWish],
     colour_limit: usize,
     brightness_limit: usize,
 ) -> Vec<SegmentRequest> {
     let mut order: Vec<u32> = vec![];
-    let mut latest: HashMap<u32, (Rgb, Option<u8>)> = HashMap::new();
+    let mut latest: HashMap<u32, (Option<Rgb>, Option<u8>)> = HashMap::new();
     for wish in wishes {
         match latest.get_mut(&wish.segment) {
             Some(entry) => {
-                entry.0 = wish.rgb;
-                if wish.brightness.is_some() {
-                    entry.1 = wish.brightness;
-                }
+                entry.0 = wish.rgb.or(entry.0);
+                entry.1 = wish.brightness.or(entry.1);
             }
             None => {
                 order.push(wish.segment);
@@ -70,16 +95,34 @@ pub fn plan_requests(
         }
     }
 
-    let mut brightness_groups: Vec<(u8, Vec<u32>)> = vec![];
-    let mut colour_groups: Vec<(Rgb, Vec<u32>)> = vec![];
+    let mut settings: Vec<(u32, SegmentSetting)> = vec![];
     for segment in order {
         let Some(&(rgb, brightness)) = latest.get(&segment) else {
             continue;
         };
-        if let Some(percent) = brightness {
-            add_to_group(&mut brightness_groups, percent, segment);
+        settings.extend(brightness.map(|percent| (segment, SegmentSetting::Brightness(percent))));
+        settings.extend(rgb.map(|rgb| (segment, SegmentSetting::Colour(rgb))));
+    }
+    requests_for(&settings, colour_limit, brightness_limit)
+}
+
+/// The requests that carry out `settings`. Brightness goes first, as it does
+/// for a single command. A request names at most `limit` segments, and Govee's
+/// own limit for brightness may differ from the one for colour.
+pub fn requests_for(
+    settings: &[(u32, SegmentSetting)],
+    colour_limit: usize,
+    brightness_limit: usize,
+) -> Vec<SegmentRequest> {
+    let mut brightness_groups: Vec<(u8, Vec<u32>)> = vec![];
+    let mut colour_groups: Vec<(Rgb, Vec<u32>)> = vec![];
+    for (segment, setting) in settings {
+        match setting {
+            SegmentSetting::Brightness(percent) => {
+                add_to_group(&mut brightness_groups, *percent, *segment)
+            }
+            SegmentSetting::Colour(rgb) => add_to_group(&mut colour_groups, *rgb, *segment),
         }
-        add_to_group(&mut colour_groups, rgb, segment);
     }
 
     let mut requests = vec![];
@@ -112,7 +155,7 @@ mod test {
     fn wish(segment: u32, rgb: Rgb) -> SegmentWish {
         SegmentWish {
             segment,
-            rgb,
+            rgb: Some(rgb),
             brightness: None,
         }
     }
@@ -166,22 +209,22 @@ mod test {
         let wishes = [
             SegmentWish {
                 segment: 0,
-                rgb: RED,
+                rgb: Some(RED),
                 brightness: Some(50),
             },
             SegmentWish {
                 segment: 1,
-                rgb: RED,
+                rgb: Some(RED),
                 brightness: Some(50),
             },
             SegmentWish {
                 segment: 2,
-                rgb: RED,
+                rgb: Some(RED),
                 brightness: None,
             },
             SegmentWish {
                 segment: 3,
-                rgb: RED,
+                rgb: Some(RED),
                 brightness: Some(80),
             },
         ];
@@ -206,7 +249,7 @@ mod test {
         let wishes = [
             SegmentWish {
                 segment: 4,
-                rgb: RED,
+                rgb: Some(RED),
                 brightness: Some(30),
             },
             wish(5, RED),
@@ -224,6 +267,28 @@ mod test {
                 colour(&[4], BLUE),
                 colour(&[5], RED),
             ]
+        );
+    }
+
+    #[test]
+    fn brightness_alone_sends_no_colour() {
+        let dim = |segment, percent| SegmentWish {
+            segment,
+            rgb: None,
+            brightness: Some(percent),
+        };
+        let brightness = |segments: &[u32], percent| SegmentRequest::Brightness {
+            segments: segments.to_vec(),
+            percent,
+        };
+        assert_eq!(
+            plan_requests(&[dim(0, 40), dim(1, 40)], 13, 13),
+            vec![brightness(&[0, 1], 40)]
+        );
+        // It keeps the colour that an earlier command named
+        assert_eq!(
+            plan_requests(&[wish(0, RED), dim(0, 40)], 13, 13),
+            vec![brightness(&[0], 40), colour(&[0], RED)]
         );
     }
 

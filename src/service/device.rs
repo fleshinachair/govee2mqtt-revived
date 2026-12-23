@@ -15,6 +15,8 @@ use crate::platform_api::{
 use crate::service::quirks::{
     resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
 };
+use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
+use crate::service::segment_resend::{MissedSegments, SentSegments};
 use crate::service::state::SceneCatalogCache;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -31,7 +33,7 @@ const SCENE_COMMAND_SETTLE: Duration = Duration::from_secs(2);
 
 /// The mode a light reports (`aa 05 15`) while it shows a solid colour or
 /// colour temperature. Seen on the H2800, H607C and H7020.
-const SOLID_COLOUR_MODE: u8 = 0x15;
+pub(crate) const SOLID_COLOUR_MODE: u8 = 0x15;
 
 /// How many of the H6079's segments are on its pillar; the rest are its base
 const FLOOR_LAMP_PILLAR_SEGMENTS: u32 = 9;
@@ -364,6 +366,9 @@ pub struct Device {
     /// Last known colour of each zone light position (`aa a5` reports, or what
     /// the bridge itself last set)
     segment_colors: [Option<SegmentColor>; ZONE_LIGHT_POSITIONS],
+    /// Segment commands sent through Govee's cloud that the lamp's own report
+    /// has not confirmed yet, see `take_missed_segments`
+    sent_segments: SentSegments,
     /// Colour temperature last set on each white zone light, by slug. The lamp
     /// never reports it.
     zone_kelvin: Vec<(&'static str, u32)>,
@@ -933,6 +938,61 @@ impl Device {
                 self.set_zone_kelvin(zone.slug, kelvin);
             }
         }
+    }
+
+    /// Records a request that Govee's cloud accepted, for a lamp that reports
+    /// its segments. `generation` is the control generation it was sent with.
+    /// If `is_checked`, the lamp's next report is compared with it.
+    pub fn note_cloud_segments(
+        &mut self,
+        request: &SegmentRequest,
+        generation: u64,
+        is_checked: bool,
+        now: Instant,
+    ) {
+        if !self.reports_segment_colors_as_state() {
+            return;
+        }
+        let setting = request.setting();
+        self.sent_segments.follow(generation);
+        if is_checked {
+            for segment in request.segments() {
+                let known = self.segment_color(*segment);
+                self.sent_segments.note(*segment, setting, known, now);
+            }
+        }
+        self.assume_cloud_segments(request.segments(), setting);
+    }
+
+    fn assume_cloud_segments(&mut self, segments: &[u32], setting: SegmentSetting) {
+        match setting {
+            SegmentSetting::Colour(rgb) => self.assume_cloud_segments_rgb(segments, rgb),
+            SegmentSetting::Brightness(percent) => {
+                self.assume_cloud_segments_brightness(segments, percent)
+            }
+        }
+    }
+
+    /// The segment commands that Govee accepted but the lamp did not carry
+    /// out, going by its own report, which must have been stored already. Each
+    /// is returned once, to be sent once more, and until then the segments
+    /// keep showing what was asked for. A segment that is dark because the
+    /// lamp, or its part of it, was switched off since is left alone: a command
+    /// could wake it.
+    pub fn take_missed_segments(
+        &mut self,
+        reported: &[(u32, SegmentColor)],
+        now: Instant,
+    ) -> Option<MissedSegments> {
+        let mut missed = self.sent_segments.take_missed(reported, now);
+        let lamp_is_on = self.device_state().is_some_and(|state| state.on);
+        missed
+            .settings
+            .retain(|(segment, _)| lamp_is_on && self.segment_wake(*segment).is_none());
+        for (segment, setting) in &missed.settings {
+            self.assume_cloud_segments(&[*segment], *setting);
+        }
+        (!missed.settings.is_empty()).then_some(missed)
     }
 
     /// Records what a request to Govee's cloud set, for a lamp whose segments

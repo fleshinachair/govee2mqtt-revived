@@ -7,7 +7,7 @@ use crate::lan_api::{
     LanDevice,
 };
 use crate::platform_api::{
-    rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient,
+    rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
     MusicModeSettings,
 };
 use crate::scene_speed::SceneSpeed;
@@ -18,7 +18,10 @@ use crate::service::hass::{topic_safe_id, HassClient};
 use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
 use crate::service::poll_backoff::PollBackoff;
-use crate::service::segment_batch::{plan_requests, SegmentRequest, SegmentWish};
+use crate::service::segment_batch::{
+    plan_requests, requests_for, SegmentRequest, SegmentSetting, SegmentWish,
+};
+use crate::service::segment_resend::MissedSegments;
 use crate::temperature::{TemperatureScale, TemperatureValue};
 use crate::undoc_api::{DeviceEntry, GoveeUndocumentedApi, LightEffectCategory, LightEffectEntry};
 use anyhow::Context;
@@ -1956,8 +1959,25 @@ impl State {
             info.segments_per_request("segmentedColorRgb"),
             info.segments_per_request("segmentedBrightness"),
         );
-        let mut recoloured: Vec<u32> = vec![];
-        for request in &requests {
+        self.send_segment_requests(&device, &client, info, &requests, true)
+            .await
+    }
+
+    /// Returns the error for each segment whose request failed. If
+    /// `is_checked`, a segment command that the lamp turns out to have missed
+    /// is sent once more, for a lamp that reports its segments.
+    async fn send_segment_requests(
+        self: &Arc<Self>,
+        device: &Coordinator,
+        client: &GoveeApiClient,
+        info: &HttpDeviceInfo,
+        requests: &[SegmentRequest],
+        is_checked: bool,
+    ) -> HashMap<u32, String> {
+        let mut failed: HashMap<u32, String> = HashMap::new();
+        let mut sent_any = false;
+        let mut recoloured = false;
+        for request in requests {
             let sent = match request {
                 SegmentRequest::Colour { segments, rgb } => {
                     log::info!("Using Platform API to set {device} segments {segments:?} color");
@@ -1976,19 +1996,16 @@ impl State {
             };
             match sent {
                 Ok(_) => {
-                    let mut canonical = self.device_mut(&device.sku, &device.id).await;
-                    match request {
-                        SegmentRequest::Colour { segments, rgb } => {
-                            canonical.assume_cloud_segments_rgb(segments, *rgb);
-                        }
-                        SegmentRequest::Brightness { segments, percent } => {
-                            canonical.assume_cloud_segments_brightness(segments, *percent);
-                        }
-                    }
-                    drop(canonical);
-                    if matches!(request, SegmentRequest::Colour { .. }) {
-                        recoloured.extend_from_slice(request.segments());
-                    }
+                    self.device_mut(&device.sku, &device.id)
+                        .await
+                        .note_cloud_segments(
+                            request,
+                            device.generation(),
+                            is_checked,
+                            Instant::now(),
+                        );
+                    sent_any = true;
+                    recoloured |= matches!(request.setting(), SegmentSetting::Colour(_));
                 }
                 Err(err) => {
                     log::error!(
@@ -2003,12 +2020,88 @@ impl State {
         }
 
         // A solid per-segment color ends any scene the bridge had applied
-        if !recoloured.is_empty() {
+        if recoloured {
             self.device_mut(&device.sku, &device.id)
                 .await
                 .set_active_scene(None);
         }
+        // The lamp announces a change that it carried out, which leads to a
+        // status request, but not one that it missed
+        if sent_any && device.reports_segment_colors_as_state() {
+            self.request_status_soon(device).await;
+        }
         failed
+    }
+
+    /// Asks the lamp for its status, once it has announced no change of mode
+    /// for a moment
+    async fn request_status_soon(self: &Arc<Self>, device: &Device) {
+        let count = self
+            .device_mut(&device.sku, &device.id)
+            .await
+            .note_mode_change();
+        self.request_status_after_mode_change(&device.id, count);
+    }
+
+    /// Sends once more the segment commands that the lamp's own report shows
+    /// it missed, in the background. The lamp is asked for its status again
+    /// afterwards, whatever became of it, as its segments are shown in Home
+    /// Assistant the way they were asked for until then.
+    pub fn resend_missed_segments(self: &Arc<Self>, device_id: &str, missed: MissedSegments) {
+        let state = self.clone();
+        let device_id = device_id.to_string();
+        tokio::spawn(async move {
+            if let Err(err) = state.send_missed_segments(&device_id, &missed).await {
+                log::warn!("Sending the segments that {device_id} missed: {err:#}");
+            }
+            if let Some(device) = state.device_by_id(&device_id).await {
+                state.request_status_soon(&device).await;
+            }
+        });
+    }
+
+    /// Returns false if the lamp was given another command since the segment
+    /// commands: that one owns the decision.
+    async fn send_missed_segments(
+        self: &Arc<Self>,
+        device_id: &str,
+        missed: &MissedSegments,
+    ) -> anyhow::Result<bool> {
+        // Before taking a turn, which would end a fade that has begun since
+        if self.control_generation(device_id).await != missed.generation {
+            return Ok(false);
+        }
+        let device = self
+            .resolve_device_for_control_without_poll(device_id)
+            .await?;
+        if device.generation() != missed.generation.wrapping_add(1) {
+            return Ok(false);
+        }
+        let client = self
+            .get_platform_client()
+            .await
+            .context("the Platform API is not in use")?;
+        let info = device
+            .http_device_info
+            .as_ref()
+            .context("the Platform API does not know the device")?;
+        log::info!(
+            "{device} reports that it missed a command for segments {:?}; sending it once more",
+            missed
+                .settings
+                .iter()
+                .map(|(segment, _)| segment)
+                .collect::<Vec<_>>()
+        );
+        let requests = requests_for(
+            &missed.settings,
+            info.segments_per_request("segmentedColorRgb"),
+            info.segments_per_request("segmentedBrightness"),
+        );
+        // Errors are logged there
+        self.send_segment_requests(&device, &client, info, &requests, false)
+            .await;
+        Ok(true)
     }
 
     /// Real white on whole groups (H706 family), over LAN.
@@ -3332,7 +3425,7 @@ fn enrich_scene_names(
 mod tests {
     use super::*;
     use crate::platform_api::test::SceneCatalogFixture;
-    use crate::platform_api::{DeviceCapabilityKind, GoveeApiClient, HttpDeviceInfo};
+    use crate::platform_api::DeviceCapabilityKind;
 
     fn test_scene_catalog_cache(
         platform_signature: Option<String>,
@@ -6247,7 +6340,7 @@ mod tests {
 
         let wish = |segment| SegmentWish {
             segment,
-            rgb: (255, 0, 0),
+            rgb: Some((255, 0, 0)),
             brightness: None,
         };
         let results = tokio::time::timeout(Duration::from_secs(5), async {
@@ -6273,12 +6366,48 @@ mod tests {
         );
     }
 
+    /// revived#70: what a lamp missed is not sent again once it has been given
+    /// something else to do
+    #[tokio::test]
+    async fn a_later_command_owns_the_segments_that_were_missed() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:79";
+        let state: StateHandle = Arc::new(State::new());
+        drop(state.device_mut("H6079", ID).await);
+        let missed = |generation| MissedSegments {
+            generation,
+            settings: vec![(6, SegmentSetting::Colour((0, 0, 0)))],
+        };
+
+        let segment_command = state
+            .resolve_device_for_control_without_poll(ID)
+            .await
+            .unwrap();
+        let generation = segment_command.generation();
+        drop(segment_command);
+
+        // Nothing since: it would be sent, if there were a cloud to send it to
+        let err = state
+            .send_missed_segments(ID, &missed(generation))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("Platform API"), "{err:#}");
+
+        // That attempt counted as a command, as any other one does
+        let later = state.control_generation(ID).await;
+        assert_eq!(later, generation + 1);
+        assert!(!state
+            .send_missed_segments(ID, &missed(generation))
+            .await
+            .unwrap());
+        assert_eq!(state.control_generation(ID).await, later);
+    }
+
     #[tokio::test]
     async fn a_segment_command_for_an_unknown_device_gets_an_error() {
         let state: StateHandle = Arc::new(State::new());
         let wish = SegmentWish {
             segment: 0,
-            rgb: (0, 0, 0),
+            rgb: Some((0, 0, 0)),
             brightness: Some(10),
         };
         let result = tokio::time::timeout(

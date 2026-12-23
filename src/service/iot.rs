@@ -1,7 +1,10 @@
-use crate::ble::{Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, NotifyHumidifierMode};
+use crate::ble::{
+    Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, LightModeReport, NotifyHumidifierMode,
+};
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::{from_json, DeviceType};
-use crate::service::device::{reported_brightness_percent, Device};
+use crate::service::device::{reported_brightness_percent, Device, SOLID_COLOUR_MODE};
+use crate::service::segment_resend::MissedSegments;
 use crate::service::state::StateHandle;
 use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
 use crate::UndocApiArguments;
@@ -12,7 +15,7 @@ use mosquitto_rs::{Event, QoS};
 use serde::{Deserialize, Deserializer};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 #[derive(Clone)]
@@ -655,6 +658,34 @@ impl Packet {
     }
 }
 
+/// The segment commands that a status report, once merged, shows the lamp
+/// missed. None while the lamp plays a scene or follows music: its segments
+/// then have colours of their own, and a segment command would end it.
+fn missed_segments(
+    device: &mut Device,
+    sku: &str,
+    packet: &Packet,
+    now: Instant,
+) -> Option<MissedSegments> {
+    if !device.reports_segment_colors_as_state() {
+        return None;
+    }
+    let frames = &packet.op.as_ref()?.command;
+    if !frames
+        .iter()
+        .any(|frame| frame.light_mode_report() == Some(LightModeReport::Other(SOLID_COLOUR_MODE)))
+    {
+        return None;
+    }
+    let mut reported = vec![];
+    for frame in frames {
+        if let GoveeBlePacket::NotifySegmentColors(page) = frame.decode_for_sku(sku) {
+            reported.extend(page.positions());
+        }
+    }
+    device.take_missed_segments(&reported, now)
+}
+
 /// Merge one IoT packet into the device's cached IoT status.
 ///
 /// Extracted from the subscriber loop so tests can drive it with real
@@ -921,9 +952,11 @@ async fn run_iot_subscriber(
                     Ok(packet) => {
                         log::debug!("{packet:?}");
                         if let Some((sku, device_id)) = packet.sku_and_device() {
-                            let (mode_change, readback_queries, entry) = {
+                            let (mode_change, missed, readback_queries, entry) = {
                                 let mut device = state.device_mut(sku, device_id).await;
                                 merge_iot_packet(&mut device, sku, &packet);
+                                let missed =
+                                    missed_segments(&mut device, sku, &packet, Instant::now());
                                 let mode_change = (packet.announces_mode_change()
                                     && matches!(device.device_type(), DeviceType::Light))
                                 .then(|| device.note_mode_change());
@@ -940,10 +973,13 @@ async fn run_iot_subscriber(
                                         .as_ref()
                                         .map(|info| info.entry.clone())
                                 };
-                                (mode_change, queries, entry)
+                                (mode_change, missed, queries, entry)
                             };
                             if let Some(count) = mode_change {
                                 state.request_status_after_mode_change(device_id, count);
+                            }
+                            if let Some(missed) = missed {
+                                state.resend_missed_segments(device_id, missed);
                             }
                             if let (Some(entry), Some(iot)) = (entry, state.get_iot_client().await)
                             {
@@ -1210,6 +1246,100 @@ mod test {
         let off = h2800_status(0, "qgUEGYIAAAAAAAAAAAAAAAAAADA=");
         merge_iot_packet(&mut device, "H2800", &off);
         assert_eq!(device.active_scene_name(), None);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#70: the report of an H6079 whose 14
+    /// segments were switched off one after another, each with a "success" from
+    /// Govee
+    #[test]
+    fn an_h6079_shows_which_segments_missed_a_command() {
+        use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
+
+        let color = |shade| crate::ble::SegmentColor {
+            brightness: 100,
+            r: shade,
+            g: shade,
+            b: shade,
+        };
+        let (off, white) = (0, 255);
+        let status = |mode: u8, is_on: u8, lights: u8, shades: &[u8; 14]| -> Packet {
+            let mut frames = vec![vec![0xaa, 0x05, mode], vec![0xaa, 0x41, lights, 0x64, 0x64]];
+            for (page, shades) in (1..).zip(shades.chunks(4)) {
+                let mut frame = vec![0xaa, 0xa5, page];
+                for shade in shades {
+                    frame.extend_from_slice(&[0x64, *shade, *shade, *shade]);
+                }
+                frames.push(frame);
+            }
+            let frames: Vec<String> = frames
+                .into_iter()
+                .flat_map(|frame| Base64HexBytes::with_bytes(frame).base64())
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6079",
+                "device": "AA:BB:CC:DD:EE:FF:60:79",
+                "cmd": "status",
+                "state": {"onOff": is_on, "brightness": is_on, "mode": 5},
+                "op": {"command": frames}
+            }))
+            .unwrap()
+        };
+        const COLOURS: u8 = 0x15;
+        const SCENE: u8 = 0x04;
+        const BOTH: u8 = 0xfd;
+        const BASE_ONLY: u8 = 0xbd;
+
+        let start = Instant::now();
+        let later = start + Duration::from_secs(10);
+        let mut lamp = Device::new("H6079", "AA:BB:CC:DD:EE:FF:60:79");
+        merge_iot_packet(&mut lamp, "H6079", &status(COLOURS, 1, BOTH, &[white; 14]));
+        for (segment, generation) in (0..14).zip(1..) {
+            let request = SegmentRequest::Colour {
+                segments: vec![segment],
+                rgb: (off, off, off),
+            };
+            lamp.note_cloud_segments(&request, generation, true, start);
+        }
+
+        let mut shown = [off; 14];
+        shown[6] = white;
+        shown[12] = white;
+        shown[13] = white;
+        let read = |mut lamp: Device, packet: Packet| {
+            merge_iot_packet(&mut lamp, "H6079", &packet);
+            let missed = missed_segments(&mut lamp, "H6079", &packet, later);
+            (lamp, missed)
+        };
+
+        let (after, missed) = read(lamp.clone(), status(COLOURS, 1, BOTH, &shown));
+        let black = SegmentSetting::Colour((off, off, off));
+        assert_eq!(
+            missed,
+            Some(MissedSegments {
+                generation: 14,
+                settings: vec![(6, black), (12, black), (13, black)]
+            })
+        );
+        // Shown as asked for while they are sent again, and not a third time
+        assert_eq!(after.segment_color(6), Some(color(off)));
+        let (after, missed) = read(after, status(COLOURS, 1, BOTH, &shown));
+        assert_eq!(missed, None);
+        assert_eq!(after.segment_color(6), Some(color(white)));
+
+        // All carried out
+        let (_, missed) = read(lamp.clone(), status(COLOURS, 1, BOTH, &[off; 14]));
+        assert_eq!(missed, None);
+        // The pillar was switched off since: only the base counts
+        let (_, missed) = read(lamp.clone(), status(COLOURS, 1, BASE_ONLY, &shown));
+        assert_eq!(
+            missed.map(|missed| missed.settings),
+            Some(vec![(12, black), (13, black)])
+        );
+        // The lamp was switched off, or given a scene, in the Govee app
+        let (_, missed) = read(lamp.clone(), status(COLOURS, 0, BOTH, &shown));
+        assert_eq!(missed, None);
+        let (_, missed) = read(lamp, status(SCENE, 1, BOTH, &shown));
+        assert_eq!(missed, None);
     }
 
     #[test]
