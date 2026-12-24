@@ -7,10 +7,10 @@ use crate::hass_mqtt::command_routes::{
     MUSIC_SENSITIVITY_CLEAR_ROUTE, MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE,
     ONECLICK_ROUTE, ONETAP_ADJUST_ROUTE, PURGE_CACHES_ROUTE, REQUEST_PLATFORM_DATA_ROUTE,
     RIPPLE_FLOW_RATE_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_BRIGHTNESS_PREF_ROUTE,
-    SET_GROUP_WHITE_ROUTE, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE, SET_MOTION_DISTANCE_ROUTE,
-    SET_MOTION_TIMEOUT_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE, SET_POWER_MEMORY_ROUTE,
-    SET_SCREEN_SYNC_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
-    VIBRANT_COLOR_COMMAND_ROUTE,
+    SET_FAN_SPEED_ROUTE, SET_GROUP_WHITE_ROUTE, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE,
+    SET_MOTION_DISTANCE_ROUTE, SET_MOTION_TIMEOUT_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE,
+    SET_POWER_MEMORY_ROUTE, SET_SCREEN_SYNC_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE,
+    SWITCH_COMMAND_ROUTE, VIBRANT_COLOR_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -111,6 +111,7 @@ macro_rules! mqtt_routes {
             SET_TEMPERATURE_ROUTE => mqtt_set_temperature,
             SET_MODE_SCENE_ROUTE => mqtt_set_mode_scene,
             SET_HDMI_SOURCE_ROUTE => mqtt_set_hdmi_source,
+            SET_FAN_SPEED_ROUTE => crate::hass_mqtt::select::mqtt_set_fan_speed,
             SET_SCREEN_SYNC_ROUTE => crate::hass_mqtt::select::mqtt_set_screen_sync,
             SET_MUSIC_PALETTE_ROUTE => mqtt_set_music_palette,
             FAN_SET_PERCENTAGE_ROUTE => crate::hass_mqtt::fan::mqtt_fan_set_percentage,
@@ -1926,6 +1927,10 @@ async fn mqtt_switch_command(
     } else if let Some(client) = state.get_platform_client().await {
         if let Some(http_dev) = &device.http_device_info {
             client.set_toggle_state(http_dev, &instance, on).await?;
+            state
+                .device_mut(&device.sku, &device.id)
+                .await
+                .assume_ceiling_fan_toggle(&instance, on);
             publish_assumed_toggle_state(&state, &device, &instance, on).await?;
         } else {
             anyhow::bail!("No platform state available to set {id} {instance} to {on}");
@@ -2767,6 +2772,7 @@ mod tests {
             ),
             ("gv2mqtt/:id/set-mode-scene", "mqtt_set_mode_scene"),
             ("gv2mqtt/:id/set-hdmi-source", "mqtt_set_hdmi_source"),
+            ("gv2mqtt/:id/set-fan-speed", "mqtt_set_fan_speed"),
             ("gv2mqtt/:id/set-screen-sync", "mqtt_set_screen_sync"),
             ("gv2mqtt/:id/set-music-palette", "mqtt_set_music_palette"),
             ("gv2mqtt/fan/:id/set-percentage", "mqtt_fan_set_percentage"),

@@ -1,11 +1,13 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
-    instantiate_route, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE, SET_MOTION_DISTANCE_ROUTE,
-    SET_POWER_MEMORY_ROUTE, SET_SCREEN_SYNC_ROUTE, SET_WORK_MODE_ROUTE,
+    instantiate_route, SET_FAN_SPEED_ROUTE, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE,
+    SET_MOTION_DISTANCE_ROUTE, SET_POWER_MEMORY_ROUTE, SET_SCREEN_SYNC_ROUTE, SET_WORK_MODE_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
-use crate::platform_api::{HttpDeviceInfo, HDMI_SOURCE_INSTANCE};
+use crate::platform_api::{
+    DeviceParameters, HttpDeviceInfo, FAN_SPEED_INSTANCE, HDMI_SOURCE_INSTANCE,
+};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{availability_topic, topic_safe_id, HassClient, IdParameter};
 use crate::service::state::StateHandle;
@@ -284,6 +286,112 @@ pub async fn mqtt_set_hdmi_source(
         .device_set_hdmi_source(&device, &input)
         .await
         .context("mqtt_set_hdmi_source: state.device_set_hdmi_source")?;
+
+    Ok(())
+}
+
+/// The speed of a ceiling fan (H1310, H1370). Its power is the `fanToggle`
+/// switch.
+pub struct FanSpeedSelect {
+    select: SelectConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl FanSpeedSelect {
+    /// `None` if Govee lists no speeds for the fan
+    pub fn new(device: &ServiceDevice, info: &HttpDeviceInfo, state: &StateHandle) -> Option<Self> {
+        let options = fan_speed_names(info);
+        if options.is_empty() {
+            return None;
+        }
+        let id = topic_safe_id(device);
+        let command_topic = instantiate_route(SET_FAN_SPEED_ROUTE, &[("id", &id)]).ok()?;
+
+        Some(Self {
+            select: SelectConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("Fan Speed".to_string()),
+                    device_class: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id: format!("gv2mqtt-{id}-{FAN_SPEED_INSTANCE}"),
+                    entity_category: None,
+                    icon: Some("mdi:fan".to_string()),
+                },
+                command_topic,
+                state_topic: format!("gv2mqtt/{id}/notify-fan-speed"),
+                options,
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        })
+    }
+}
+
+fn fan_speed_names(info: &HttpDeviceInfo) -> Vec<String> {
+    match info
+        .capability_by_instance(FAN_SPEED_INSTANCE)
+        .and_then(|cap| cap.parameters.as_ref())
+    {
+        Some(DeviceParameters::Enum { options }) => {
+            options.iter().map(|o| o.name.clone()).collect()
+        }
+        _ => vec![],
+    }
+}
+
+fn fan_speed_name(info: &HttpDeviceInfo, speed: u8) -> Option<String> {
+    let cap = info.capability_by_instance(FAN_SPEED_INSTANCE)?;
+    fan_speed_names(info)
+        .into_iter()
+        .find(|name| cap.enum_parameter_by_name(name) == Some(speed.into()))
+}
+
+#[async_trait::async_trait]
+impl EntityInstance for FanSpeedSelect {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.select.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.select.base.unique_id
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        let name = device
+            .http_device_info
+            .as_ref()
+            .zip(device.fan_speed())
+            .and_then(|(info, speed)| fan_speed_name(info, speed));
+        if let Some(name) = name {
+            client.publish(&self.select.state_topic, name).await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn mqtt_set_fan_speed(
+    Payload(speed): Payload<String>,
+    Params(IdParameter { id }): Params<IdParameter>,
+    State(state): State<StateHandle>,
+) -> anyhow::Result<()> {
+    let device = state.resolve_device_for_control(&id).await?;
+
+    state
+        .device_set_fan_speed(&device, &speed)
+        .await
+        .context("mqtt_set_fan_speed: state.device_set_fan_speed")?;
 
     Ok(())
 }
@@ -769,5 +877,20 @@ mod test {
         assert_eq!(motion_distance_code(" 1.5m ").unwrap(), 3);
         assert!(motion_distance_code("2m").is_err());
         assert!(motion_distance_code("").is_err());
+    }
+}
+
+#[cfg(test)]
+mod fan_speed_test {
+    use super::*;
+    use crate::platform_api::from_json;
+
+    #[test]
+    fn h1310_speeds_are_named_as_govee_names_them() {
+        let info: HttpDeviceInfo =
+            from_json(include_str!("../../test-data/h1310_platform_metadata.json")).unwrap();
+        assert_eq!(fan_speed_names(&info).len(), 6);
+        assert_eq!(fan_speed_name(&info, 3).as_deref(), Some("Speed 3"));
+        assert_eq!(fan_speed_name(&info, 0), None);
     }
 }

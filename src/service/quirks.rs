@@ -404,6 +404,7 @@ static QUIRKS: Lazy<HashMap<String, Quirk>> = Lazy::new(load_quirks);
 /// specific is known about the device.
 pub const DEFAULT_COLOR_TEMP_RANGE: (u32, u32) = (2000, 9000);
 
+const CEILING_FAN: &str = "mdi:ceiling-fan-light";
 const STRIP: &str = "mdi:led-strip-variant";
 const STRIP_ALT: &str = "mdi:led-strip";
 const FLOOD: &str = "mdi:light-flood-down";
@@ -448,6 +449,13 @@ fn load_quirks() -> HashMap<String, Quirk> {
         // H60A1 Govee Ceiling Light has a color temperature range of 2200K - 6500K
         // Without this quirk, the LAN API fallback reports (2000, 9000) which causes issues
         // <https://github.com/wez/govee2mqtt/pull/502>
+        // Ceiling fans with a main light and an uplight ring. The Platform API
+        // answers "" for the state of the fan and of both lights, which they
+        // report over AWS IoT instead. The H1310's range is from its metadata;
+        // nobody has tried an H1370, which keeps the default and so takes
+        // whatever range Govee lists for it.
+        Quirk::lan_api_capable_light("H1310", CEILING_FAN).with_color_temp_range(2700, 6500),
+        Quirk::lan_api_capable_light("H1370", CEILING_FAN),
         Quirk::lan_api_capable_light("H60A1", CEILING).with_color_temp_range(2200, 6500),
         // Color temperature is more restrictive than the fallback range
         // <https://github.com/wez/govee2mqtt/issues/511>

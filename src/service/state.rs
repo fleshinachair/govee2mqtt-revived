@@ -9,7 +9,7 @@ use crate::lan_api::{
 };
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
-    MusicModeSettings,
+    MusicModeSettings, FAN_SPEED_INSTANCE,
 };
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_login::AccountLogin;
@@ -744,6 +744,32 @@ impl State {
             .context("iot.request_status_update(tank water)")
     }
 
+    /// Ask a ceiling fan for the status report that says what its fan and
+    /// lights are doing
+    pub async fn poll_ceiling_fan(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if !device.ceiling_fan_poll_due() {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+        {
+            let mut drops = self.iot_drops();
+            let now = Instant::now();
+            if drops.is_suspended(&device.id, now) || drops.is_deferred(&device.id, now) {
+                return Ok(());
+            }
+            drops.asked(&device.id, now);
+        }
+        log::trace!("asking {device} for its fan and lights over IoT");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_ceiling_fan_poll();
+        iot.request_status_update(entry)
+            .await
+            .context("iot.request_status_update(ceiling fan)")
+    }
+
     /// Ask an energy monitoring plug for its current readings, which
     /// need a much shorter poll interval than the on/off state.
     /// The replies also carry the on/off state, so while the plug
@@ -974,6 +1000,33 @@ impl State {
     }
 
     /// Choose the HDMI input of a sync box, by the name Govee gives it
+    /// Sets the speed of a ceiling fan by the name Govee gives it
+    pub async fn device_set_fan_speed(
+        self: &Arc<Self>,
+        device: &Device,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let info = device.http_device_info.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("{device} is not listed by the Platform API, so it has no fan speeds")
+        })?;
+        let capability = info
+            .capability_by_instance(FAN_SPEED_INSTANCE)
+            .ok_or_else(|| anyhow::anyhow!("{device} has no fan speeds"))?;
+        let value = capability
+            .enum_parameter_by_name(name)
+            .ok_or_else(|| anyhow::anyhow!("{device} has no fan speed called {name:?}"))?;
+        let client = self.get_platform_client().await.ok_or_else(|| {
+            anyhow::anyhow!("Setting the fan speed of {device} needs a Govee API key")
+        })?;
+
+        log::info!("Using Platform API to set {device} fan to {name}");
+        client.control_device(info, capability, value).await?;
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .commanded_fan_speed = u8::try_from(value).ok();
+        self.notify_of_state_change(&device.id).await
+    }
+
     pub async fn device_set_hdmi_source(
         self: &Arc<Self>,
         device: &Device,
@@ -1294,6 +1347,9 @@ impl State {
                 self.device_mut(&device.sku, &device.id)
                     .await
                     .set_floor_lamp_toggle(instance, on);
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .assume_ceiling_fan_toggle(instance, on);
                 if let Some(zone) = crate::ble::ZoneToggle::from_instance(instance) {
                     // Clear any stale LAN/IoT cached state so Platform API's
                     // own `http_device_state` remains authoritative instead of

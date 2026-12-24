@@ -371,6 +371,29 @@ impl PacketManager {
             background,
         ));
 
+        // The H1310/H1370 report their main light and uplight ring like the
+        // H1270 does its two elements, under another opcode
+        all_codecs.push(packet!(
+            CEILING_FAN_SKUS,
+            NotifyElementState,
+            NotifyElementState,
+            0xaa,
+            0x36,
+            main,
+            background,
+        ));
+
+        all_codecs.push(packet!(
+            CEILING_FAN_SKUS,
+            NotifyFanState,
+            NotifyFanState,
+            0xaa,
+            0x31,
+            on,
+            speed,
+            reverse,
+        ));
+
         // The H6079's base and pillar lights are switched through the Platform
         // API, which does not say what state they are in. The lamp reports
         // both in `aa 41 <flags>` (fleshinachair/govee2mqtt-revived#65), and
@@ -1436,6 +1459,19 @@ pub struct NotifyElementState {
     pub background: bool,
 }
 
+/// Ceiling fans with a light, which report the fan in `aa 31` and the two
+/// lights in `aa 36`
+pub const CEILING_FAN_SKUS: &[&str] = &["H1310", "H1370"];
+
+/// The fan of an H1310/H1370, as its status report `aa 31 <on> <speed>
+/// <reverse>` gives it. The speed is 1 to 6, as in `fanSpeedMode`.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyFanState {
+    pub on: bool,
+    pub speed: u8,
+    pub reverse: bool,
+}
+
 /// The base and pillar lights of the H6079 Floor Lamp Pro, as its status
 /// report `aa 41 <flags> ...` gives them: `0x20` is the base light and `0x40`
 /// the pillar light. Both are 0 while the lamp is off. Read from the reports
@@ -2071,6 +2107,7 @@ pub enum GoveeBlePacket {
     SetDevicePower(SetDevicePower),
     SetElementToggle(SetElementToggle),
     NotifyElementState(NotifyElementState),
+    NotifyFanState(NotifyFanState),
     NotifyTankWater(NotifyTankWater),
     NotifyFloorLampLights(NotifyFloorLampLights),
     NotifyZoneState(NotifyZoneState),
@@ -2627,6 +2664,47 @@ mod test {
     }
 
     use super::*;
+
+    fn h1310_frame(head: [u8; 5], checksum: u8) -> GoveeBlePacket {
+        let mut frame = head.to_vec();
+        frame.resize(19, 0);
+        frame.push(checksum);
+        MGR.decode_for_sku("H1310", &frame)
+    }
+
+    /// Frames captured from an H1310 over AWS IoT while each control was
+    /// driven through the Platform API
+    #[test]
+    fn h1310_reports_its_fan_and_lights() {
+        assert_eq!(
+            h1310_frame([0xaa, 0x31, 0x01, 0x06, 0x00], 0x9c),
+            GoveeBlePacket::NotifyFanState(NotifyFanState {
+                on: true,
+                speed: 6,
+                reverse: false,
+            })
+        );
+        assert_eq!(
+            h1310_frame([0xaa, 0x31, 0x01, 0x01, 0x01], 0x9a),
+            GoveeBlePacket::NotifyFanState(NotifyFanState {
+                on: true,
+                speed: 1,
+                reverse: true,
+            })
+        );
+        assert_eq!(
+            h1310_frame([0xaa, 0x36, 0x00, 0x01, 0x00], 0x9d),
+            GoveeBlePacket::NotifyElementState(NotifyElementState {
+                main: false,
+                background: true,
+            })
+        );
+        // The command the app sends shares the opcode, but is not a report
+        assert!(matches!(
+            h1310_frame([0x33, 0x36, 0x00, 0x00, 0x00], 0x05),
+            GoveeBlePacket::Generic(_)
+        ));
+    }
 
     #[test]
     fn packet_manager() {
