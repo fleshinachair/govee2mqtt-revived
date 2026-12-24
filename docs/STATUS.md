@@ -2,7 +2,7 @@
 
 Numbers below are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt), as open on 2026-11-27.
-Updated on 2026-12-14 for what has been added since.
+Updated on 2026-12-24 for what has been added since.
 
 **"Fixed here" does not mean confirmed.** Almost nothing has been tried against
 the reporter's hardware or account. If one of these is yours,
@@ -21,11 +21,17 @@ start of the report and the latest replies, and were not reproduced.
 | H60A1 segments coming on one after another: all 13 now change together in about a second | [fork #51](https://github.com/fleshinachair/govee2mqtt-revived/issues/51) |
 | H1310 ceiling fan: state of the fan and both lights, and fan speed. Tried by the author of the change | [#713](https://github.com/wez/govee2mqtt/issues/713), [fork #80](https://github.com/fleshinachair/govee2mqtt-revived/issues/80) |
 | H7129 purifier: nightlight, mode and PM2.5. Tried by the author of the change | [fork #81](https://github.com/fleshinachair/govee2mqtt-revived/issues/81) |
+| The add-on stopping at every start because of a group made in the Govee app: the owner of such a group found it working. Govee seems to have changed its answer since | [#760](https://github.com/wez/govee2mqtt/issues/760), [#763](https://github.com/wez/govee2mqtt/issues/763), [#765](https://github.com/wez/govee2mqtt/issues/765), [#766](https://github.com/wez/govee2mqtt/issues/766), [#767](https://github.com/wez/govee2mqtt/issues/767), [#770](https://github.com/wez/govee2mqtt/issues/770), [#771](https://github.com/wez/govee2mqtt/issues/771) |
 
 ## Fixed here, not confirmed
 
 | Area | Issues |
 |---|---|
+| The Status sensor filling the recorder's database | [#758](https://github.com/wez/govee2mqtt/issues/758) |
+| Scenes sent through the cloud although the light is on the LAN (opt-in `prefer_lan_scenes`) | [#753](https://github.com/wez/govee2mqtt/issues/753) |
+| Choosing the HDMI input of a sync box | [#479](https://github.com/wez/govee2mqtt/issues/479), [#513](https://github.com/wez/govee2mqtt/issues/513), [#588](https://github.com/wez/govee2mqtt/issues/588) |
+| H60B0 going dark at some colour temperatures | [#775](https://github.com/wez/govee2mqtt/issues/775) |
+| H60A1: its panel and ring separately (experimental, untried) | [#327](https://github.com/wez/govee2mqtt/issues/327), [#533](https://github.com/wez/govee2mqtt/issues/533) |
 | Startup crashes and outages | [#76](https://github.com/wez/govee2mqtt/issues/76), [#536](https://github.com/wez/govee2mqtt/issues/536), [#538](https://github.com/wez/govee2mqtt/issues/538), [#549](https://github.com/wez/govee2mqtt/issues/549), [#565](https://github.com/wez/govee2mqtt/issues/565), [#578](https://github.com/wez/govee2mqtt/issues/578), [#617](https://github.com/wez/govee2mqtt/issues/617), [#618](https://github.com/wez/govee2mqtt/issues/618), [#732](https://github.com/wez/govee2mqtt/issues/732) |
 | Login, two-step verification, Tap-to-Run | [#627](https://github.com/wez/govee2mqtt/issues/627), [#633](https://github.com/wez/govee2mqtt/issues/633), [#647](https://github.com/wez/govee2mqtt/issues/647), [#682](https://github.com/wez/govee2mqtt/issues/682), [#702](https://github.com/wez/govee2mqtt/issues/702), [#745](https://github.com/wez/govee2mqtt/issues/745) |
 | Scenes and effects | [#666](https://github.com/wez/govee2mqtt/issues/666), [#722](https://github.com/wez/govee2mqtt/issues/722) |
@@ -79,8 +85,8 @@ cause the report describes.
 | Slow cloud control | [#623](https://github.com/wez/govee2mqtt/issues/623) |
 | Broker "not specified" or unavailable at boot | [#142](https://github.com/wez/govee2mqtt/issues/142), [#402](https://github.com/wez/govee2mqtt/issues/402), [#408](https://github.com/wez/govee2mqtt/issues/408), [#486](https://github.com/wez/govee2mqtt/issues/486), [#631](https://github.com/wez/govee2mqtt/issues/631) |
 | IoT connection problems | [#696](https://github.com/wez/govee2mqtt/issues/696) |
-| Segments missing, slow or not responding | [#105](https://github.com/wez/govee2mqtt/issues/105), [#117](https://github.com/wez/govee2mqtt/issues/117), [#207](https://github.com/wez/govee2mqtt/issues/207), [#260](https://github.com/wez/govee2mqtt/issues/260), [#399](https://github.com/wez/govee2mqtt/issues/399), [#400](https://github.com/wez/govee2mqtt/issues/400), [#477](https://github.com/wez/govee2mqtt/issues/477), [#533](https://github.com/wez/govee2mqtt/issues/533), [#706](https://github.com/wez/govee2mqtt/issues/706), [#744](https://github.com/wez/govee2mqtt/issues/744) |
-| Parts of one light cannot be controlled separately | [#327](https://github.com/wez/govee2mqtt/issues/327), [#493](https://github.com/wez/govee2mqtt/issues/493) |
+| Segments missing, slow or not responding | [#105](https://github.com/wez/govee2mqtt/issues/105), [#117](https://github.com/wez/govee2mqtt/issues/117), [#207](https://github.com/wez/govee2mqtt/issues/207), [#260](https://github.com/wez/govee2mqtt/issues/260), [#399](https://github.com/wez/govee2mqtt/issues/399), [#400](https://github.com/wez/govee2mqtt/issues/400), [#477](https://github.com/wez/govee2mqtt/issues/477), [#706](https://github.com/wez/govee2mqtt/issues/706), [#744](https://github.com/wez/govee2mqtt/issues/744) |
+| Parts of one light cannot be controlled separately | [#493](https://github.com/wez/govee2mqtt/issues/493) |
 | DIY, shared or spliced scenes and snapshots missing | [#83](https://github.com/wez/govee2mqtt/issues/83), [#165](https://github.com/wez/govee2mqtt/issues/165), [#195](https://github.com/wez/govee2mqtt/issues/195), [#274](https://github.com/wez/govee2mqtt/issues/274), [#285](https://github.com/wez/govee2mqtt/issues/285), [#290](https://github.com/wez/govee2mqtt/issues/290), [#302](https://github.com/wez/govee2mqtt/issues/302), [#318](https://github.com/wez/govee2mqtt/issues/318), [#325](https://github.com/wez/govee2mqtt/issues/325), [#335](https://github.com/wez/govee2mqtt/issues/335), [#527](https://github.com/wez/govee2mqtt/issues/527), [#532](https://github.com/wez/govee2mqtt/issues/532), [#570](https://github.com/wez/govee2mqtt/issues/570), [#727](https://github.com/wez/govee2mqtt/issues/727) |
 | Scenes or colours behave wrongly | [#128](https://github.com/wez/govee2mqtt/issues/128), [#258](https://github.com/wez/govee2mqtt/issues/258), [#298](https://github.com/wez/govee2mqtt/issues/298), [#303](https://github.com/wez/govee2mqtt/issues/303), [#304](https://github.com/wez/govee2mqtt/issues/304), [#368](https://github.com/wez/govee2mqtt/issues/368), [#447](https://github.com/wez/govee2mqtt/issues/447) |
 | Light does not respond, or shows the wrong state | [#119](https://github.com/wez/govee2mqtt/issues/119), [#157](https://github.com/wez/govee2mqtt/issues/157), [#203](https://github.com/wez/govee2mqtt/issues/203), [#270](https://github.com/wez/govee2mqtt/issues/270), [#281](https://github.com/wez/govee2mqtt/issues/281), [#309](https://github.com/wez/govee2mqtt/issues/309), [#337](https://github.com/wez/govee2mqtt/issues/337), [#361](https://github.com/wez/govee2mqtt/issues/361), [#426](https://github.com/wez/govee2mqtt/issues/426), [#431](https://github.com/wez/govee2mqtt/issues/431), [#462](https://github.com/wez/govee2mqtt/issues/462), [#467](https://github.com/wez/govee2mqtt/issues/467), [#485](https://github.com/wez/govee2mqtt/issues/485), [#514](https://github.com/wez/govee2mqtt/issues/514), [#568](https://github.com/wez/govee2mqtt/issues/568), [#576](https://github.com/wez/govee2mqtt/issues/576), [#586](https://github.com/wez/govee2mqtt/issues/586) |

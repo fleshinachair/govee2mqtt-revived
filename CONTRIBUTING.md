@@ -33,28 +33,32 @@ Most of these come from a mistake that we made or inherited.
    up never affects the rest.
 2. A dropdown only shows a choice that it offers, or nothing.
 3. If the state is not known, say so. Do not show "Off" or a made-up number.
-   (Lights, power switches and humidifiers do not follow this yet.)
-4. A report updates only what it mentions. The rest keeps its last known value.
-5. Entity ids and MQTT topics do not change: automations depend on them.
+   (Lights, power switches and humidifiers only do so with the
+   [`show_unknown`](docs/CONFIG.md#unknown-states) setting, as automations may
+   rely on "off".)
+4. A switch shows what it was told until the device confirms it, or keeps saying
+   otherwise.
+5. A report updates only what it mentions. The rest keeps its last known value.
+6. Entity ids and MQTT topics do not change: automations depend on them.
 
 **What is sent to a device**
 
-6. "Success" from Govee does not prove that anything changed. Only the device's own
+7. "Success" from Govee does not prove that anything changed. Only the device's own
    report does.
-7. One owner's measurement describes one device. Others of the same model may
+8. One owner's measurement describes one device. Others of the same model may
    differ, so look for something the device itself says that tells them apart.
-8. Adding a model to the table in `src/service/quirks.rs` can change how its
+9. Adding a model to the table in `src/service/quirks.rs` can change how its
    commands travel. Say so, and what you tried.
-9. A new feature that has not been tried must not change devices that already work.
-   Limit it to its model, or make it a setting that is off by default.
+10. A new feature that has not been tried must not change devices that already work.
+    Limit it to its model, or make it a setting that is off by default.
 
 **In the code**
 
-10. Nothing that arrives from a network, a file or a setting may crash the bridge:
+11. Nothing that arrives from a network, a file or a setting may crash the bridge:
     no `unwrap`, `expect` or slicing on it outside tests.
-11. Never log passwords, keys, tokens, sign-in codes or raw sign-in replies.
-12. Test the whole path, from Home Assistant's command to what is sent.
-13. Prefer a rule that protects every device over one more model name.
+12. Never log passwords, keys, tokens, sign-in codes or raw sign-in replies.
+13. Test the whole path, from Home Assistant's command to what is sent.
+14. Prefer a rule that protects every device over one more model name.
 
 [CLAUDE.md](CLAUDE.md) has the same rules in more detail, how to build, and a map
 of the source.

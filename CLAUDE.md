@@ -78,8 +78,14 @@ For every entity:
   old one on show, and logs an error for one that is not in the list; `None` clears
   it.
 - **If the state is not known, say so.** Publish nothing, or `None`, but never "Off"
-  or an invented value. Lights, power switches and humidifiers do not follow this
-  yet (see `next_step.md`). Do not add to them.
+  or an invented value. Lights, power switches and humidifiers have always shown
+  "Off", which automations may rely on, so there it takes the `show_unknown`
+  setting (`power_payload`). Do not add to them. The target humidity is an
+  exception: Home Assistant hides the control for one that is not known.
+- **A switch shows what it was told until the device confirms it.** All but the main
+  power go through `Device::note_toggle_request` and `note_toggle_report`
+  (`service/toggle_requests.rs`). Report a new switch there instead of adding
+  another mechanism.
 
 For every device:
 
@@ -210,6 +216,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/iot.rs` | AWS IoT client and status subscriber |
 | `src/service/account_login.rs` | State of the account sign-in, and the hand-off of a 2FA code from the web page |
 | `src/service/command_check.rs` | Compares power and brightness commands with what the light reports next, and counts the result for the problem report |
+| `src/service/toggle_requests.rs` | Keeps showing what an extra switch was told until the device confirms it |
 | `src/service/coordinator.rs` | Per-device serialization of control, follow-up poll |
 | `src/service/diagnostics.rs` | The sanitized "Report a problem" data. It ends up in public issues: add only approved items |
 | `src/service/poll_backoff.rs` | Pauses status polling after "too many requests" |
