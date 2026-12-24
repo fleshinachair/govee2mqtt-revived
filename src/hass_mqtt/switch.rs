@@ -230,6 +230,11 @@ impl EntityInstance for CapabilitySwitch {
         // buttons so that you can at least send the commands to the device.
         // <https://developer.govee.com/discuss/6596e84c901fb900312d5968>
 
+        // Until the device confirms a command, that is what the switch shows
+        if let Some(on) = device.requested_toggle(&self.instance_name) {
+            return client.publish(&self.switch.state_topic, on_off(on)).await;
+        }
+
         // Fixtures with independently switchable elements or ptReal-backed
         // zone/gradient toggles report their live state via IoT/LAN caches
         // rather than the Platform API (which returns `""` or omits them).

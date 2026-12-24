@@ -2524,7 +2524,11 @@ impl State {
                 return;
             }
             match self.device_by_id(&id).await {
-                Some(device) if device.has_pending_platform_control() => continue,
+                Some(device)
+                    if device.has_pending_platform_control() || device.has_unsettled_toggle() =>
+                {
+                    continue
+                }
                 _ => return,
             }
         }

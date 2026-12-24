@@ -4,6 +4,7 @@ use crate::ble::{
     NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
     NotifyKettleKeepWarm, NotifyRiceCookerProgramParams, NotifySegmentColors, NotifyTankWater,
     NotifyZoneState, SegmentColor, SegmentRgbLayout, ZoneToggle, CEILING_FAN_SKUS,
+    GRADIENT_TOGGLE_INSTANCE,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
@@ -20,6 +21,7 @@ use crate::service::quirks::{
 use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
 use crate::service::segment_resend::{MissedSegments, SentSegments};
 use crate::service::state::SceneCatalogCache;
+use crate::service::toggle_requests::ToggleRequests;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -374,6 +376,8 @@ pub struct Device {
 
     /// Whether this light did what it was told
     pub command_checks: CommandChecks,
+    /// What its extra switches were last told
+    toggle_requests: ToggleRequests,
 
     /// A control request the Platform API accepted that its state endpoint
     /// may not show yet (see `apply_platform_control`)
@@ -844,7 +848,35 @@ impl Device {
         CEILING_FAN_SKUS.contains(&self.sku.as_str())
     }
 
+    /// Notes what a switch, other than the main power, was just told. That is
+    /// shown until the device confirms it, see `ToggleRequests`.
+    pub fn note_toggle_request(&mut self, instance: &str, on: bool) {
+        self.toggle_requests.asked(instance, on, Instant::now());
+    }
+
+    fn note_toggle_report(&mut self, instance: &str, on: bool) {
+        self.toggle_requests.reported(instance, on, Instant::now());
+    }
+
+    /// What a switch was told, while that counts for more than its reports
+    pub fn requested_toggle(&self, instance: &str) -> Option<bool> {
+        self.toggle_requests.shown(instance, Instant::now())
+    }
+
+    /// Whether the device kept reporting something else than what the switch
+    /// was last told
+    pub fn is_toggle_request_overruled(&self, instance: &str) -> bool {
+        self.toggle_requests.is_overruled(instance, Instant::now())
+    }
+
+    /// Whether another report is needed to tell if a switch followed
+    pub fn has_unsettled_toggle(&self) -> bool {
+        self.toggle_requests.is_any_unsettled(Instant::now())
+    }
+
     pub fn set_fan_state(&mut self, report: NotifyFanState) {
+        self.note_toggle_report("fanToggle", report.on);
+        self.note_toggle_report("reverseAirflowToggle", report.reverse);
         self.fan_state.replace(report);
         self.commanded_fan_speed = None;
     }
@@ -879,11 +911,13 @@ impl Device {
             "mainLightToggle" => self.set_element_toggle(0, on),
             "backgroundLightToggle" => self.set_element_toggle(1, on),
             "fanToggle" => {
+                self.note_toggle_request(instance, on);
                 if let Some(fan) = self.fan_state.as_mut() {
                     fan.on = on;
                 }
             }
             "reverseAirflowToggle" => {
+                self.note_toggle_request(instance, on);
                 if let Some(fan) = self.fan_state.as_mut() {
                     fan.reverse = on;
                 }
@@ -945,6 +979,8 @@ impl Device {
     }
 
     pub fn set_element_state(&mut self, params: NotifyElementState) {
+        self.note_toggle_report("mainLightToggle", params.main);
+        self.note_toggle_report("backgroundLightToggle", params.background);
         self.element_state.replace(params);
     }
 
@@ -1005,12 +1041,17 @@ impl Device {
     }
 
     pub fn set_floor_lamp_lights(&mut self, lights: NotifyFloorLampLights) {
+        self.note_toggle_report("baseLightToggle", lights.base);
+        self.note_toggle_report("pillarLightToggle", lights.pillar);
         self.floor_lamp_lights.replace(lights);
     }
 
     /// Record a base or pillar toggle as sent. With no reported state there
     /// is nothing to amend: the other light is unknown.
     pub fn set_floor_lamp_toggle(&mut self, instance: &str, on: bool) {
+        if matches!(instance, "baseLightToggle" | "pillarLightToggle") {
+            self.note_toggle_request(instance, on);
+        }
         if let Some(lights) = self.floor_lamp_lights.as_mut() {
             match instance {
                 "baseLightToggle" => lights.base = on,
@@ -1025,6 +1066,11 @@ impl Device {
     /// value. Without a reported state there is nothing to amend: the other
     /// element's state is unknown, and inventing it would be worse.
     pub fn set_element_toggle(&mut self, element: u8, on: bool) {
+        match element {
+            0 => self.note_toggle_request("mainLightToggle", on),
+            1 => self.note_toggle_request("backgroundLightToggle", on),
+            _ => {}
+        }
         if let Some(state) = self.element_state.as_mut() {
             match element {
                 0 => state.main = on,
@@ -1035,6 +1081,13 @@ impl Device {
     }
 
     pub fn set_zone_state(&mut self, zones: NotifyZoneState) {
+        for (zone, on) in [
+            (ZoneToggle::Ambient, zones.ambient),
+            (ZoneToggle::WallWash, zones.wall_wash),
+            (ZoneToggle::Desk, zones.desk),
+        ] {
+            self.note_toggle_report(zone.instance(), on);
+        }
         self.zone_state = ZoneState {
             ambient: Some(zones.ambient),
             wall_wash: Some(zones.wall_wash),
@@ -1044,11 +1097,13 @@ impl Device {
     }
 
     pub fn set_zone_toggle(&mut self, zone: ZoneToggle, on: bool) {
+        self.note_toggle_request(zone.instance(), on);
         self.zone_state.set(zone, on);
         self.zone_state_confirmed = false;
     }
 
     pub fn clear_zone_toggle(&mut self, zone: ZoneToggle) {
+        self.toggle_requests.forget(zone.instance());
         self.zone_state.clear(zone);
         self.zone_state_confirmed = false;
     }
@@ -1246,16 +1301,19 @@ impl Device {
     }
 
     pub fn set_gradient_state(&mut self, on: bool) {
+        self.note_toggle_request(GRADIENT_TOGGLE_INSTANCE, on);
         self.gradient_state.replace(on);
         self.gradient_state_confirmed = false;
     }
 
     pub fn set_gradient_state_from_iot(&mut self, on: bool) {
+        self.note_toggle_report(GRADIENT_TOGGLE_INSTANCE, on);
         self.gradient_state.replace(on);
         self.gradient_state_confirmed = true;
     }
 
     pub fn clear_gradient_state(&mut self) {
+        self.toggle_requests.forget(GRADIENT_TOGGLE_INSTANCE);
         self.gradient_state = None;
         self.gradient_state_confirmed = false;
     }
@@ -1286,6 +1344,7 @@ impl Device {
     }
 
     pub fn set_button_indicator_from_iot(&mut self, cfg: ButtonIndicatorConfig) {
+        self.note_toggle_report("buttonIndicator", cfg.on);
         self.hardware_settings.button_indicator.replace(cfg);
         self.hardware_settings.button_indicator_confirmed = true;
         self.hardware_settings.button_indicator_read_seq = self
@@ -1300,6 +1359,7 @@ impl Device {
     }
 
     pub fn set_radar_config_from_iot(&mut self, cfg: H2800RadarConfig) {
+        self.note_toggle_report("motionMode", cfg.enabled);
         self.hardware_settings.radar_config.replace(cfg);
         self.hardware_settings.radar_config_confirmed = true;
         self.hardware_settings.radar_config_read_seq =
@@ -1762,6 +1822,11 @@ impl Device {
             self.reported_brightness_percent(value, BrightnessSource::Platform)
         });
         self.check_commands(on, percent);
+        for cap in &state.capabilities {
+            if let Some(value) = cap.state.pointer("/value").and_then(|v| v.as_i64()) {
+                self.note_toggle_report(&cap.instance, value != 0);
+            }
+        }
         if let Some(pending) = self.pending_platform_control.clone() {
             let fresh = Utc::now()
                 .signed_duration_since(pending.issued)
@@ -3043,6 +3108,47 @@ mod test {
             lamp.reported_brightness_percent(89, BrightnessSource::Platform),
             30
         );
+    }
+
+    /// Whichever way a switch is reported, a late report does not turn it back
+    #[test]
+    fn a_late_report_does_not_turn_an_extra_switch_back() {
+        let platform = |on: u32| -> HttpDeviceState {
+            serde_json::from_value(serde_json::json!({
+                "sku": "H7111",
+                "device": "AA:BB:CC:DD:EE:FF:71:11",
+                "capabilities": [{
+                    "type": "devices.capabilities.toggle",
+                    "instance": "oscillationToggle",
+                    "state": {"value": on}
+                }]
+            }))
+            .unwrap()
+        };
+        let mut fan = Device::new("H7111", "AA:BB:CC:DD:EE:FF:71:11");
+        fan.set_http_device_state(platform(0));
+        assert_eq!(fan.requested_toggle("oscillationToggle"), None);
+        fan.note_toggle_request("oscillationToggle", true);
+        fan.set_http_device_state(platform(0));
+        assert_eq!(fan.requested_toggle("oscillationToggle"), Some(true));
+        assert!(fan.has_unsettled_toggle(), "so it is polled again");
+        fan.set_http_device_state(platform(1));
+        assert_eq!(fan.requested_toggle("oscillationToggle"), None);
+        assert!(!fan.has_unsettled_toggle());
+
+        // A command for one light of a lamp, and its report from before that
+        let mut lamp = Device::new("H1270", "AA:BB:CC:DD:EE:FF:12:71");
+        let both_off = NotifyElementState::default();
+        lamp.set_element_state(both_off);
+        lamp.set_element_toggle(1, true);
+        lamp.set_element_state(both_off);
+        assert_eq!(lamp.requested_toggle("backgroundLightToggle"), Some(true));
+        assert_eq!(lamp.requested_toggle("mainLightToggle"), None);
+        lamp.set_element_state(NotifyElementState {
+            main: false,
+            background: true,
+        });
+        assert_eq!(lamp.requested_toggle("backgroundLightToggle"), None);
     }
 
     /// fleshinachair/govee2mqtt-revived#79, with the reporter's readings

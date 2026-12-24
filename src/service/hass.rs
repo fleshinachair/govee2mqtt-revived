@@ -1869,14 +1869,37 @@ struct IdAndInst {
     instance: String,
 }
 
-/// Govee reports no state for most toggles, so assume a command took effect. A
-/// real value from a later poll or push still overrides it.
+/// A device that did not follow may have said so already, and say nothing more
+fn recheck_toggle_later(state: StateHandle, id: String, instance: String) {
+    tokio::spawn(async move {
+        tokio::time::sleep(crate::service::toggle_requests::RECHECK_AFTER).await;
+        let overruled = state
+            .device_by_id(&id)
+            .await
+            .is_some_and(|device| device.is_toggle_request_overruled(&instance));
+        if overruled {
+            log::info!("{instance} of {id} did not follow the last command");
+            if let Err(err) = state.notify_of_state_change(&id).await {
+                log::warn!("Failed to report {instance} of {id}: {err:#}");
+            }
+        }
+    });
+}
+
+/// Shows what a switch was just told, until the device confirms it. Govee reports
+/// no state for most of them. If the device keeps reporting something else, that
+/// is shown in the end.
 async fn publish_assumed_toggle_state(
     state: &StateHandle,
     device: &ServiceDevice,
     instance: &str,
     on: bool,
 ) -> anyhow::Result<()> {
+    state
+        .device_mut(&device.sku, &device.id)
+        .await
+        .note_toggle_request(instance, on);
+    recheck_toggle_later(state.clone(), device.id.clone(), instance.to_string());
     if let Some(hass) = state.get_hass_client().await {
         hass.publish(
             switch_instance_state_topic(device, instance),
@@ -3584,6 +3607,88 @@ mod tests {
         assert!(capability["value"].get("rgb").is_none());
         assert!(capability["value"].get("autoColor").is_none());
         assert!(capability["value"].get("sensitivity").is_none());
+    }
+
+    /// From Home Assistant's command to what is shown after a poll that still
+    /// has the old value
+    #[tokio::test]
+    async fn an_extra_switch_shows_what_it_was_told_after_a_late_poll() {
+        use crate::platform_api::test::{capture_server, live_path_guard};
+        const ID: &str = "AA:BB:CC:DD:EE:FF:71:12";
+        const SWITCH: &str = "oscillationToggle";
+
+        let _serialized = live_path_guard();
+        let (base_url, captured) = capture_server();
+        let state: StateHandle = Arc::new(crate::service::state::State::new());
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+        let reported = |on: u32| -> crate::platform_api::HttpDeviceState {
+            serde_json::from_value(serde_json::json!({
+                "sku": "H7111",
+                "device": ID,
+                "capabilities": [{
+                    "type": "devices.capabilities.toggle",
+                    "instance": SWITCH,
+                    "state": {"value": on}
+                }]
+            }))
+            .expect("a state")
+        };
+        let option = |name: &str, value: u32| EnumOption {
+            name: name.to_string(),
+            value: serde_json::json!(value),
+            extras: HashMap::new(),
+        };
+        let mut toggle = DeviceCapability::synthetic_toggle(SWITCH);
+        toggle.parameters = Some(DeviceParameters::Enum {
+            options: vec![option("on", 1), option("off", 0)],
+        });
+        {
+            let mut fan = state.device_mut("H7111", ID).await;
+            fan.set_http_device_info(crate::platform_api::HttpDeviceInfo {
+                sku: "H7111".to_string(),
+                device: ID.to_string(),
+                device_name: "Fan".to_string(),
+                device_type: DeviceType::Fan,
+                capabilities: vec![toggle],
+            });
+            fan.set_http_device_state(reported(0));
+        }
+
+        let before = captured.lock().unwrap_or_else(|e| e.into_inner()).len();
+        mqtt_switch_command(
+            Payload("ON".to_string()),
+            Params(IdAndInst {
+                id: ID.to_string(),
+                instance: SWITCH.to_string(),
+            }),
+            State(state.clone()),
+        )
+        .await
+        .expect("the command is accepted");
+        let sent = captured.lock().unwrap_or_else(|e| e.into_inner()).len() - before;
+        assert_eq!(sent, 1, "one request");
+
+        let shown = || async {
+            state
+                .device_by_id(ID)
+                .await
+                .unwrap()
+                .requested_toggle(SWITCH)
+        };
+        state
+            .device_mut("H7111", ID)
+            .await
+            .set_http_device_state(reported(0));
+        assert_eq!(shown().await, Some(true));
+        state
+            .device_mut("H7111", ID)
+            .await
+            .set_http_device_state(reported(1));
+        assert_eq!(shown().await, None, "confirmed: its reports count again");
     }
 
     /// A device that vanished from the state map between discovery and the

@@ -398,7 +398,11 @@ impl EntityInstance for Fan {
         }
 
         if let Some(topic) = &self.fan.oscillation_state_topic {
-            if let Some(cap) = device.get_state_capability_by_instance(OSCILLATION_INSTANCE) {
+            // As the switch for it does
+            if let Some(on) = device.requested_toggle(OSCILLATION_INSTANCE) {
+                client.publish(topic, if on { "ON" } else { "OFF" }).await?;
+            } else if let Some(cap) = device.get_state_capability_by_instance(OSCILLATION_INSTANCE)
+            {
                 if let Some(payload) = oscillation_payload(&cap.state) {
                     client.publish(topic, payload).await?;
                 }

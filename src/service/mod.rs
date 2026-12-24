@@ -15,3 +15,4 @@ pub mod quirks;
 pub mod segment_batch;
 pub mod segment_resend;
 pub mod state;
+pub mod toggle_requests;
