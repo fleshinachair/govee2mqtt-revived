@@ -4,7 +4,7 @@ use crate::hass_mqtt::command_routes::{
     instantiate_route, HUMIDIFIER_SET_MODE_ROUTE, HUMIDIFIER_SET_TARGET_ROUTE, SWITCH_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
-use crate::hass_mqtt::work_mode::ParsedWorkMode;
+use crate::hass_mqtt::work_mode::{current_mode_name, ParsedWorkMode};
 use crate::platform_api::{DeviceParameters, DeviceType, IntegerRange};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{availability_topic, topic_safe_id, HassClient, IdParameter};
@@ -13,7 +13,6 @@ use anyhow::anyhow;
 use async_trait::async_trait;
 use mosquitto_rs::router::{Params, Payload, State};
 use serde::Serialize;
-use serde_json::json;
 
 pub const DEVICE_CLASS_HUMIDITY: &str = "humidity";
 
@@ -214,27 +213,10 @@ impl EntityInstance for Humidifier {
                 .await?;
         }
 
-        if let Some(mode_value) = device.humidifier_work_mode {
-            if let Ok(work_mode) = ParsedWorkMode::with_device(&device) {
-                let mode_value_json = json!(mode_value);
-                if let Some(mode) = work_mode.mode_for_value(&mode_value_json) {
-                    client
-                        .publish(&self.humidifier.mode_state_topic, mode.name.to_string())
-                        .await?;
-                }
-            }
-        } else {
-            let work_modes = ParsedWorkMode::with_device(&device)?;
-
-            if let Some(cap) = device.get_state_capability_by_instance("workMode") {
-                if let Some(mode_num) = cap.state.pointer("/value/workMode") {
-                    if let Some(mode) = work_modes.mode_for_value(mode_num) {
-                        return client
-                            .publish(&self.humidifier.mode_state_topic, mode.name.to_string())
-                            .await;
-                    }
-                }
-            }
+        if let Some(mode) = current_mode_name(&device, device.humidifier_work_mode) {
+            client
+                .publish(&self.humidifier.mode_state_topic, mode)
+                .await?;
         }
         Ok(())
     }

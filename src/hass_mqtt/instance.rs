@@ -116,13 +116,30 @@ impl EntityList {
         Ok(())
     }
 
+    /// Every entity gets to report its state, also after one that could not.
+    /// It is an error only if none could, as when the broker is gone.
     pub async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let mut failed = 0;
+        let mut first_error = None;
         for e in &self.entities {
-            e.notify_state(client)
-                .await
-                .context("EntityList::notify_state")?;
+            if let Err(err) = e.notify_state(client).await {
+                failed += 1;
+                first_error.get_or_insert(err);
+            }
         }
-        Ok(())
+
+        let total = self.entities.len();
+        match first_error {
+            None => Ok(()),
+            Some(err) if failed == total => Err(err.context("EntityList::notify_state")),
+            Some(err) => {
+                log::warn!(
+                    "{failed} of {total} entities could not report their state. \
+                     The first: {err:#}"
+                );
+                Ok(())
+            }
+        }
     }
 }
 

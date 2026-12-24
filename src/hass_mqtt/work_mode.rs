@@ -14,6 +14,22 @@ pub struct ParsedWorkMode {
     has_nested_value_schema: bool,
 }
 
+/// The name of the mode a device is in: the one it `reported` over AWS IoT, or
+/// else the one the Platform API last gave. `None` when neither did, and when
+/// Govee has not described the device's modes, as without an API key.
+pub fn current_mode_name(device: &ServiceDevice, reported: Option<u8>) -> Option<String> {
+    let modes = ParsedWorkMode::with_device(device).ok()?;
+    let value = match reported {
+        Some(value) => JsonValue::from(value),
+        None => device
+            .get_state_capability_by_instance("workMode")?
+            .state
+            .pointer("/value/workMode")?
+            .clone(),
+    };
+    modes.mode_for_value(&value).map(|mode| mode.name.clone())
+}
+
 impl ParsedWorkMode {
     /// Work modes that can actually be sent through `set-work-mode`.
     ///
@@ -659,6 +675,30 @@ mod test {
             .find(|cap| cap.instance == "workMode")
             .unwrap_or_else(|| panic!("{sku} has a workMode capability"))
             .clone()
+    }
+
+    /// Without an API key Govee describes no modes. That used to be an error,
+    /// which kept the device's other entities from reporting their state.
+    #[test]
+    fn the_mode_of_an_undescribed_device_is_unknown_and_not_an_error() {
+        let mut device = ServiceDevice::new("H7141", "AA:BB:CC:DD:EE:FF:71:41");
+        assert_eq!(current_mode_name(&device, None), None);
+        assert_eq!(current_mode_name(&device, Some(3)), None);
+
+        device.set_http_device_info(HttpDeviceInfo {
+            sku: "H7141".to_string(),
+            device: "AA:BB:CC:DD:EE:FF:71:41".to_string(),
+            device_name: "Humidifier".to_string(),
+            device_type: crate::platform_api::DeviceType::Humidifier,
+            capabilities: vec![work_mode_cap_for("H7141")],
+        });
+        assert_eq!(
+            current_mode_name(&device, None),
+            None,
+            "described, but nothing has reported a mode yet"
+        );
+        assert_eq!(current_mode_name(&device, Some(3)).as_deref(), Some("Auto"));
+        assert_eq!(current_mode_name(&device, Some(200)), None);
     }
 
     fn preset_names(controls: &FanControls<'_>) -> Vec<String> {

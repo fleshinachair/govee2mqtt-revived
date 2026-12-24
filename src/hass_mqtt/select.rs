@@ -4,7 +4,7 @@ use crate::hass_mqtt::command_routes::{
     SET_MOTION_DISTANCE_ROUTE, SET_POWER_MEMORY_ROUTE, SET_SCREEN_SYNC_ROUTE, SET_WORK_MODE_ROUTE,
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
-use crate::hass_mqtt::work_mode::ParsedWorkMode;
+use crate::hass_mqtt::work_mode::{current_mode_name, ParsedWorkMode};
 use crate::platform_api::{
     DeviceParameters, HttpDeviceInfo, FAN_SPEED_INSTANCE, HDMI_SOURCE_INSTANCE,
 };
@@ -14,7 +14,7 @@ use crate::service::state::StateHandle;
 use anyhow::Context;
 use mosquitto_rs::router::{Params, Payload, State};
 use serde::Serialize;
-use serde_json::{json, Value as JsonValue};
+use serde_json::Value as JsonValue;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct SelectConfig {
@@ -92,27 +92,8 @@ impl EntityInstance for WorkModeSelect {
             return Ok(());
         };
 
-        if let Some(mode_value) = device.iot_work_mode() {
-            if let Ok(work_mode) = ParsedWorkMode::with_device(&device) {
-                let mode_value_json = json!(mode_value);
-                if let Some(mode) = work_mode.mode_for_value(&mode_value_json) {
-                    client
-                        .publish(&self.select.state_topic, mode.name.to_string())
-                        .await?;
-                }
-            }
-        } else {
-            let work_modes = ParsedWorkMode::with_device(&device)?;
-
-            if let Some(cap) = device.get_state_capability_by_instance("workMode") {
-                if let Some(mode_num) = cap.state.pointer("/value/workMode") {
-                    if let Some(mode) = work_modes.mode_for_value(mode_num) {
-                        return client
-                            .publish(&self.select.state_topic, mode.name.to_string())
-                            .await;
-                    }
-                }
-            }
+        if let Some(mode) = current_mode_name(&device, device.iot_work_mode()) {
+            client.publish(&self.select.state_topic, mode).await?;
         }
         Ok(())
     }
@@ -715,6 +696,7 @@ pub async fn mqtt_set_motion_distance(
 mod test {
     use super::*;
     use crate::service::state::{SceneCatalogCache, SceneCatalogCategory, SceneCatalogEntry};
+    use serde_json::json;
 
     // H9999 is deliberately absent from the quirk table (see
     // hass_mqtt::enumerator's tests), so this fixture exercises only the

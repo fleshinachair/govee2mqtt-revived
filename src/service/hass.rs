@@ -3608,6 +3608,70 @@ mod tests {
             .expect("an absent device is skipped, not an error");
     }
 
+    /// Counts how often it is asked for its state, and may fail to give it
+    struct AskedEntity {
+        asked: Arc<AtomicU64>,
+        fails: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl EntityInstance for AskedEntity {
+        async fn publish_config(
+            &self,
+            _state: &StateHandle,
+            _client: &HassClient,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn notify_state(&self, _client: &HassClient) -> anyhow::Result<()> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            anyhow::ensure!(!self.fails, "cannot tell");
+            Ok(())
+        }
+
+        fn unique_id(&self) -> &str {
+            "asked"
+        }
+    }
+
+    /// One entity that cannot report its state must not keep the ones after
+    /// it, at startup those of every later device, from reporting theirs.
+    #[tokio::test]
+    async fn one_failing_entity_does_not_stop_the_others() {
+        // Never dropped, see `music_sensitivity_notify_skips_a_device_that_left_the_state_map`
+        let client = std::mem::ManuallyDrop::new(HassClient {
+            client: Client::with_auto_id().expect("mosquitto client"),
+        });
+        let asked = Arc::new(AtomicU64::new(0));
+        let entity = |fails| AskedEntity {
+            asked: asked.clone(),
+            fails,
+        };
+
+        let mut some_fail = EntityList::new();
+        some_fail.add(entity(false));
+        some_fail.add(entity(true));
+        some_fail.add(entity(false));
+        some_fail
+            .notify_state(&client)
+            .await
+            .expect("the others reported");
+        assert_eq!(asked.load(Ordering::SeqCst), 3, "all three were asked");
+
+        // As when the broker is gone: the caller has to know
+        let mut all_fail = EntityList::new();
+        all_fail.add(entity(true));
+        all_fail.add(entity(true));
+        let err = all_fail.notify_state(&client).await.unwrap_err();
+        assert!(format!("{err:#}").contains("cannot tell"), "{err:#}");
+
+        EntityList::new()
+            .notify_state(&client)
+            .await
+            .expect("nothing to report is not a failure");
+    }
+
     /// A zone light whose on/off state is not known returns `Ok` from
     /// `notify_state` without blocking. The client has no broker connection,
     /// so an attempted publish would fail: `Ok` shows none was attempted. The
