@@ -252,7 +252,7 @@ impl GoveeApiClient {
         capability: &DeviceCapability,
         value: V,
     ) -> anyhow::Result<ControlDeviceResponseCapability> {
-        let url = self.endpoint("/router/api/v1/device/control");
+        let url = self.endpoint(CONTROL_PATH);
         let request = ControlDeviceRequest {
             request_id: request_id(),
             payload: ControlDevicePayload {
@@ -1430,9 +1430,27 @@ struct EmbeddedRequestStatus {
         default,
         deserialize_with = "lenient_message"
     )]
-    _message: String,
+    message: String,
     #[serde(alias = "code")]
     status: u16,
+}
+
+/// The request that tells a device to do something
+const CONTROL_PATH: &str = "/router/api/v1/device/control";
+
+/// Govee's reason for refusing a command, such as "Parameter value out of
+/// range", when it is safe to log although the reply itself is withheld: only
+/// for a command, and only plain words. An API key, a device ID, an address or
+/// a token has a digit or a character that is not allowed here.
+fn loggable_refusal<'a>(url: &reqwest::Url, message: &'a str) -> Option<&'a str> {
+    let message = message.trim();
+    let plain = |c: char| c.is_ascii_alphabetic() || matches!(c, ' ' | ',' | '.' | '\'');
+    let safe = url.path() == CONTROL_PATH
+        && !message.is_empty()
+        && message.len() <= 100
+        && message.chars().all(plain)
+        && message.split(' ').all(|word| word.len() <= 20);
+    safe.then_some(message)
 }
 
 fn embedded_http_failure_message_with_policy(
@@ -1547,12 +1565,15 @@ fn parse_json_body_with_policy<T: serde::de::DeserializeOwned>(
 
     if let Ok(status) = from_json_with_policy::<EmbeddedRequestStatus, _>(data, allow_sensitive) {
         if status.status != reqwest::StatusCode::OK.as_u16() {
-            let content = embedded_http_failure_message_with_policy(
+            let mut content = embedded_http_failure_message_with_policy(
                 url,
                 status.status,
                 data,
                 allow_sensitive,
             );
+            if let Some(reason) = loggable_refusal(url, &status.message) {
+                content.push_str(&format!(". Govee's reason: {reason}"));
+            }
             if let Ok(code) = reqwest::StatusCode::from_u16(status.status) {
                 return Err(HttpRequestFailed {
                     status: code,
@@ -2031,6 +2052,39 @@ pub(crate) mod test {
         );
         assert!(embedded.contains("code 401 Unauthorized"), "{embedded}");
         assert!(status.contains("status 401: Unauthorized"), "{status}");
+    }
+
+    #[test]
+    fn a_refused_command_says_why_unless_that_may_hold_a_secret() {
+        let refused = |path: &str, message: &str| {
+            let url = reqwest::Url::parse(&format!("https://example.com{path}")).unwrap();
+            let body = json!({"requestId": "ID", "msg": message, "code": 400}).to_string();
+            let error =
+                parse_json_body_with_policy::<NumericResponse>(&url, body.as_bytes(), false)
+                    .expect_err("embedded status 400 must fail");
+            format!("{error:#}")
+        };
+
+        let reason = "Parameter value out of range";
+        let rendered = refused(CONTROL_PATH, reason);
+        assert!(rendered.contains("code 400 Bad Request"), "{rendered}");
+        assert!(
+            rendered.ends_with(&format!("Govee's reason: {reason}")),
+            "{rendered}"
+        );
+
+        for secret in [
+            "bad key 0f1e2d3c-aaaa-bbbb-cccc-000000000000",
+            "device AA:BB:CC:DD:EE:FF:00:11 is offline",
+            "no account someone@example.com",
+            "token abcdefghijklmnopqrstuvwxyz",
+        ] {
+            let rendered = refused(CONTROL_PATH, secret);
+            assert!(!rendered.contains("Govee's reason"), "{rendered}");
+            assert!(!rendered.contains(secret), "{rendered}");
+        }
+        assert!(!refused("/account/login", reason).contains(reason));
+        assert!(!refused(CONTROL_PATH, "").contains("Govee's reason"));
     }
 
     #[test]
