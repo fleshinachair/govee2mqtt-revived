@@ -66,6 +66,15 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-fifth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Any light whose brightness in Home Assistant differs from the Govee app | Set 100%, 50% and 10% in Home Assistant, and wait a minute after each | What Home Assistant and the Govee app show each time |
+| A light that sometimes ignores a command | Use it for a day, then choose **Report a problem** on the web page | The `commands` part of the report for that light, and the log lines that say "was told" |
+| A purifier, humidifier or other device with **Mode/Scene** | Choose a scene there, then switch the device off | Whether Mode/Scene goes empty, and still works when you choose a scene again |
+| An H6159 | Switch it, dim it and change its colour with LAN Control off | Whether it follows, and which API the log says was used |
+
 New in the eighty-fourth pre-release:
 
 | You have | Try | Tell us |

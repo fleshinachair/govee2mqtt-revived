@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-fourth pre-release
+# Govee to MQTT (Revived): eighty-fifth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,39 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-fourth pre-release
+
+After about 130 fixes, we looked for causes that keep coming back, to protect
+lights that nobody has reported yet.
+
+* **Brightness above 100% is corrected on any light.** Some lights count
+  brightness up to 254, so 70% showed as 179%. That was fixed for three models,
+  one at a time. Now any light that reports clearly more than 100 is converted
+  from then on, also after a restart. A dim light can be a few percent out. Only
+  what Home Assistant shows changes, not what is sent to the light. If a light
+  now shows too low a brightness, press **Purge Caches**, restart, and tell us.
+* **The bridge notices when a light ignores a command.** Govee often answers
+  "success" although nothing happened. The bridge now compares each on, off and
+  brightness command with what the light reports afterwards. It writes a line in
+  the log when they differ, and **Report a problem** lists the counts for each
+  light. Nothing is sent again. A light that someone else changed right after the
+  command counts too, so look at the pattern, not at a single one.
+
+* **One entity can no longer hold up the others.** When one could not work out its
+  state, the update stopped there. The rest of that device kept their old state,
+  and at startup so did every device after it. A humidifier without an API key
+  could cause this.
+* **Mode/Scene goes empty when a scene has ended.** On purifiers, humidifiers and
+  other devices that are not lights, it kept showing the last one, as Home
+  Assistant ignores the empty value that we sent. It now gets `None`, which also
+  goes for anything of yours that reads the MQTT topic `notify-mode-scene`.
+* **How to contribute, and the rules we follow,** are now in
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+
+We found all of this by reading the code and the list of fixes. **None of it has
+been tried on a real device yet.** Lights that already work should behave as
+before.
 
 ## New since the eighty-third pre-release
 

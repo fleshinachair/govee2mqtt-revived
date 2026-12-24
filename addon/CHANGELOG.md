@@ -1,5 +1,14 @@
 # Changelog
 
+## Eighty-fifth pre-release
+
+- Any light that reports its brightness as more than 100% now shows the right number, not only the three models we knew of
+- The log and the problem report now show when a light ignored an on, off or brightness command that Govee accepted
+- An entity that cannot work out its state no longer stops the others from updating
+- Mode/Scene of purifiers, humidifiers and other devices that are not lights goes empty when a scene has ended
+
+Not tried on real devices yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-fourth pre-release
 
 - H1310 ceiling fan: the fan and light switches show their real state (needs your Govee account), and there is a Fan Speed select

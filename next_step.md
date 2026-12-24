@@ -37,7 +37,32 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-fourth pre-release
+## Status: eighty-fifth pre-release
+
+On 2026-12-24: a look back over the fixes, for causes that recur. Done: any light
+that reports more than 110 is converted (`UNLISTED_BRIGHTNESS_SCALE`, noted per
+source, reading only); `service/command_check.rs` compares power and brightness
+commands with the next report and counts them in the problem report; one entry per
+model in the quirk table, with a test (the H6159 and H610A had two; the H6159's
+"broken Platform API" entry never took effect, and an owner has to say whether it
+should); `EntityList::notify_state` goes on after an entity that fails; dropdowns
+publish through `SelectConfig::show`, which clears them with `None`; the lessons
+are rules in `CLAUDE.md` and, for contributors, `CONTRIBUTING.md`.
+
+Next: about 17 fixes were for a state that flips back or goes stale after a
+command, each with its own mechanism (`pending_platform_control`,
+`set_element_toggle`, `set_floor_lamp_toggle`, `set_zone_toggle`,
+`assume_ceiling_fan_toggle`, `commanded_fan_speed`, `assume_group_*`). Replace them
+with one rule: keep what was asked until the device confirms it or a short time
+has passed. Switches first, in a release of its own. In the same release, say
+"unknown" where Govee has not told us: lights (`light.rs`), power switches and
+humidifiers show "Off", and the humidifier also a target humidity that we made up
+(`Humidifier::notify_state`). Home Assistant shows two buttons for a switch of
+unknown state, so mention it in the notes.
+
+---
+
+## Earlier status: eighty-fourth pre-release
 
 On 2026-12-24: skwash's H1310 (fork #82) and H7129 (fork #83) merged, which
 settles wez#698. Added on top: a fan-only packet leaves the light alone, no table
