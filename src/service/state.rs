@@ -13,6 +13,7 @@ use crate::platform_api::{
 };
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_login::AccountLogin;
+use crate::service::command_check::{Route, Setting};
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
 use crate::service::hass::{topic_safe_id, HassClient};
@@ -949,6 +950,12 @@ impl State {
         anyhow::bail!("Unable to use Platform API to control {device}");
     }
 
+    async fn note_command(&self, device: &Device, route: Route, setting: Setting) {
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .note_command(route, setting);
+    }
+
     pub async fn device_light_power_on(
         self: &Arc<Self>,
         device: &Device,
@@ -972,6 +979,8 @@ impl State {
 
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} light power state");
+            self.note_command(device, Route::Lan, Setting::Power(on))
+                .await;
             self.send_lan_power(lan_dev, on).await?;
             return Ok(());
         }
@@ -981,6 +990,8 @@ impl State {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} light power state");
                     iot.set_power_state(&info.entry, on).await?;
+                    self.note_command(device, Route::Iot, Setting::Power(on))
+                        .await;
                     return Ok(());
                 }
             }
@@ -990,6 +1001,8 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} light {instance_name} state");
                 let result = client.set_toggle_state(info, instance_name, on).await?;
+                self.note_command(device, Route::Platform, Setting::Power(on))
+                    .await;
                 if device.is_h7129() {
                     if let Some(params) = self
                         .device_mut(&device.sku, &device.id)
@@ -1072,6 +1085,8 @@ impl State {
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} power state");
+            self.note_command(device, Route::Lan, Setting::Power(on))
+                .await;
             self.send_lan_power(lan_dev, on).await?;
             return Ok(());
         }
@@ -1081,6 +1096,8 @@ impl State {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} power state");
                     iot.set_power_state(&info.entry, on).await?;
+                    self.note_command(device, Route::Iot, Setting::Power(on))
+                        .await;
                     return Ok(());
                 }
             }
@@ -1090,6 +1107,8 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} power state");
                 let result = client.set_power_state(info, on).await?;
+                self.note_command(device, Route::Platform, Setting::Power(on))
+                    .await;
                 self.apply_platform_control_result(device, &result).await;
                 self.assume_group_power(device, on).await;
                 return Ok(());
@@ -1180,6 +1199,8 @@ impl State {
 
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} brightness");
+            self.note_command(device, Route::Lan, Setting::Brightness(percent))
+                .await;
             lan_dev.send_brightness(percent).await?;
             let sent = Instant::now();
             self.poll_lan_api(lan_dev, |status| {
@@ -1198,6 +1219,8 @@ impl State {
                     log::info!("Using IoT API to set {device} brightness");
                     let value = device.iot_brightness_to_send(percent);
                     iot.set_brightness(&info.entry, value).await?;
+                    self.note_command(device, Route::Iot, Setting::Brightness(percent))
+                        .await;
                     return Ok(());
                 }
             }
@@ -1207,6 +1230,8 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} brightness");
                 client.set_brightness(info, percent).await?;
+                self.note_command(device, Route::Platform, Setting::Brightness(percent))
+                    .await;
                 self.assume_group_light(device, GroupLight::Brightness(percent))
                     .await;
                 return Ok(());

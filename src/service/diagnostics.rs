@@ -3,6 +3,7 @@
 //! it is known not to identify the user. Anything else is replaced.
 
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind};
+use crate::service::command_check::Tally;
 use crate::service::device::Device;
 use crate::service::quirks::resolve_quirk;
 use crate::service::state::StateHandle;
@@ -88,6 +89,9 @@ pub struct DeviceReport {
     pub bluetooth_only: Option<bool>,
     pub has_lan_status: bool,
     pub has_iot_status: bool,
+    /// How often a light did what it was told since the start, by setting and
+    /// route
+    pub commands: BTreeMap<&'static str, Tally>,
     pub capabilities: Vec<JsonValue>,
     pub readings: Vec<JsonValue>,
 }
@@ -268,6 +272,7 @@ fn describe(device: &Device) -> DeviceReport {
         bluetooth_only: device.is_ble_only_device(),
         has_lan_status: device.lan_device_status.is_some(),
         has_iot_status: device.iot_device_status.is_some(),
+        commands: device.command_checks.tallies().clone(),
         capabilities,
         readings,
     }
@@ -389,6 +394,22 @@ mod test {
 
         // Nothing is known about a device that has no source at all
         assert_eq!(describe(&Device::new("H7093", id)).bluetooth_only, None);
+    }
+
+    #[test]
+    fn the_report_says_how_often_a_light_did_what_it_was_told() {
+        use crate::service::command_check::{Route, Setting};
+        let mut light = Device::new("H6117", "AA:BB:CC:DD:EE:FF:61:20");
+        light.note_command(Route::Lan, Setting::Brightness(50));
+        light.set_lan_device_status(crate::lan_api::DeviceStatus {
+            on: true,
+            brightness: 50,
+            ..Default::default()
+        });
+
+        let report = serde_json::to_string(&describe(&light)).unwrap();
+        let expected = r#""commands":{"brightness_lan":{"followed":1,"not_followed":0}}"#;
+        assert!(report.contains(expected), "{report}");
     }
 
     #[test]

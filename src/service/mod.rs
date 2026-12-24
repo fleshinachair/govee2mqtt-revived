@@ -1,4 +1,5 @@
 pub mod account_login;
+pub mod command_check;
 pub mod coordinator;
 pub mod device;
 pub mod diagnostics;

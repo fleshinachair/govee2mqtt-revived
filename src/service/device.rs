@@ -13,6 +13,7 @@ use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceParameters, DeviceType, HttpDeviceInfo,
     HttpDeviceState,
 };
+use crate::service::command_check::{CommandChecks, Route, Setting};
 use crate::service::quirks::{
     resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
 };
@@ -370,6 +371,9 @@ pub struct Device {
     reported_over_100: Option<bool>,
     /// The same for what a light of an unlisted model reports over AWS IoT
     iot_reported_over_100: Option<bool>,
+
+    /// Whether this light did what it was told
+    pub command_checks: CommandChecks,
 
     /// A control request the Platform API accepted that its state endpoint
     /// may not show yet (see `apply_platform_control`)
@@ -1561,8 +1565,35 @@ impl Device {
                 .is_some_and(|last| now - last > LAN_SILENCE_LIMIT)
     }
 
-    /// Update the LAN device status information
+    /// Notes a command on its way to a light, to compare it with what the
+    /// light reports next. Groups report nothing, and the brightness of any
+    /// other device is not always its own.
+    pub fn note_command(&mut self, route: Route, setting: Setting) {
+        if self.device_type() == DeviceType::Light {
+            self.command_checks.sent(route, setting, Instant::now());
+        }
+    }
+
+    /// Compares what the light itself just reported with the last commands
+    pub(crate) fn check_commands(&mut self, on: Option<bool>, percent: Option<u8>) {
+        for missed in self.command_checks.reported(on, percent, Instant::now()) {
+            log::info!(
+                "{self} was told {} over {}, but reports {}. If nothing else changed it \
+                 since, the light ignored the command",
+                missed.wanted,
+                missed.route,
+                missed.reported
+            );
+        }
+    }
+
+    /// Update the LAN device status information with what the device reported
     pub fn set_lan_device_status(&mut self, status: LanDeviceStatus) -> bool {
+        self.check_commands(Some(status.on), Some(status.brightness));
+        self.store_lan_device_status(status)
+    }
+
+    fn store_lan_device_status(&mut self, status: LanDeviceStatus) -> bool {
         let changed = self
             .lan_device_status
             .as_ref()
@@ -1604,7 +1635,7 @@ impl Device {
                 mode: None,
             },
         };
-        self.set_lan_device_status(status);
+        self.store_lan_device_status(status);
     }
 
     pub fn set_iot_device_status(&mut self, status: LanDeviceStatus) {
@@ -1717,6 +1748,20 @@ impl Device {
                 BrightnessSource::Platform,
             );
         }
+        // Before the value of a pending command stands in for a late report
+        let reported = |instance: &str| {
+            state
+                .capabilities
+                .iter()
+                .find(|cap| cap.instance == instance)
+                .and_then(|cap| cap.state.pointer("/value")?.as_u64())
+        };
+        let on = reported("powerSwitch").map(|value| value != 0);
+        let percent = reported("brightness").map(|value| {
+            let value = value.try_into().unwrap_or(u32::MAX);
+            self.reported_brightness_percent(value, BrightnessSource::Platform)
+        });
+        self.check_commands(on, percent);
         if let Some(pending) = self.pending_platform_control.clone() {
             let fresh = Utc::now()
                 .signed_duration_since(pending.issued)
@@ -2077,6 +2122,9 @@ impl Device {
     /// by the explicit command paths that move the light to a solid color/temperature,
     /// and by `clear_scene_if_light_powered_off` when the device reports the light off.
     pub fn set_active_scene(&mut self, scene: Option<&str>) {
+        if scene.is_some() {
+            self.command_checks.forget_brightness();
+        }
         self.active_scene = scene.map(|s| s.to_string());
         self.effect_speed = None;
         self.scene_from_report = false;
@@ -3044,6 +3092,36 @@ mod test {
             assert_eq!(lamp.iot_brightness_to_send(percent), percent);
         }
         assert!(!lamp.prefers_platform_brightness());
+    }
+
+    /// The value of a pending command stands in for a late report, and must
+    /// not pass for one
+    #[test]
+    fn a_pending_command_does_not_count_as_followed() {
+        let power = |on: u32| -> HttpDeviceState {
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6117",
+                "device": "AA:BB:CC:DD:EE:FF:61:21",
+                "capabilities": [{
+                    "type": "devices.capabilities.on_off",
+                    "instance": "powerSwitch",
+                    "state": {"value": on}
+                }]
+            }))
+            .unwrap()
+        };
+        let mut light = Device::new("H6117", "AA:BB:CC:DD:EE:FF:61:21");
+        light.set_http_device_state(power(0));
+        light.note_command(Route::Platform, Setting::Power(true));
+        light.apply_platform_control("powerSwitch", serde_json::json!(1));
+
+        light.set_http_device_state(power(0));
+        assert!(light.compute_http_device_state().unwrap().on);
+        assert!(light.command_checks.tallies().is_empty());
+
+        light.set_http_device_state(power(1));
+        let tally = light.command_checks.tallies()["power_platform"];
+        assert_eq!((tally.followed, tally.not_followed), (1, 0));
     }
 
     /// Any other light may turn out like those too, for one source or both

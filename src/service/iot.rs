@@ -908,10 +908,12 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         .state
         .on_off
         .map(|on_off| on_off != 0 && lights_were_on.unwrap_or(true));
-    if let Some(on) = lights_on.or(reported_on) {
+    let on = lights_on.or(reported_on);
+    if let Some(on) = on {
         state.on = on;
         state_updated = true;
     }
+    device.check_commands(on, packet.state.brightness.map(|_| state.brightness));
     if state_updated {
         device.set_iot_device_status(state);
     } else if let Some(mode) = packet.state.mode {
