@@ -2,7 +2,7 @@ use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE,
 };
-use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
+use crate::hass_mqtt::instance::{publish_entity_config, show_unknown_enabled, EntityInstance};
 use crate::lan_api::DeviceColor;
 use crate::platform_api::DeviceType;
 use crate::service::device::Device as ServiceDevice;
@@ -164,6 +164,12 @@ fn segment_light_state(color: crate::ble::SegmentColor, is_lit: bool) -> serde_j
     })
 }
 
+/// Whether nothing has said if the light is on, which shows as "off" unless
+/// `show_unknown_enabled`
+fn is_light_unknown(state: Option<&DeviceState>) -> bool {
+    state.is_none_or(|state| state.light_on.is_none())
+}
+
 #[async_trait]
 impl EntityInstance for DeviceLight {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
@@ -205,7 +211,14 @@ impl EntityInstance for DeviceLight {
             return Ok(());
         };
 
-        match device.device_state() {
+        let device_state = device.device_state();
+        if is_light_unknown(device_state.as_ref()) && show_unknown_enabled() {
+            return client
+                .publish_obj(&self.light.state_topic, &json!({"state": null}))
+                .await;
+        }
+
+        match device_state {
             Some(device_state) => {
                 log::trace!("LightConfig::notify_state: state is {device_state:?}");
 

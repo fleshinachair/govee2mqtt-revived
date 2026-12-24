@@ -21,6 +21,12 @@ configuration:
       Set to true to show a LAN device as unavailable when it has not
       answered for about two minutes, such as when its power is cut.
       Home Assistant cannot control it while it shows unavailable.
+  show_unknown:
+    name: Show Unknown States
+    description: >-
+      Set to true to show a light, power switch or humidifier as unknown,
+      instead of off, while Govee has not said whether it is on. An automation
+      that waits for "off" does not react to "unknown".
   extra_scene_models:
     name: Extra Scene Models
     description: >-

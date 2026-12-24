@@ -673,6 +673,9 @@ impl std::fmt::Display for Device {
 pub struct DeviceState {
     /// Whether the device is powered on
     pub on: bool,
+    /// False if the source left out whether it is, so that `on` is only a guess
+    #[serde(skip_serializing, default)]
+    pub on_known: bool,
     /// Whether the light function of the device is powered on
     pub light_on: Option<bool>,
 
@@ -1909,6 +1912,7 @@ impl Device {
 
         Some(DeviceState {
             on: status.on,
+            on_known: true,
             light_on: if self.device_type() == DeviceType::Light {
                 Some(status.on)
             } else {
@@ -1944,6 +1948,7 @@ impl Device {
 
         Some(DeviceState {
             on: status.on,
+            on_known: true,
             light_on: Some(status.on), // assumption: LAN API == light
             online: None,
             brightness: status.brightness,
@@ -1963,6 +1968,7 @@ impl Device {
 
         let mut online = None;
         let mut on = false;
+        let mut on_known = false;
         let mut light_on = None;
         let mut brightness = 0;
         let mut color = DeviceColor::default();
@@ -1991,6 +1997,7 @@ impl Device {
                 match cap.instance.as_str() {
                     "powerSwitch" => {
                         on = value.value != 0;
+                        on_known = true;
                     }
                     "colorRgb" => {
                         color = DeviceColor {
@@ -2023,6 +2030,7 @@ impl Device {
 
         Some(DeviceState {
             on,
+            on_known,
             light_on,
             online,
             brightness,
@@ -2075,6 +2083,7 @@ impl Device {
         }
         Some(DeviceState {
             on,
+            on_known: true,
             light_on: Some(on),
             online: None,
             brightness: if on {

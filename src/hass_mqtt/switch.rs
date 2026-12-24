@@ -1,7 +1,9 @@
 use crate::ble::{ZoneToggle, GRADIENT_TOGGLE_INSTANCE};
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{instantiate_route, AUTO_STOP_ROUTE, SWITCH_COMMAND_ROUTE};
-use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
+use crate::hass_mqtt::instance::{
+    power_payload, publish_entity_config, show_unknown_enabled, EntityInstance,
+};
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{
@@ -210,13 +212,9 @@ impl EntityInstance for CapabilitySwitch {
         };
 
         if self.instance_name == "powerSwitch" {
-            if let Some(state) = device.device_state() {
-                client
-                    .publish(
-                        &self.switch.state_topic,
-                        if state.on { "ON" } else { "OFF" },
-                    )
-                    .await?;
+            let state = device.device_state();
+            if let Some(payload) = power_payload(state.as_ref(), show_unknown_enabled()) {
+                client.publish(&self.switch.state_topic, payload).await?;
             }
             return Ok(());
         }

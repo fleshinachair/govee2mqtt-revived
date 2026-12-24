@@ -1762,6 +1762,7 @@ mod test {
     fn state(online: Option<bool>, updated: DateTime<Utc>) -> DeviceState {
         DeviceState {
             on: true,
+            on_known: true,
             light_on: None,
             online,
             kelvin: 0,

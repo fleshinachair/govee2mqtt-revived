@@ -1,4 +1,5 @@
 use crate::hass_mqtt::base::EntityConfig;
+use crate::service::device::DeviceState;
 use crate::service::hass::{
     device_availability_enabled, device_availability_topic_for_id, HassClient,
 };
@@ -68,6 +69,22 @@ fn with_device_availability(mut config: Value, base: &EntityConfig) -> Value {
         }
     }
     config
+}
+
+/// Whether lights, power switches and humidifiers show as unknown in Home
+/// Assistant while Govee has not said whether they are on. Off by default, as an
+/// automation that waits for "off" does not take "unknown" for it.
+pub fn show_unknown_enabled() -> bool {
+    std::env::var("GOVEE_SHOW_UNKNOWN").is_ok_and(|value| value == "true")
+}
+
+/// What to tell Home Assistant about the power of a device. `None` is nothing;
+/// the payload "None" makes it unknown.
+pub fn power_payload(state: Option<&DeviceState>, show_unknown: bool) -> Option<&'static str> {
+    match state {
+        Some(state) if state.on_known || !show_unknown => Some(if state.on { "ON" } else { "OFF" }),
+        _ => show_unknown.then_some("None"),
+    }
 }
 
 #[derive(Default, Clone)]
@@ -175,6 +192,40 @@ mod test {
                 {"topic": "gv2mqtt/AABB/availability"},
             ])
         );
+    }
+
+    /// The Platform API answers with an empty value for what it does not know,
+    /// such as while a lamp is offline
+    #[test]
+    fn an_unreported_power_state_is_only_unknown_if_that_is_wanted() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:74";
+        let state = |power: Value| {
+            let mut lamp = crate::service::device::Device::new("H6072", ID);
+            lamp.set_http_device_state(
+                serde_json::from_value(json!({
+                    "sku": "H6072",
+                    "device": ID,
+                    "capabilities": [{
+                        "type": "devices.capabilities.on_off",
+                        "instance": "powerSwitch",
+                        "state": {"value": power}
+                    }]
+                }))
+                .unwrap(),
+            );
+            lamp.device_state()
+        };
+        let on = state(json!(1));
+        let off = state(json!(0));
+        let unreported = state(json!(""));
+        for show_unknown in [false, true] {
+            assert_eq!(power_payload(on.as_ref(), show_unknown), Some("ON"));
+            assert_eq!(power_payload(off.as_ref(), show_unknown), Some("OFF"));
+        }
+        assert_eq!(power_payload(unreported.as_ref(), false), Some("OFF"));
+        assert_eq!(power_payload(None, false), None);
+        assert_eq!(power_payload(unreported.as_ref(), true), Some("None"));
+        assert_eq!(power_payload(None, true), Some("None"));
     }
 
     #[test]

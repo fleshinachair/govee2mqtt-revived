@@ -2332,6 +2332,7 @@ mod tests {
         let none = light_command(r#"{"state":"ON","effect":"None"}"#);
         let state = |kelvin, r, g, b| DeviceState {
             on: true,
+            on_known: true,
             light_on: Some(true),
             online: None,
             kelvin,

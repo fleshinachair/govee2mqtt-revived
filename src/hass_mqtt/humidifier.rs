@@ -3,7 +3,9 @@ use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, HUMIDIFIER_SET_MODE_ROUTE, HUMIDIFIER_SET_TARGET_ROUTE, SWITCH_COMMAND_ROUTE,
 };
-use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
+use crate::hass_mqtt::instance::{
+    power_payload, publish_entity_config, show_unknown_enabled, EntityInstance,
+};
 use crate::hass_mqtt::work_mode::{current_mode_name, ParsedWorkMode};
 use crate::platform_api::{DeviceParameters, DeviceType, IntegerRange};
 use crate::service::device::Device as ServiceDevice;
@@ -173,20 +175,10 @@ impl EntityInstance for Humidifier {
             return Ok(());
         };
 
-        match device.device_state() {
-            Some(device_state) => {
-                let is_on = device_state.on;
-                client
-                    .publish(
-                        &self.humidifier.state_topic,
-                        if is_on { "ON" } else { "OFF" },
-                    )
-                    .await?;
-            }
-            None => {
-                client.publish(&self.humidifier.state_topic, "OFF").await?;
-            }
-        }
+        let power = power_payload(device.device_state().as_ref(), show_unknown_enabled());
+        client
+            .publish(&self.humidifier.state_topic, power.unwrap_or("OFF"))
+            .await?;
 
         if let Some(humidity) = device.target_humidity_percent {
             client
@@ -197,7 +189,8 @@ impl EntityInstance for Humidifier {
                 .await?;
         } else {
             // We need an initial value otherwise hass will not enable
-            // the target humidity control in its UI.
+            // the target humidity control in its UI. So this one is shown
+            // although it is not known, whatever `show_unknown_enabled` says.
             // Because we are setting this in the device state,
             // this latches so we only do this once.
             let guessed_value = self.humidifier.min_humidity.unwrap_or(0);

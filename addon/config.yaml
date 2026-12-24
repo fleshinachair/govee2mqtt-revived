@@ -62,6 +62,7 @@ schema:
   music_palette: "bool?"
   offline_unavailable: "bool?"
   lan_offline_unavailable: "bool?"
+  show_unknown: "bool?"
   extra_scene_models: "str?"
   prefer_lan_scenes: "bool?"
   lan_scenes_only: "bool?"

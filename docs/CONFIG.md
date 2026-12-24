@@ -196,6 +196,24 @@ minutes if it does not answer discovery either.
 With either setting, the Status sensor and the **Request Platform API State**
 button stay usable.
 
+## Unknown states
+
+Sometimes nothing has said whether a light is on, such as just after a start or
+while Govee cannot reach it. It then shows as off.
+
+|ENV|App Config|Default|Purpose|
+|---|----------|-------|-------|
+|`GOVEE_SHOW_UNKNOWN=true`|`show_unknown`|*(off)*|Show a light, power switch or humidifier as unknown while nothing has said whether it is on|
+
+Home Assistant then shows separate on and off buttons, so you can switch off a
+light whose state is not known. It also means that a light which is on no longer
+seems to be switched on whenever the bridge starts.
+
+Check your automations before you turn this on. A trigger or condition for `off`
+does not match `unknown`, and a light that is never reported stays unknown.
+Without Home Assistant: the state is `null` in a light's JSON, and `None` for a
+switch or humidifier.
+
 ## Ignoring devices
 
 Govee goes on listing groups and devices you no longer have, so deleting them

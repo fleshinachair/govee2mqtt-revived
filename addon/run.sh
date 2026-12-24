@@ -132,6 +132,11 @@ if bashio::config.has_value lan_offline_unavailable ; then
   export GOVEE_LAN_OFFLINE_UNAVAILABLE
 fi
 
+if bashio::config.has_value show_unknown ; then
+  GOVEE_SHOW_UNKNOWN="$(bashio::config show_unknown)"
+  export GOVEE_SHOW_UNKNOWN
+fi
+
 if bashio::config.has_value extra_scene_models ; then
   GOVEE_EXTRA_SCENE_MODELS="$(bashio::config extra_scene_models)"
   export GOVEE_EXTRA_SCENE_MODELS
