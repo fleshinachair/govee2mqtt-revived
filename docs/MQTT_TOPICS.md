@@ -86,7 +86,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/advise-set-temperature` | The target temperature |
 | `gv2mqtt/<id>/auto-stop/state` | `ON` or `OFF` |
 | `gv2mqtt/<id>/notify-work-mode` | The current work mode |
-| `gv2mqtt/<id>/notify-mode-scene` | The current scene of a device that is not a light |
+| `gv2mqtt/<id>/notify-mode-scene` | The current scene of a device that is not a light, or `None` |
 | `gv2mqtt/<id>/notify-hdmi-source` | The HDMI input a sync box is on, by name |
 | `gv2mqtt/<id>/notify-screen-sync` | The last screen sync choice made here for an H6099, by name |
 | `gv2mqtt/<id>/notify-music-sensitivity` | The stored sensitivity, or `None` |

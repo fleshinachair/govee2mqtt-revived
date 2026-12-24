@@ -30,6 +30,25 @@ impl SelectConfig {
     pub async fn publish(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         publish_entity_config("select", state, client, &self.base, self).await
     }
+
+    /// Shows `chosen`, or nothing if it is not one of the options
+    async fn show(&self, client: &HassClient, chosen: Option<&str>) -> anyhow::Result<()> {
+        client
+            .publish(&self.state_topic, shown_option(&self.options, chosen))
+            .await
+    }
+}
+
+/// What Home Assistant takes as "nothing is chosen"
+const NOTHING_CHOSEN: &str = "None";
+
+/// What a dropdown with these `options` shows for `chosen`. Home Assistant
+/// ignores an empty choice, which leaves the previous one on show, and logs an
+/// error for one that it was not offered.
+fn shown_option<'a>(options: &'a [String], chosen: Option<&str>) -> &'a str {
+    chosen
+        .and_then(|chosen| options.iter().find(|option| option.as_str() == chosen))
+        .map_or(NOTHING_CHOSEN, String::as_str)
 }
 
 pub struct WorkModeSelect {
@@ -93,7 +112,7 @@ impl EntityInstance for WorkModeSelect {
         };
 
         if let Some(mode) = current_mode_name(&device, device.iot_work_mode()) {
-            client.publish(&self.select.state_topic, mode).await?;
+            self.select.show(client, Some(&mode)).await?;
         }
         Ok(())
     }
@@ -161,11 +180,8 @@ impl EntityInstance for SceneModeSelect {
         };
 
         if let Some(device_state) = device.device_state() {
-            client
-                .publish(
-                    &self.select.state_topic,
-                    device_state.scene.as_deref().unwrap_or(""),
-                )
+            self.select
+                .show(client, device_state.scene.as_deref())
                 .await?;
         }
 
@@ -249,7 +265,7 @@ impl EntityInstance for HdmiSourceSelect {
         // an unknown input does not show as a made-up one
         if let Some(cap) = device.get_state_capability_by_instance(HDMI_SOURCE_INSTANCE) {
             if let Some(name) = chosen_hdmi_input(&self.inputs, &cap.state) {
-                client.publish(&self.select.state_topic, name).await?;
+                self.select.show(client, Some(name)).await?;
             }
         }
         Ok(())
@@ -356,7 +372,7 @@ impl EntityInstance for FanSpeedSelect {
             .zip(device.fan_speed())
             .and_then(|(info, speed)| fan_speed_name(info, speed));
         if let Some(name) = name {
-            client.publish(&self.select.state_topic, name).await?;
+            self.select.show(client, Some(&name)).await?;
         }
         Ok(())
     }
@@ -551,7 +567,7 @@ impl EntityInstance for PowerMemorySelect {
             .power_memory
             .and_then(power_memory_label)
         {
-            client.publish(&self.select.state_topic, label).await?;
+            self.select.show(client, Some(label)).await?;
         }
         Ok(())
     }
@@ -664,7 +680,7 @@ impl EntityInstance for MotionDistanceSelect {
             .radar_config
             .and_then(|cfg| motion_distance_label(cfg.distance_code))
         {
-            client.publish(&self.select.state_topic, label).await?;
+            self.select.show(client, Some(label)).await?;
         }
         Ok(())
     }
@@ -716,6 +732,17 @@ mod test {
         (1..=4)
             .map(|port| (format!("HDMI {port}"), json!(port)))
             .collect()
+    }
+
+    /// The Mode/Scene of a purifier or humidifier kept showing its last scene
+    /// after that had ended, as an empty choice was sent.
+    #[test]
+    fn a_dropdown_shows_an_offered_choice_or_nothing() {
+        let options = ["Sunset".to_string(), "Forest".to_string()];
+        assert_eq!(shown_option(&options, Some("Forest")), "Forest");
+        for not_offered in [None, Some(""), Some("Aurora")] {
+            assert_eq!(shown_option(&options, not_offered), "None");
+        }
     }
 
     /// Govee reports the chosen input as the value that goes with its name
