@@ -1,5 +1,13 @@
 # Changelog
 
+## Eighty-fourth pre-release
+
+- H1310 ceiling fan: the fan and light switches show their real state (needs your Govee account), and there is a Fan Speed select
+- H7129 air purifier: PM2.5 sensor, and the nightlight and mode follow the unit and the Govee app (needs your Govee account)
+- The log says why Govee refused a command, when Govee gives a reason
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-third pre-release
 
 - Segments that are set together now go out together, instead of one after another (lights whose segments go through Govee's cloud, and the H6079)

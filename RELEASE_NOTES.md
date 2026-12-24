@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-third pre-release
+# Govee to MQTT (Revived): eighty-fourth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,33 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-third pre-release
+
+* **H1310 ceiling fan: the switches show their real state, and there is a Fan
+  Speed select.** The fan, its direction and both lights now follow the remote
+  and the Govee app. This needs your Govee account signed in, as Govee's API key
+  service does not say what they are doing. The speeds also stay in the light's
+  effect list, so automations that use them keep working. By skwash, who tried it
+  on their H1310s (#82), with the select adapted from Kuro4S (wez#698). An H1370
+  gets the same, but nobody has tried one.
+* **H7129 air purifier: PM2.5, and a nightlight that shows and switches
+  correctly.** Mode and speed follow the unit and the Govee app. Off now switches
+  the nightlight off instead of setting its brightness to 0, and On no longer
+  sets it to 100%. By skwash, who tried it on their H7129 (#83).
+* **The log says why Govee refused a command**, when Govee gives a reason in
+  plain words. The rest of the reply is still left out, as it may hold private
+  details.
+
+After skwash's tests we made four small changes, not yet tried on a device: a
+report about the fan alone no longer shows its light as on, the H1310's light
+keeps its icon, an H1370's commands go the way they did before, and the
+purifier's mode is read from the API key service again if its own reports stop.
+
+The eighty-third pre-release is confirmed on an H60A1: all 13 segments change
+together in about a second, down from 15 (konigjanos, #51). On an H6117,
+brightness now reads back correctly (KBarney99, #79). That strip still misses
+some commands that Govee accepts, which is not solved.
 
 ## New since the eighty-second pre-release
 

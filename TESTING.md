@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-fourth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H1310 or H1370 ceiling fan, with your Govee account signed in | Switch the fan and each light from Home Assistant and from the remote, and set the Fan Speed | Whether every switch and the speed stay right, and whether the light stays off when only the fan changes |
+| An H7129 air purifier, with your Govee account signed in | Switch the nightlight, change the mode on the unit, and watch PM2.5 | Whether Home Assistant follows within a few seconds |
+
 New in the eighty-third pre-release:
 
 | You have | Try | Tell us |

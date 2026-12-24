@@ -37,7 +37,23 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-third pre-release
+## Status: eighty-fourth pre-release
+
+On 2026-12-24: skwash's H1310 (fork #82) and H7129 (fork #83) merged, which
+settles wez#698. Added on top: a fan-only packet leaves the light alone, no table
+entry for the H1370 (it would move its commands to AWS IoT untried), the H1310
+keeps the bulb icon, and an H7129's mode falls back to the Platform API after ten
+silent minutes (`Device::iot_work_mode`). A refused command logs Govee's reason if
+it is plain words (`loggable_refusal`). Confirmed: segment batching on an H60A1
+(fork #51) and the H6117 scale (fork #79). Open: the H60A1's panel and ring at the
+same time. Asked konigjanos whether segment 13 is the panel, as on an H60A4
+(wez#533); if not, try `33 30 <0|1> <on>` over AWS IoT, which the H1270 and H1250
+take and which a protocol write-up lists for the H60A1's family. Also open: an
+H6117 that ignores commands Govee accepts (fork #79).
+
+---
+
+## Earlier status: eighty-third pre-release
 
 On 2026-12-24: segment commands were never batched in practice, as each waited
 for its batch inside the per-device MQTT queue (`run_mqtt_dispatch_queue`). They
@@ -861,7 +877,7 @@ block rules for the program, so it says nothing about the lights.
 - [ ] Owner installs the second one on a real Home Assistant, migrating from
   wez's add-on, and works through `TESTING.md`
 - [ ] Invite testers
-- [ ] Owner decides on #698 (see 2c)
+- [x] Owner decides on #698 (see 2c)
 
 ### To release again (each push needs the owner's go-ahead)
 
@@ -1192,8 +1208,8 @@ Held back for the owner to decide:
   Govee app still reach Home Assistant. See #76 under 3a.
 - [x] **#724** Scene effect speed. Taken in the fifty-eighth pre-release, with
   the unchecked indexing rewritten.
-- [ ] **#698** H1310 fan speed and toggles (#713). The author's Home Assistant
-  checks are unticked, and it overlaps the fan platform and light handling here.
+- [x] **#698** H1310 fan speed and toggles (#713). Taken in the eighty-fourth
+  pre-release as skwash's smaller version (fork #82), tried on real fans.
 
 ### Do not merge: superseded
 

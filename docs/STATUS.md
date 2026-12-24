@@ -18,6 +18,9 @@ start of the report and the latest replies, and were not reproduced.
 | H607C scenes missing: they are listed on the owner's lamp, and a separate fault found later, where the wrong effect played, is fixed there too | [#286](https://github.com/wez/govee2mqtt/issues/286) |
 | Tap-to-Run shortcuts not working: a reporter on a Raspberry Pi saw every one work after pressing Purge Caches | [#737](https://github.com/wez/govee2mqtt/issues/737) |
 | Offline lights still shown as on (opt-in `offline_unavailable`): a reporter saw seven H601C become unavailable. Becoming available again is not yet tested | [#551](https://github.com/wez/govee2mqtt/issues/551) |
+| H60A1 segments coming on one after another: all 13 now change together in about a second | [fork #51](https://github.com/fleshinachair/govee2mqtt-revived/issues/51) |
+| H1310 ceiling fan: state of the fan and both lights, and fan speed. Tried by the author of the change | [#713](https://github.com/wez/govee2mqtt/issues/713), [fork #80](https://github.com/fleshinachair/govee2mqtt-revived/issues/80) |
+| H7129 purifier: nightlight, mode and PM2.5. Tried by the author of the change | [fork #81](https://github.com/fleshinachair/govee2mqtt-revived/issues/81) |
 
 ## Fixed here, not confirmed
 
@@ -125,8 +128,6 @@ has not been proven.
 
 ## Pull requests held back
 
-* [#698](https://github.com/wez/govee2mqtt/pull/698), H1310 fan: its Home Assistant checks are not ticked, and
-  it overlaps the fan and light handling here.
 * [#736](https://github.com/wez/govee2mqtt/pull/736), saved device identity: replaced by a smaller outage
   fallback.
 
