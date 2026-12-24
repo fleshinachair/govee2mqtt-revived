@@ -136,6 +136,17 @@ you use one.
   Toggle** switch of the lamp sets it; the lamp does not report the setting
   over the LAN, so the switch shows as unknown until you use it.
 
+### The panel and the ring of the H60A1
+
+The H60A1 gets two switches, **Main Panel (experimental)** and **Ring
+(experimental)**, once your Govee account is signed in: their commands only go
+through that. Govee's API key service has no control for the panel, and the 13
+segments are all slices of the ring.
+
+They start **disabled** as well. **Nobody has tried them yet:** the commands are
+the ones that work on the H1250 and H1270, which belong to the same family. The
+switches show what you last asked for, not what the lamp reports.
+
 ### The Vibrant effect of the H16B0
 
 With LAN control, the effect list of the H16B0 has one more entry,
