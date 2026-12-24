@@ -347,6 +347,12 @@ impl Fan {
 
     /// The reported `(workMode, modeValue)` pair, when the device has told us.
     fn reported_work_mode(device: &ServiceDevice) -> Option<(i64, Option<i64>)> {
+        // An H7129 pushes every change over AWS IoT, well before the next
+        // poll of the Platform API
+        if let Some(mode) = device.humidifier_work_mode.filter(|_| device.is_h7129()) {
+            let param = device.humidifier_param_by_mode.get(&mode);
+            return Some((mode.into(), param.map(|&p| p.into())));
+        }
         let cap = device.get_state_capability_by_instance("workMode")?;
         let work_mode = cap.state.pointer("/value/workMode")?.as_i64()?;
         let mode_value = cap

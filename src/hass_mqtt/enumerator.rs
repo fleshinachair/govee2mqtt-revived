@@ -20,7 +20,7 @@ use crate::hass_mqtt::select::{
 use crate::hass_mqtt::sensor::{
     BatterySensor, CapabilitySensor, DeviceStatusDiagnostic, EnergyMonitoringSensor,
     GlobalFixedDiagnostic, KettleHeatingState, KettleKeepWarmRemaining, KettlePlacedOnBase,
-    RiceCookerProgramSensor, RiceCookerSetTemperatureSensor, SceneInfoSensor,
+    Pm25Sensor, RiceCookerProgramSensor, RiceCookerSetTemperatureSensor, SceneInfoSensor,
     ENERGY_MONITORING_READINGS,
 };
 use crate::hass_mqtt::switch::{AutoStopSwitch, CapabilitySwitch};
@@ -243,6 +243,10 @@ pub async fn enumerate_entities_for_device(
         entities.add(KettlePlacedOnBase::new(d, state));
         entities.add(KettleHeatingState::new(d, state));
         entities.add(KettleKeepWarmRemaining::new(d, state));
+    }
+
+    if d.is_h7129() {
+        entities.add(Pm25Sensor::new(d, state));
     }
 
     // Rice cookers (H7180) never appear in the Platform API, so their

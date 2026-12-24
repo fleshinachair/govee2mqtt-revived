@@ -10,7 +10,8 @@ use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
 use crate::lamp_parts::PartState;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{
-    DeviceCapability, DeviceCapabilityState, DeviceType, HttpDeviceInfo, HttpDeviceState,
+    DeviceCapability, DeviceCapabilityState, DeviceParameters, DeviceType, HttpDeviceInfo,
+    HttpDeviceState,
 };
 use crate::service::quirks::{
     resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
@@ -400,6 +401,9 @@ pub struct Device {
     /// A fan speed sent since the last report
     pub commanded_fan_speed: Option<u8>,
     last_ceiling_fan_poll: Option<DateTime<Utc>>,
+
+    /// PM2.5 in ug/m3, as an H7129 last reported it over AWS IoT
+    pub pm25: Option<u32>,
 
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
@@ -851,6 +855,42 @@ impl Device {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The air purifier whose fan and nightlight reports are decoded
+    pub fn is_h7129(&self) -> bool {
+        self.sku == "H7129"
+    }
+
+    /// Records a work mode report. Mode 0 names the active mode; any other
+    /// is that mode's parameter. Outside gearMode the purifier overwrites the
+    /// gearMode speed with the one it is running at (4 or 5), which is not a
+    /// speed that can be chosen, so that is left out.
+    pub fn set_purifier_work_mode(&mut self, mode: u8, param: u8) {
+        match mode {
+            0 => {
+                self.humidifier_work_mode.replace(param);
+            }
+            1 if !(1..=3).contains(&param) => {}
+            _ => {
+                self.humidifier_param_by_mode.insert(mode, param);
+            }
+        }
+    }
+
+    /// The name of a nightlight scene that was reported by its number
+    pub fn nightlight_scene_name(&self, value: u8) -> Option<String> {
+        let cap = self
+            .http_device_info
+            .as_ref()?
+            .capability_by_instance("nightlightScene")?;
+        match &cap.parameters {
+            Some(DeviceParameters::Enum { options }) => options
+                .iter()
+                .find(|opt| opt.value.as_u64() == Some(value.into()))
+                .map(|opt| opt.name.to_string()),
+            _ => None,
         }
     }
 
@@ -3183,6 +3223,16 @@ mod test {
         assert!(device.fan_state.unwrap().on);
         assert!(device.element_state.unwrap().background);
         assert!(!device.element_state.unwrap().main);
+    }
+
+    #[test]
+    fn a_purifier_keeps_its_chosen_speed_while_in_another_mode() {
+        let mut device = Device::new("H7129", "AA:BB:CC:DD:EE:FF:00:13");
+        device.set_purifier_work_mode(1, 2);
+        device.set_purifier_work_mode(0, 5);
+        device.set_purifier_work_mode(1, 4);
+        assert_eq!(device.humidifier_work_mode, Some(5));
+        assert_eq!(device.humidifier_param_by_mode.get(&1), Some(&2));
     }
 
     #[test]

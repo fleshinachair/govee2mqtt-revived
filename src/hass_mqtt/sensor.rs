@@ -55,6 +55,70 @@ impl SensorConfig {
     }
 }
 
+/// PM2.5 as reported by an air purifier over IoT (`rawPm25`). The platform
+/// API only offers a coarse `airQuality` level.
+pub struct Pm25Sensor {
+    sensor: SensorConfig,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl Pm25Sensor {
+    pub fn new(device: &ServiceDevice, state: &StateHandle) -> Self {
+        let unique_id = format!("sensor-{id}-pm25", id = topic_safe_id(device));
+
+        Self {
+            sensor: SensorConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some("PM2.5".to_string()),
+                    entity_category: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id: unique_id.clone(),
+                    device_class: Some("pm25"),
+                    icon: None,
+                },
+                state_topic: format!("gv2mqtt/sensor/{unique_id}/state"),
+                state_class: Some(StateClass::Measurement),
+                unit_of_measurement: Some("µg/m³"),
+                json_attributes_topic: None,
+                value_template: None,
+                last_reset_value_template: None,
+            },
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl EntityInstance for Pm25Sensor {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.sensor.publish(state, client).await
+    }
+
+    #[cfg(test)]
+    fn unique_id(&self) -> &str {
+        &self.sensor.base.unique_id
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            log::warn!(
+                "Device {} not found in state, skipping notify",
+                self.device_id
+            );
+            return Ok(());
+        };
+
+        match device.pm25 {
+            Some(pm25) => self.sensor.notify_state(client, &pm25.to_string()).await,
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GlobalFixedDiagnostic {
     sensor: SensorConfig,
