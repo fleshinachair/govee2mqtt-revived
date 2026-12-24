@@ -66,6 +66,14 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-third pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with segment entities | Set all its segments to one colour and brightness at once, then to a few different colours | How long it takes, and whether any stays off or gets the wrong colour |
+| An H6054 | Set 100%, 50% and 10% in Home Assistant, then the same in the Govee app | Whether the light follows, and whether both show the same number |
+| An H6117 | The same, and wait a minute after each | What Home Assistant shows each time |
+
 New in the eighty-second pre-release:
 
 | You have | Try | Tell us |

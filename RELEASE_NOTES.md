@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-second pre-release
+# Govee to MQTT (Revived): eighty-third pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,31 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-second pre-release
+
+* **Segments set together now change together.** The bridge has meant to put
+  them into one request since 17 December, but it finished each segment before
+  it looked at the next, so it never did: the 13 segments of an H60A1 took 26
+  requests and 15 seconds. One colour and brightness for all of them should now
+  take two requests. This goes for every light whose segments go through Govee's
+  cloud, and for the H6079. Each further colour takes one more request. Found by
+  konigjanos (#51).
+* **H6054: the brightness slider should work again.** Our change of 23 December
+  was wrong: it assumed that every H6054 counts brightness from 20 to 254, as
+  one owner measured. Others count from 0 to 100, and stopped reacting.
+  Brightness goes through Govee's cloud API again, as it did before 14 December,
+  if you have an API key. If you saved scenes since 14 December, check their
+  brightness and save them again. Reported by pcmike (#73).
+* **H6117: brightness reads back correctly.** Some of these strips count from 6
+  to 254, so 70% showed as 179%. Reported by KBarney99 (#79).
+
+For the H6054 and the H6117, the bridge shows the reported number as a
+percentage until that light has once reported more than 100. From then on it
+converts it, also after a restart.
+
+**None of this has been tried on a lamp yet.** iskiselev has confirmed that the
+eighty-second pre-release works well on their H6079 (#70).
 
 ## New since the eighty-first pre-release
 

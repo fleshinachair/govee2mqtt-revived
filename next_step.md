@@ -37,7 +37,23 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-second pre-release
+## Status: eighty-third pre-release
+
+On 2026-12-24: segment commands were never batched in practice, as each waited
+for its batch inside the per-device MQTT queue (`run_mqtt_dispatch_queue`). They
+now join the batch and return; every other command for the device waits for it
+(`State::segments_sent`). Reported by konigjanos (fork #51). Brightness alone is
+batched too. Brightness scales (`BrightnessScale` in `device.rs`): the H6054
+(fork #73) and H6117 (fork #79) come in two kinds, so a lamp of either is read as
+a percentage until it reports more than 100, which is remembered in the cache.
+H6054 brightness goes through the Platform API, the only route known to take a
+percentage from both kinds. Open: KBarney99's H6117 read 24 after 40% was set,
+which fits neither scale. Confirmed: iskiselev's H6079 works with the
+eighty-second (fork #70).
+
+---
+
+## Earlier status: eighty-second pre-release
 
 On 2026-12-23: H6079 segments over the LAN by default (`RgbicPtReal`; fork #70,
 iskiselev's test of `lan_segments: H6079`: segments 2 and 3 changed at once and

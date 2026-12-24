@@ -1,5 +1,13 @@
 # Changelog
 
+## Eighty-third pre-release
+
+- Segments that are set together now go out together, instead of one after another (lights whose segments go through Govee's cloud, and the H6079)
+- H6054: the brightness slider should work again. The previous fix was wrong for some of these lamps
+- H6117: brightness no longer shows as more than 100%
+
+Not tried on these lamps yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-second pre-release
 
 - H6079 Floor Lamp Pro with LAN Control on: segments go over the LAN and react at once, with nothing to set

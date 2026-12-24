@@ -259,9 +259,9 @@ Govee reports back.
 |---|----------|-------|-------|
 |`GOVEE_LAN_SEGMENTS=<model>`|`lan_segments`|*(none)*|Models or device IDs, separated by commas, whose segment colours and brightness are sent over the LAN|
 
-Segments of most models go through Govee's cloud, one request each, so a light
-with many segments comes on one at a time. Some models already send them over
-the LAN. For a model that does not, this sends them in the form the H2800 takes,
+Segments of most models go through Govee's cloud. Those set together share a
+request if they get the same colour or brightness; each further one takes another
+request, about half a second each. Some models already send them over the LAN. For a model that does not, this sends them in the form the H2800 takes,
 for the first 16 segments. It is not known which other models take that form,
 so nothing changes for a light you do not list. The H6079 does take it, and
 uses it without being listed. If a listed light's segments
