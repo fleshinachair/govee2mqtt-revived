@@ -406,6 +406,8 @@ pub struct Device {
     pub pm25: Option<u32>,
 
     pub humidifier_work_mode: Option<u8>,
+    /// When an H7129 last reported its work mode over AWS IoT, or was told one
+    purifier_work_mode_updated: Option<DateTime<Utc>>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
     /// What a leak sensor's last event said
     pub water_detected: Option<bool>,
@@ -608,6 +610,10 @@ impl EnergyCounterState {
 }
 
 const ENERGY_MONITORING_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+
+/// How long an H7129 may be silent before the Platform API is believed instead.
+/// It reports about every two minutes.
+const PURIFIER_REPORT_OUTDATED: chrono::Duration = chrono::Duration::minutes(10);
 const PT_REAL_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(300);
 /// Govee's service does not carry an H7145's tank report, so the device itself
 /// is asked this often
@@ -868,6 +874,7 @@ impl Device {
     /// gearMode speed with the one it is running at (4 or 5), which is not a
     /// speed that can be chosen, so that is left out.
     pub fn set_purifier_work_mode(&mut self, mode: u8, param: u8) {
+        self.purifier_work_mode_updated.replace(Utc::now());
         match mode {
             0 => {
                 self.humidifier_work_mode.replace(param);
@@ -877,6 +884,21 @@ impl Device {
                 self.humidifier_param_by_mode.insert(mode, param);
             }
         }
+    }
+
+    /// The active work mode as reported over AWS IoT. `None` leaves it to the
+    /// Platform API: an H7129 repeats its report about every two minutes, so
+    /// once it has been silent for longer and the Platform API has answered
+    /// since, the account connection is down and the report out of date.
+    pub fn iot_work_mode(&self) -> Option<u8> {
+        if self.is_h7129() {
+            let reported = self.purifier_work_mode_updated?;
+            let silent = Utc::now() - reported > PURIFIER_REPORT_OUTDATED;
+            if silent && self.last_http_device_state_update > Some(reported) {
+                return None;
+            }
+        }
+        self.humidifier_work_mode
     }
 
     /// The name of a nightlight scene that was reported by its number
@@ -3233,6 +3255,30 @@ mod test {
         device.set_purifier_work_mode(1, 4);
         assert_eq!(device.humidifier_work_mode, Some(5));
         assert_eq!(device.humidifier_param_by_mode.get(&1), Some(&2));
+    }
+
+    #[test]
+    fn a_silent_purifier_is_read_from_the_platform_api() {
+        let mut device = Device::new("H7129", "AA:BB:CC:DD:EE:FF:00:13");
+        assert_eq!(device.iot_work_mode(), None);
+
+        device.set_purifier_work_mode(0, 5);
+        device.last_http_device_state_update = Some(Utc::now());
+        assert_eq!(device.iot_work_mode(), Some(5));
+
+        let earlier = Utc::now() - chrono::Duration::minutes(11);
+        device.purifier_work_mode_updated = Some(earlier);
+        assert_eq!(device.iot_work_mode(), None);
+
+        // Nothing newer to go by
+        device.last_http_device_state_update = Some(earlier - chrono::Duration::minutes(1));
+        assert_eq!(device.iot_work_mode(), Some(5));
+
+        // Other models are not affected
+        let mut humidifier = Device::new("H7160", "AA:BB:CC:DD:EE:FF:71:60");
+        humidifier.set_humidifier_work_mode_and_param(3, 40);
+        humidifier.last_http_device_state_update = Some(Utc::now());
+        assert_eq!(humidifier.iot_work_mode(), Some(3));
     }
 
     #[test]

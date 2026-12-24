@@ -92,7 +92,7 @@ impl EntityInstance for WorkModeSelect {
             return Ok(());
         };
 
-        if let Some(mode_value) = device.humidifier_work_mode {
+        if let Some(mode_value) = device.iot_work_mode() {
             if let Ok(work_mode) = ParsedWorkMode::with_device(&device) {
                 let mode_value_json = json!(mode_value);
                 if let Some(mode) = work_mode.mode_for_value(&mode_value_json) {

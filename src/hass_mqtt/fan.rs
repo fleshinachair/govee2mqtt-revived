@@ -349,7 +349,7 @@ impl Fan {
     fn reported_work_mode(device: &ServiceDevice) -> Option<(i64, Option<i64>)> {
         // An H7129 pushes every change over AWS IoT, well before the next
         // poll of the Platform API
-        if let Some(mode) = device.humidifier_work_mode.filter(|_| device.is_h7129()) {
+        if let Some(mode) = device.iot_work_mode().filter(|_| device.is_h7129()) {
             let param = device.humidifier_param_by_mode.get(&mode);
             return Some((mode.into(), param.map(|&p| p.into())));
         }
