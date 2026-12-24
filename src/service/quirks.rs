@@ -443,8 +443,15 @@ pub fn sku_has_screen_sync_modes(sku: &str) -> bool {
 }
 
 fn load_quirks() -> HashMap<String, Quirk> {
-    let mut map = HashMap::new();
-    for quirk in [
+    quirk_table()
+        .into_iter()
+        .map(|quirk| (quirk.sku.to_string(), quirk))
+        .collect()
+}
+
+/// One entry per model: a second one would silently replace the first
+fn quirk_table() -> Vec<Quirk> {
+    vec![
         // Ceiling fan with a main light and an uplight ring. The Platform API
         // answers "" for the state of the fan and of both lights, which it
         // reports over AWS IoT instead (see `CEILING_FAN_SKUS`). The range is
@@ -474,17 +481,11 @@ fn load_quirks() -> HashMap<String, Quirk> {
             .with_rgb()
             .with_brightness()
             .with_iot_api_support(true),
-        Quirk::lan_api_capable_light("H610A", STRIP),
         // At the time of writing, the metadata
         // returned by Govee is completely bogus for this
         // device
         // <https://github.com/wez/govee2mqtt/issues/15>
         Quirk::light("H6141", STRIP).with_broken_platform(),
-        // At the time of writing, the metadata
-        // returned by Govee is completely bogus for this
-        // device
-        // <https://github.com/wez/govee2mqtt/issues/14#issuecomment-1880050091>
-        Quirk::light("H6159", STRIP).with_broken_platform(),
         // <https://github.com/wez/govee2mqtt/issues/152>
         Quirk::light("H6003", BULB).with_broken_platform(),
         // <https://github.com/wez/govee2mqtt/issues/40#issuecomment-1889726710>
@@ -694,6 +695,11 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H610A", STRIP),
         Quirk::lan_api_capable_light("H610B", STRIP),
         Quirk::lan_api_capable_light("H6117", STRIP),
+        // Its Platform API metadata was once completely bogus
+        // (<https://github.com/wez/govee2mqtt/issues/14#issuecomment-1880050091>).
+        // An entry that said so was always replaced by this one, so the
+        // Platform API has been used all along. That stays until an owner can
+        // say whether it still is.
         Quirk::lan_api_capable_light("H6159", STRIP),
         Quirk::lan_api_capable_light("H615E", STRIP),
         Quirk::lan_api_capable_light("H6163", STRIP),
@@ -800,11 +806,7 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H70B1", STRING),
         Quirk::lan_api_capable_light("H70B3", STRING),
         Quirk::lan_api_capable_light("H70C2", STRING),
-    ] {
-        map.insert(quirk.sku.to_string(), quirk);
-    }
-
-    map
+    ]
 }
 
 pub fn resolve_quirk(sku: &str) -> Option<&'static Quirk> {
@@ -814,6 +816,14 @@ pub fn resolve_quirk(sku: &str) -> Option<&'static Quirk> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn no_model_is_listed_twice() {
+        let mut seen = std::collections::HashSet::new();
+        for quirk in quirk_table() {
+            assert!(seen.insert(quirk.sku.clone()), "{} twice", quirk.sku);
+        }
+    }
 
     #[test]
     fn narrow_white_range_applies_without_the_platform_api() {
