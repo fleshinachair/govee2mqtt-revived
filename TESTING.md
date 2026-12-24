@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-seventh pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A device with switches besides Power Switch, such as a fan's oscillation | Switch one on and off in Home Assistant, then in the Govee app or on the device | Whether the switch stays where you put it, and follows a change made elsewhere |
+| A light that shows "off" while it is on | Check your automations, turn on **Show Unknown States** and restart | Whether it now shows two buttons, and whether they work |
+
 New in the eighty-sixth pre-release:
 
 | You have | Try | Tell us |

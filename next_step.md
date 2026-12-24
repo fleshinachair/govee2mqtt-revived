@@ -37,7 +37,21 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-sixth pre-release
+## Status: eighty-seventh pre-release
+
+On 2026-12-24: `service/toggle_requests.rs`, one rule for every switch but the main
+power: what was asked for is shown until the device confirms it, or for 25 s if it
+says otherwise. The older amendments of cached reports stay, as other code reads
+them. `show_unknown` (off by default) shows unknown instead of "Off".
+
+Next, only with a tester: the same rule for the main power. On the Platform API it
+has `pending_platform_control`, which holds one command, so that a brightness sent
+right after "on" takes its place. A light switched on by a brightness or a colour
+alone also shows "off" until the next poll, about 5 s later.
+
+---
+
+## Earlier status: eighty-sixth pre-release
 
 On 2026-12-24: experimental panel and ring switches for the H60A1
 (fleshinachair/govee2mqtt-revived#51), `UNTRIED_ELEMENT_SWITCH_SKUS`. If

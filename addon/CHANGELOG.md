@@ -1,5 +1,12 @@
 # Changelog
 
+## Eighty-seventh pre-release
+
+- Extra switches, such as oscillation or a ring light, no longer flip back when a late report comes in
+- New setting, off by default: Show Unknown States, for lights, power switches and humidifiers that nothing has reported on
+
+Not tried on real devices yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-sixth pre-release
 
 - H60A1: two experimental switches, for the panel and the ring. They start disabled, need the Govee account, and nobody has tried them yet

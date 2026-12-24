@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-sixth pre-release
+# Govee to MQTT (Revived): eighty-seventh pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,24 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-sixth pre-release
+
+* **Extra switches no longer flip back.** This goes for oscillation, a gradient, a
+  ring light and any other switch besides the main power. A late report from Govee
+  used to turn such a switch back in Home Assistant, sometimes until the next one a
+  quarter of an hour later. Now it shows what you asked for until the device
+  confirms it. If the device does not follow, the switch goes back after about half
+  a minute, which used to be at once.
+* **New setting, off by default: Show Unknown States** (`show_unknown`). Lights,
+  power switches and humidifiers show as "off" when nothing has said whether they
+  are on. With this they show as unknown, with separate on and off buttons.
+  **Check your automations before you turn it on:** one that waits for "off" does
+  not react to "unknown". See
+  [the settings](docs/CONFIG.md#unknown-states).
+
+Unless you turn that on, the main power, brightness and colour work as before.
+**Neither has been tried on a real device yet.**
 
 ## New since the eighty-fifth pre-release
 
