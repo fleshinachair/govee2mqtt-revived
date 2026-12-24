@@ -748,6 +748,11 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     // An H1310/H1370 goes on answering onOff=1 after it is switched off, so
     // its light report decides instead
     let mut lights_on = None;
+    // What it last said of its lights, for a packet that has no light report
+    let lights_were_on = device
+        .element_state
+        .filter(|_| device.is_ceiling_fan())
+        .map(|lights| lights.main || lights.background);
 
     if let Some(op) = &packet.op {
         let is_light = matches!(device.device_type(), DeviceType::Light);
@@ -899,7 +904,11 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     // when the packet carried no power, brightness or colour (e.g. `ptReal`
     // settings replies with `"state": {}`, or only a mode) so stale IoT light
     // state cannot beat fresh LAN status or clear an active scene.
-    if let Some(on) = lights_on.or(packet.state.on_off.map(|on_off| on_off != 0)) {
+    let reported_on = packet
+        .state
+        .on_off
+        .map(|on_off| on_off != 0 && lights_were_on.unwrap_or(true));
+    if let Some(on) = lights_on.or(reported_on) {
         state.on = on;
         state_updated = true;
     }
@@ -1297,12 +1306,17 @@ mod test {
         merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x36, 0, 0]));
         assert!(!device.device_state().unwrap().on);
 
+        // A report about the fan alone says nothing about the lights
+        merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x31, 1, 6, 0]));
+        assert!(!device.device_state().unwrap().on);
+
         merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x36, 0, 1]));
         assert!(device.device_state().unwrap().on);
 
         merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x31, 1, 3, 1]));
         let fan = device.fan_state.unwrap();
         assert_eq!((fan.on, fan.speed, fan.reverse), (true, 3, true));
+        assert!(device.device_state().unwrap().on);
     }
 
     /// Frames captured from an H7129
