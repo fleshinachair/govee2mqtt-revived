@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-fifth pre-release
+# Govee to MQTT (Revived): eighty-sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -30,6 +30,18 @@ cannot recover by itself, and relies on being restarted.
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
 
+## New since the eighty-fifth pre-release
+
+* **H60A1: experimental switches for the panel and the ring.** Govee's API key
+  service cannot light both at once, and konigjanos found that all 13 segments are
+  slices of the ring (#51). The bridge now offers **Main Panel (experimental)** and
+  **Ring (experimental)**, which send what works on the H1250 and H1270. **Nobody has
+  tried this on an H60A1 yet.** They need your Govee account signed in, and start
+  disabled: enable them on the lamp's page in Home Assistant. See
+  [the FAQ](docs/FAQ.md#the-panel-and-the-ring-of-the-h60a1).
+
+Nothing changes for any other model.
+
 ## New since the eighty-fourth pre-release
 
 After about 130 fixes, we looked for causes that keep coming back, to protect
@@ -47,7 +59,6 @@ lights that nobody has reported yet.
   the log when they differ, and **Report a problem** lists the counts for each
   light. Nothing is sent again. A light that someone else changed right after the
   command counts too, so look at the pattern, not at a single one.
-
 * **One entity can no longer hold up the others.** When one could not work out its
   state, the update stopped there. The rest of that device kept their old state,
   and at startup so did every device after it. A humidifier without an API key

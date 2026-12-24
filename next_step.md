@@ -37,7 +37,16 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-fifth pre-release
+## Status: eighty-sixth pre-release
+
+On 2026-12-24: experimental panel and ring switches for the H60A1
+(fleshinachair/govee2mqtt-revived#51), `UNTRIED_ELEMENT_SWITCH_SKUS`. If
+konigjanos confirms them, ask for the `aa 30` packets that the lamp reports, so
+that the switches can show its real state; if not, take the model out again.
+
+---
+
+## Earlier status: eighty-fifth pre-release
 
 On 2026-12-24: a look back over the fixes, for causes that recur. Done: any light
 that reports more than 110 is converted (`UNLISTED_BRIGHTNESS_SCALE`, noted per

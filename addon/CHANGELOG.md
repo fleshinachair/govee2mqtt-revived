@@ -1,5 +1,11 @@
 # Changelog
 
+## Eighty-sixth pre-release
+
+- H60A1: two experimental switches, for the panel and the ring. They start disabled, need the Govee account, and nobody has tried them yet
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-fifth pre-release
 
 - Any light that reports its brightness as more than 100% now shows the right number, not only the three models we knew of

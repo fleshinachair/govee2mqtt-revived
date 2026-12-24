@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H60A1 with your Govee account signed in | Enable **Main Panel (experimental)** and **Ring (experimental)** on the lamp's page in Home Assistant. With the lamp on, switch each on and off, then both on | What the panel and the ring did each time, and whether both can be lit together |
+
 New in the eighty-fifth pre-release:
 
 | You have | Try | Tell us |
