@@ -63,6 +63,46 @@ and stop. Do not commit unverified Rust.
 - Pushing a commit that mentions `wez/govee2mqtt#N` adds a visible backlink on
   that upstream item.
 
+### 4. Learned from mistakes made here
+
+`CONTRIBUTING.md` lists these for contributors, in plain words. Keep the two in
+step.
+
+For every entity:
+
+- **One failing entity never affects the others.** `EntityList::notify_state` goes
+  on after a failure. In an entity's own `notify_state`, "Govee has not told us" is
+  `Ok(())`, not an error.
+- **A dropdown only shows a choice that it offers, or nothing.** Publish through
+  `SelectConfig::show`. Home Assistant ignores an empty choice, which leaves the
+  old one on show, and logs an error for one that is not in the list; `None` clears
+  it.
+- **If the state is not known, say so.** Publish nothing, or `None`, but never "Off"
+  or an invented value. Lights, power switches and humidifiers do not follow this
+  yet (see `next_step.md`). Do not add to them.
+
+For every device:
+
+- **One owner's measurement describes one lamp.** Lamps of the same model differ
+  (the H6054 and H6117 count brightness in two ways). Before applying a report to
+  every lamp of a model, look for something the lamp itself says that tells the
+  kinds apart, or leave the others as they are.
+- **Test the whole path**, from the command Home Assistant publishes to what is
+  sent. Segment batching passed its tests for a week and never batched anything,
+  because the tests skipped the per-device queue. Drive such tests through
+  `start_mqtt_dispatch_scheduler`.
+- **Adding a model to the quirk table changes how its commands travel.** It
+  switches on AWS IoT control, among other things. Say so in the commit, and leave
+  a model out of the table if nobody has tried that route on one.
+- **A report updates only what it mentions.** What it leaves out keeps the last
+  known value, and must not get a new time.
+- **An untried feature must not change devices that already work.** Limit it to its
+  model, or make it a setting that is off by default.
+- **"Success" from Govee does not prove that a light changed.** Only the light's
+  own report does. `service/command_check.rs` counts how often they disagree.
+- **Prefer a rule that protects every light over another model name.** A second
+  model with the same fault is the sign that one is due.
+
 ### Also
 
 - Never log passwords, API keys, tokens, 2FA codes, IoT keys, or raw
@@ -169,6 +209,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/hass.rs` | Local MQTT client, command router, HA registration |
 | `src/service/iot.rs` | AWS IoT client and status subscriber |
 | `src/service/account_login.rs` | State of the account sign-in, and the hand-off of a 2FA code from the web page |
+| `src/service/command_check.rs` | Compares power and brightness commands with what the light reports next, and counts the result for the problem report |
 | `src/service/coordinator.rs` | Per-device serialization of control, follow-up poll |
 | `src/service/diagnostics.rs` | The sanitized "Report a problem" data. It ends up in public issues: add only approved items |
 | `src/service/poll_backoff.rs` | Pauses status polling after "too many requests" |
