@@ -397,6 +397,8 @@ pub struct Device {
     pub target_humidity_percent: Option<u8>,
     /// The fan of an H1310/H1370, as it last reported it over AWS IoT
     pub fan_state: Option<NotifyFanState>,
+    /// A fan speed sent since the last report
+    pub commanded_fan_speed: Option<u8>,
     last_ceiling_fan_poll: Option<DateTime<Utc>>,
 
     pub humidifier_work_mode: Option<u8>,
@@ -806,6 +808,12 @@ impl Device {
 
     pub fn set_fan_state(&mut self, report: NotifyFanState) {
         self.fan_state.replace(report);
+        self.commanded_fan_speed = None;
+    }
+
+    pub fn fan_speed(&self) -> Option<u8> {
+        self.commanded_fan_speed
+            .or_else(|| self.fan_state.map(|fan| fan.speed))
     }
 
     /// A ceiling fan only pushes its reports when something changes, and the

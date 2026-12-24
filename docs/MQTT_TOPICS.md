@@ -45,6 +45,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/set-motion-timeout` | `30` to `900` seconds (H2800 mmWave radar delayed shut-off) |
 | `gv2mqtt/<id>/set-mode-scene` | A scene name |
 | `gv2mqtt/<id>/set-hdmi-source` | The name of an HDMI input the sync box lists, such as `HDMI 1` |
+| `gv2mqtt/<id>/set-fan-speed` | The name of a speed the ceiling fan lists, such as `Speed 3` (H1310, H1370) |
 | `gv2mqtt/<id>/set-screen-sync` | `Movie, Part`, `Movie, All`, `Game, Part` or `Game, All` (H6099 TV backlight) |
 | `gv2mqtt/<id>/scene-next` | Anything |
 | `gv2mqtt/<id>/scene-prev` | Anything |

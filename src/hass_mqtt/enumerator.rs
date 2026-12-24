@@ -14,8 +14,8 @@ use crate::hass_mqtt::number::{
 };
 use crate::hass_mqtt::scene::SceneConfig;
 use crate::hass_mqtt::select::{
-    HdmiSourceSelect, MotionDistanceSelect, PowerMemorySelect, SceneModeSelect, ScreenSyncSelect,
-    WorkModeSelect,
+    FanSpeedSelect, HdmiSourceSelect, MotionDistanceSelect, PowerMemorySelect, SceneModeSelect,
+    ScreenSyncSelect, WorkModeSelect,
 };
 use crate::hass_mqtt::sensor::{
     BatterySensor, CapabilitySensor, DeviceStatusDiagnostic, EnergyMonitoringSensor,
@@ -28,7 +28,7 @@ use crate::hass_mqtt::vibrant::VibrantColorLight;
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
 use crate::hass_mqtt::zone_light::ZoneLight;
 use crate::platform_api::{
-    DeviceCapability, DeviceCapabilityKind, DeviceType, HDMI_SOURCE_INSTANCE,
+    DeviceCapability, DeviceCapabilityKind, DeviceType, FAN_SPEED_INSTANCE, HDMI_SOURCE_INSTANCE,
 };
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{availability_topic, oneclick_topic, purge_cache_topic};
@@ -381,6 +381,16 @@ pub async fn enumerate_entities_for_device(
                     if cap.instance.eq_ignore_ascii_case(HDMI_SOURCE_INSTANCE) =>
                 {
                     if let Some(select) = HdmiSourceSelect::new(d, info, state) {
+                        entities.add(select);
+                    }
+                }
+
+                // The speed of a ceiling fan. It stays among the light's
+                // effects as well, where automations may already use it.
+                DeviceCapabilityKind::Mode
+                    if d.is_ceiling_fan() && cap.instance == FAN_SPEED_INSTANCE =>
+                {
+                    if let Some(select) = FanSpeedSelect::new(d, info, state) {
                         entities.add(select);
                     }
                 }

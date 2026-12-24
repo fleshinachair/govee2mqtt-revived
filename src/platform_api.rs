@@ -964,6 +964,8 @@ where
 
 /// The instance with which a sync box (the H6604) chooses its HDMI input
 pub const HDMI_SOURCE_INSTANCE: &str = "hdmiSource";
+/// The `Mode` capability that sets the speed of a ceiling fan
+pub const FAN_SPEED_INSTANCE: &str = "fanSpeedMode";
 
 impl HttpDeviceInfo {
     pub fn capability_by_instance(&self, instance: &str) -> Option<&DeviceCapability> {
