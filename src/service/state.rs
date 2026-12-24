@@ -1009,7 +1009,6 @@ impl State {
         anyhow::bail!("Unable to control light power state for {device}");
     }
 
-    /// Choose the HDMI input of a sync box, by the name Govee gives it
     /// Sets the speed of a ceiling fan by the name Govee gives it
     pub async fn device_set_fan_speed(
         self: &Arc<Self>,
@@ -1037,6 +1036,7 @@ impl State {
         self.notify_of_state_change(&device.id).await
     }
 
+    /// Choose the HDMI input of a sync box, by the name Govee gives it
     pub async fn device_set_hdmi_source(
         self: &Arc<Self>,
         device: &Device,
