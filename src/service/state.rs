@@ -990,6 +990,16 @@ impl State {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} light {instance_name} state");
                 let result = client.set_toggle_state(info, instance_name, on).await?;
+                if device.is_h7129() {
+                    if let Some(params) = self
+                        .device_mut(&device.sku, &device.id)
+                        .await
+                        .nightlight_state
+                        .as_mut()
+                    {
+                        params.on = on;
+                    }
+                }
                 self.apply_platform_control_result(device, &result).await;
                 self.assume_group_power(device, on).await;
                 return Ok(());
@@ -1910,6 +1920,13 @@ impl State {
         if let Some(client) = self.get_platform_client().await {
             if let Some(info) = &device.http_device_info {
                 client.set_work_mode(info, work_mode, value).await?;
+                // Don't publish the last report again while the next is on
+                // its way
+                if device.is_h7129() {
+                    let mut device = self.device_mut(&device.sku, &device.id).await;
+                    device.set_purifier_work_mode(0, work_mode as u8);
+                    device.set_purifier_work_mode(work_mode as u8, value as u8);
+                }
                 return Ok(());
             }
         }

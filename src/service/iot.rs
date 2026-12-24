@@ -1,5 +1,6 @@
 use crate::ble::{
     Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, LightModeReport, NotifyHumidifierMode,
+    NotifyPurifierNightlightEffect,
 };
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::{from_json, DeviceType};
@@ -733,6 +734,17 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         device.last_iot_mode_update = Some(Utc::now());
     }
 
+    if device.is_h7129() {
+        if let Some(pm25) = packet
+            .state
+            .sta
+            .as_ref()
+            .and_then(|sta| sta.get("rawPm25")?.as_u64())
+        {
+            device.pm25 = u32::try_from(pm25).ok();
+        }
+    }
+
     // An H1310/H1370 goes on answering onOff=1 after it is switched off, so
     // its light report decides instead
     let mut lights_on = None;
@@ -770,6 +782,31 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifyFanState(fan) => {
                     device.set_fan_state(fan);
                 }
+                GoveeBlePacket::NotifyPurifierWorkMode(report) => {
+                    device.set_purifier_work_mode(report.mode, report.param);
+                }
+                // The purifier owns `state.on`; only the brightness and the
+                // colour are the nightlight's
+                GoveeBlePacket::NotifyPurifierNightlight(report) => {
+                    let mut params = device.nightlight_state.unwrap_or_default();
+                    params.on = report.on != 0;
+                    params.brightness = report.brightness;
+                    device.set_nightlight_state(params);
+                    state.brightness = report.brightness;
+                    state_updated = true;
+                }
+                GoveeBlePacket::NotifyPurifierNightlightEffect(effect) => match effect {
+                    NotifyPurifierNightlightEffect::Color { r, g, b } => {
+                        state.color = DeviceColor { r, g, b };
+                        state_updated = true;
+                        device.set_active_scene(None);
+                    }
+                    NotifyPurifierNightlightEffect::Scene(number) => {
+                        let name = device.nightlight_scene_name(number);
+                        device.set_active_scene(name.as_deref());
+                    }
+                    NotifyPurifierNightlightEffect::Default => device.set_active_scene(None),
+                },
                 GoveeBlePacket::NotifyTankWater(tank) => {
                     device.set_tank_water(tank);
                 }
@@ -1266,6 +1303,31 @@ mod test {
         merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x31, 1, 3, 1]));
         let fan = device.fan_state.unwrap();
         assert_eq!((fan.on, fan.speed, fan.reverse), (true, 3, true));
+    }
+
+    /// Frames captured from an H7129
+    #[test]
+    fn a_purifier_reports_its_nightlight_and_pm25() {
+        let packet: Packet = serde_json::from_value(serde_json::json!({
+            "sku": "H7129",
+            "device": "AA:BB:CC:DD:EE:FF:00:13",
+            "cmd": "status",
+            "state": {"onOff": 1, "sta": {"rawPm25": 7}},
+            "op": {"command": [
+                data_encoding::BASE64.encode(&[
+                    0xaa, 0x1b, 0x01, 0x01, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa5,
+                ]),
+            ]}
+        }))
+        .unwrap();
+        let mut device = Device::new("H7129", "AA:BB:CC:DD:EE:FF:00:13");
+        merge_iot_packet(&mut device, "H7129", &packet);
+
+        assert_eq!(device.pm25, Some(7));
+        let state = device.device_state().unwrap();
+        assert!(state.on);
+        assert_eq!(state.light_on, Some(true));
+        assert_eq!(state.brightness, 20);
     }
 
     /// The frames are an H2800's: `aa 05 04 19 82` after "Neon City" was

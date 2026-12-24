@@ -1512,7 +1512,9 @@ async fn run_light_command(
     };
     let followup =
         (command.state != "OFF" && device.has_zone_light_entities()).then(|| (**device).clone());
-    let is_light = device.device_type() == DeviceType::Light;
+    // The H7129's nightlight has a power toggle of its own, so brightness
+    // does not have to stand in for it
+    let is_light = device.device_type() == DeviceType::Light || device.is_h7129();
 
     if command.state == "OFF" {
         // A group has a power switch of its own, and Govee takes no brightness
