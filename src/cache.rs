@@ -381,6 +381,27 @@ pub fn invalidate_key(topic: &str, key: &str) -> anyhow::Result<()> {
     CACHE.lock().invalidate(topic, key)
 }
 
+/// Notes that something holds for `key`, for the next runs of the bridge too.
+/// It lasts until the caches are purged, or a year goes by without anyone
+/// asking for it.
+pub fn remember(topic: &str, key: &str) {
+    const KEPT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+    if let Err(err) = CACHE.lock().set(topic, key, b"true", KEPT) {
+        log::warn!("Could not store {topic} for {key}: {err:#}");
+    }
+}
+
+/// Whether `remember` was called with this topic and key
+pub fn is_remembered(topic: &str, key: &str) -> bool {
+    match CACHE.lock().read(topic, key) {
+        Ok(data) => data.is_some(),
+        Err(err) => {
+            log::warn!("Could not read {topic} for {key}: {err:#}");
+            false
+        }
+    }
+}
+
 /// Marker error: when a cached future returns `Err(anyhow::Error::from(NoCacheError(_)))`,
 /// `cache_get` skips the negative-cache write entirely. Use for transient errors where
 /// the caller must be able to retry sooner than `negative_ttl` (e.g. 2FA verification

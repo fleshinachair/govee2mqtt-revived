@@ -56,46 +56,64 @@ pub const ZONE_LIGHT_POSITIONS: usize = 17;
 /// accept those commands and ignore them.
 const NO_IOT_CONTROL_ENV_VAR: &str = "GOVEE_NO_IOT_CONTROL";
 
-/// Some models take brightness as a percentage from the Platform API but report
-/// it on another scale, to both the Platform API and AWS IoT. Returns what such
-/// a model reports at 1% and at 100%.
-fn brightness_report_range(sku: &str) -> Option<(u32, u32)> {
-    match sku {
-        // wez/govee2mqtt#756: 1% reads as 20, 50% as 136, 100% as 254
-        "H6104" => Some((20, 254)),
-        // Reads 50% as 136 and 100% as 254, the same as the H6104. Found in
-        // lasswellt/govee-homeassistant (issue 307)
-        "H6054" => Some((20, 254)),
-        _ => None,
+/// How a lamp that does not report its brightness as a percentage does so, to
+/// both the Platform API and AWS IoT
+#[derive(Clone, Copy, Debug)]
+struct BrightnessScale {
+    /// What it reports at 1%
+    low: u32,
+    /// What it reports at 100%
+    high: u32,
+    /// Whether every lamp of the model does. Where some report a percentage
+    /// instead, the scale is only used for a lamp that has reported more than
+    /// 100.
+    every_lamp: bool,
+}
+
+impl BrightnessScale {
+    fn of_model(sku: &str) -> Option<Self> {
+        let (low, high, every_lamp) = match sku {
+            // wez/govee2mqtt#756: 1% reads as 20, 50% as 136, 100% as 254
+            "H6104" => (20, 254, true),
+            // One owner's reads the same as the H6104
+            // (lasswellt/govee-homeassistant, issue 307), another's as a
+            // percentage (fleshinachair/govee2mqtt-revived#73)
+            "H6054" => (20, 254, false),
+            // 70% reads as 179 and 15% as 40
+            // (fleshinachair/govee2mqtt-revived#79). Others report a
+            // percentage (teh-hippo/ha-govee-led-ble, issue 931)
+            "H6117" => (6, 254, false),
+            _ => return None,
+        };
+        Some(Self {
+            low,
+            high,
+            every_lamp,
+        })
+    }
+
+    /// Zero stays zero
+    fn percent(self, reported: u32) -> u8 {
+        if reported == 0 {
+            return 0;
+        }
+        let above = reported.clamp(self.low, self.high) - self.low;
+        let span = self.high - self.low;
+        (1 + (above * 99 + span / 2) / span) as u8
+    }
+
+    /// Zero stays zero
+    fn as_reported(self, percent: u8) -> u8 {
+        if percent == 0 {
+            return 0;
+        }
+        let above = u32::from(percent.min(100)) - 1;
+        (self.low + (above * (self.high - self.low) + 49) / 99) as u8
     }
 }
 
-/// A brightness reported by the Platform API or AWS IoT as the percentage that
-/// sets it. Zero stays zero.
-pub(crate) fn reported_brightness_percent(sku: &str, reported: u32) -> u8 {
-    match brightness_report_range(sku) {
-        Some((low, high)) if reported > 0 => {
-            let above = reported.clamp(low, high) - low;
-            let span = high - low;
-            (1 + (above * 99 + span / 2) / span) as u8
-        }
-        _ => reported as u8,
-    }
-}
-
-/// The number to send over AWS IoT for a brightness in percent. Unlike the
-/// Platform API, which takes a percentage from every model, AWS IoT takes the
-/// scale that the model reports: an H6054 that was sent 100 reported 100, which
-/// is 35% (fleshinachair/govee2mqtt-revived#73). Zero stays zero.
-pub(crate) fn iot_brightness_to_send(sku: &str, percent: u8) -> u8 {
-    match brightness_report_range(sku) {
-        Some((low, high)) if percent > 0 => {
-            let above = u32::from(percent.min(100)) - 1;
-            (low + (above * (high - low) + 49) / 99) as u8
-        }
-        _ => percent,
-    }
-}
+/// Where `cache::remember` keeps the lamps that reported more than 100
+const BRIGHTNESS_SCALE_TOPIC: &str = "brightness-scale";
 
 fn is_listed_device(list: &str, sku: &str, id: &str) -> bool {
     let id = id.replace(':', "");
@@ -323,6 +341,10 @@ pub struct Device {
 
     pub http_device_state: Option<HttpDeviceState>,
     pub last_http_device_state_update: Option<DateTime<Utc>>,
+
+    /// Whether this lamp has reported a brightness of more than 100, for a
+    /// model whose lamps differ. None until its first report.
+    reported_over_100: Option<bool>,
 
     /// A control request the Platform API accepted that its state endpoint
     /// may not show yet (see `apply_platform_control`)
@@ -1461,7 +1483,71 @@ impl Device {
         }
     }
 
+    fn brightness_scale(&self) -> Option<BrightnessScale> {
+        BrightnessScale::of_model(&self.sku)
+            .filter(|scale| scale.every_lamp || self.reported_over_100 == Some(true))
+    }
+
+    /// Takes note of a brightness as the lamp reported it, which may tell on
+    /// which scale it does. Call this before converting it.
+    pub(crate) fn note_reported_brightness(&mut self, reported: u32) {
+        let lamps_differ =
+            BrightnessScale::of_model(&self.sku).is_some_and(|scale| !scale.every_lamp);
+        if !lamps_differ || self.reported_over_100 == Some(true) {
+            return;
+        }
+        if reported > 100 {
+            log::info!(
+                "{self} reported a brightness of {reported}, so it is not a percentage. \
+                 It is converted from now on"
+            );
+            self.reported_over_100 = Some(true);
+            crate::cache::remember(BRIGHTNESS_SCALE_TOPIC, &self.id);
+        } else if self.reported_over_100.is_none() {
+            self.reported_over_100 = Some(crate::cache::is_remembered(
+                BRIGHTNESS_SCALE_TOPIC,
+                &self.id,
+            ));
+        }
+    }
+
+    /// A brightness reported by the Platform API or AWS IoT as the percentage
+    /// that sets it
+    pub(crate) fn reported_brightness_percent(&self, reported: u32) -> u8 {
+        match self.brightness_scale() {
+            Some(scale) => scale.percent(reported),
+            None => reported as u8,
+        }
+    }
+
+    /// The number to send over AWS IoT for a brightness in percent. The
+    /// Platform API takes a percentage from every lamp; over AWS IoT, a lamp is
+    /// taken to use the scale it reports.
+    pub(crate) fn iot_brightness_to_send(&self, percent: u8) -> u8 {
+        match self.brightness_scale() {
+            Some(scale) => scale.as_reported(percent),
+            None => percent,
+        }
+    }
+
+    /// Whether to set the brightness through the Platform API although AWS IoT
+    /// could be used. It takes a percentage from every lamp, and nobody has
+    /// confirmed what a lamp with a scale of its own takes over AWS IoT. That
+    /// goes for every H6054, as one that has only been dim since the bridge
+    /// first saw it can't be told apart.
+    pub(crate) fn prefers_platform_brightness(&self) -> bool {
+        self.sku == "H6054" || self.brightness_scale().is_some()
+    }
+
     pub fn set_http_device_state(&mut self, mut state: HttpDeviceState) {
+        if let Some(reported) = state
+            .capabilities
+            .iter()
+            .find(|cap| cap.instance == "brightness")
+            .and_then(|cap| cap.state.pointer("/value")?.as_u64())
+        {
+            self.note_reported_brightness(reported.try_into().unwrap_or(u32::MAX));
+        }
         if let Some(pending) = self.pending_platform_control.clone() {
             let fresh = Utc::now()
                 .signed_duration_since(pending.issued)
@@ -1635,7 +1721,7 @@ impl Device {
                         };
                     }
                     "brightness" => {
-                        brightness = reported_brightness_percent(&self.sku, value.value);
+                        brightness = self.reported_brightness_percent(value.value);
                     }
                     "colorTemperatureK" => {
                         kelvin = value.value;
@@ -2691,37 +2777,91 @@ mod test {
         );
     }
 
+    /// fleshinachair/govee2mqtt-revived#73: this one reports 100 at 100%
     #[test]
-    fn h6054_brightness_is_mapped_like_the_h6104() {
-        // Set 50 reads back 136 and set 100 reads back 254
-        assert_eq!(reported_brightness_percent("H6054", 136), 50);
-        assert_eq!(reported_brightness_percent("H6054", 254), 100);
-        assert_eq!(reported_brightness_percent("H6054", 0), 0);
-        // Other models are left alone
-        assert_eq!(reported_brightness_percent("H6072", 50), 50);
+    fn an_h6054_that_reports_a_percentage_is_left_alone() {
+        let mut lamp = Device::new("H6054", "AA:BB:CC:DD:EE:FF:60:54");
+        for percent in [100, 75, 50, 30, 20, 1, 0] {
+            lamp.note_reported_brightness(percent);
+            assert_eq!(
+                u32::from(lamp.reported_brightness_percent(percent)),
+                percent
+            );
+            assert_eq!(
+                u32::from(lamp.iot_brightness_to_send(percent as u8)),
+                percent
+            );
+        }
+        assert!(lamp.prefers_platform_brightness());
     }
 
-    /// fleshinachair/govee2mqtt-revived#73: 100 was sent and read back as 35%,
-    /// so that a scene saved from it went to 35, then 7, then 1
+    /// lasswellt/govee-homeassistant, issue 307: this one reports 254 at 100%
     #[test]
-    fn h6054_brightness_goes_over_iot_on_the_scale_it_reports() {
-        assert_eq!(reported_brightness_percent("H6054", 100), 35);
-        assert_eq!(reported_brightness_percent("H6054", 35), 7);
-
-        assert_eq!(iot_brightness_to_send("H6054", 100), 254);
-        assert_eq!(iot_brightness_to_send("H6054", 50), 136);
-        assert_eq!(iot_brightness_to_send("H6054", 1), 20);
-        assert_eq!(iot_brightness_to_send("H6054", 0), 0);
-        assert_eq!(iot_brightness_to_send("H6054", 255), 254);
-        for percent in 1..=100 {
-            let sent = iot_brightness_to_send("H6054", percent);
-            assert_eq!(reported_brightness_percent("H6054", sent.into()), percent);
+    fn an_h6054_that_has_reported_over_100_is_converted() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:55";
+        let mut lamp = Device::new("H6054", ID);
+        lamp.note_reported_brightness(254);
+        for (reported, percent) in [(254, 100), (136, 50), (89, 30), (20, 1), (0, 0)] {
+            lamp.note_reported_brightness(reported);
+            assert_eq!(lamp.reported_brightness_percent(reported), percent);
         }
+        for percent in 0..=100 {
+            let sent = lamp.iot_brightness_to_send(percent);
+            assert_eq!(lamp.reported_brightness_percent(sent.into()), percent);
+        }
+        assert_eq!(lamp.iot_brightness_to_send(255), 254);
+        assert!(lamp.prefers_platform_brightness());
 
-        // Other models go on taking a percentage
+        // It is still known after a restart, when it first reports 30%
+        let mut lamp = Device::new("H6054", ID);
+        lamp.note_reported_brightness(89);
+        assert_eq!(lamp.reported_brightness_percent(89), 30);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#79, with the reporter's readings
+    #[test]
+    fn h6117_brightness_is_converted_once_it_has_reported_over_100() {
+        let state = |value: u32| -> HttpDeviceState {
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6117",
+                "device": "AA:BB:CC:DD:EE:FF:61:17",
+                "capabilities": [{
+                    "type": "devices.capabilities.range",
+                    "instance": "brightness",
+                    "state": {"value": value}
+                }]
+            }))
+            .unwrap()
+        };
+        let mut strip = Device::new("H6117", "AA:BB:CC:DD:EE:FF:61:17");
+        let mut shown = |value| {
+            strip.set_http_device_state(state(value));
+            strip.compute_http_device_state().unwrap().brightness
+        };
+        assert_eq!(shown(179), 70);
+        assert_eq!(shown(40), 15);
+        assert_eq!(shown(254), 100);
+        assert_eq!(shown(6), 1);
+        assert_eq!(shown(0), 0);
+        assert!(strip.prefers_platform_brightness());
+
+        // Another one, which reports a percentage, goes on as before
+        let mut strip = Device::new("H6117", "AA:BB:CC:DD:EE:FF:61:18");
+        strip.set_http_device_state(state(40));
+        assert_eq!(strip.compute_http_device_state().unwrap().brightness, 40);
+        assert_eq!(strip.iot_brightness_to_send(40), 40);
+        assert!(!strip.prefers_platform_brightness());
+    }
+
+    #[test]
+    fn other_models_take_and_report_a_percentage() {
+        let mut lamp = Device::new("H6072", "AA:BB:CC:DD:EE:FF:60:72");
+        lamp.note_reported_brightness(101);
         for percent in [0, 1, 50, 100] {
-            assert_eq!(iot_brightness_to_send("H6072", percent), percent);
+            assert_eq!(lamp.reported_brightness_percent(percent.into()), percent);
+            assert_eq!(lamp.iot_brightness_to_send(percent), percent);
         }
+        assert!(!lamp.prefers_platform_brightness());
     }
 
     /// wez/govee2mqtt#756, with the reporter's readings

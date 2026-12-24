@@ -14,7 +14,7 @@ use crate::platform_api::{
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_login::AccountLogin;
 use crate::service::coordinator::Coordinator;
-use crate::service::device::{iot_brightness_to_send, lan_scenes_wanted, Device, GroupLight};
+use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
 use crate::service::hass::{topic_safe_id, HassClient};
 use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
@@ -1126,11 +1126,14 @@ impl State {
             return Ok(());
         }
 
-        if device.iot_api_supported() {
+        let through_platform = device.prefers_platform_brightness()
+            && device.http_device_info.is_some()
+            && self.get_platform_client().await.is_some();
+        if device.iot_api_supported() && !through_platform {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} brightness");
-                    let value = iot_brightness_to_send(&device.sku, percent);
+                    let value = device.iot_brightness_to_send(percent);
                     iot.set_brightness(&info.entry, value).await?;
                     return Ok(());
                 }
@@ -6803,6 +6806,82 @@ mod tests {
             .await
             .expect("the new batch is sent");
         assert!(state.pending_segments.lock().await.is_empty());
+    }
+
+    /// revived#73: owners of the H6054 disagree on its scale, and only the
+    /// Platform API takes a percentage from all of them. What goes over AWS IoT
+    /// fails here, as the test client has no connection.
+    #[tokio::test]
+    async fn h6054_brightness_goes_through_the_platform_api() {
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        // Never dropped: destroying a mosquitto client hangs on Windows builds.
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        let client = mosquitto_rs::Client::with_id("g2m-h6054-brightness-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        connected.store(true, std::sync::atomic::Ordering::Relaxed);
+        state.set_iot_client(iot).await;
+
+        let set_brightness = |sku: &'static str, id: &'static str| {
+            let state = state.clone();
+            async move {
+                {
+                    let mut lamp = state.device_mut(sku, id).await;
+                    lamp.set_undoc_device_info(test_undoc_entry(sku, id), None);
+                    lamp.set_http_device_info(
+                        serde_json::from_value(serde_json::json!({
+                            "sku": sku,
+                            "device": id,
+                            "deviceName": "Lamp",
+                            "type": "devices.types.light",
+                            "capabilities": [{
+                                "type": "devices.capabilities.range",
+                                "instance": "brightness",
+                                "parameters": {
+                                    "dataType": "INTEGER",
+                                    "unit": "unit.percent",
+                                    "range": {"min": 1, "max": 100, "precision": 1}
+                                }
+                            }]
+                        }))
+                        .unwrap(),
+                    );
+                }
+                let lamp = state.device_by_id(id).await.unwrap();
+                state.device_set_brightness(&lamp, 70).await
+            }
+        };
+        let sent = || async {
+            let mut requests = captured.lock().await;
+            requests
+                .drain(..)
+                .map(|request| request["payload"]["capability"]["value"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        const H6054: &str = "AA:BB:CC:DD:EE:FF:60:56";
+        const H6117: &str = "AA:BB:CC:DD:EE:FF:61:19";
+
+        // Without an API key there is only AWS IoT
+        assert!(set_brightness("H6054", H6054).await.is_err());
+
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+        set_brightness("H6054", H6054).await.unwrap();
+        assert_eq!(sent().await, vec![serde_json::json!(70)]);
+
+        // An H6117 only once it has shown to use a scale of its own
+        assert!(set_brightness("H6117", H6117).await.is_err());
+        assert!(sent().await.is_empty());
+        state
+            .device_mut("H6117", H6117)
+            .await
+            .note_reported_brightness(179);
+        set_brightness("H6117", H6117).await.unwrap();
+        assert_eq!(sent().await, vec![serde_json::json!(70)]);
     }
 
     /// revived#70: what a lamp missed is not sent again once it has been given

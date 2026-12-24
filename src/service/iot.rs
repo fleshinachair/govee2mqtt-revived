@@ -3,7 +3,7 @@ use crate::ble::{
 };
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::{from_json, DeviceType};
-use crate::service::device::{reported_brightness_percent, Device, SOLID_COLOUR_MODE};
+use crate::service::device::{Device, SOLID_COLOUR_MODE};
 use crate::service::segment_resend::MissedSegments;
 use crate::service::state::StateHandle;
 use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
@@ -110,7 +110,7 @@ impl IotClient {
         Ok(())
     }
 
-    /// `value` is a percentage for most models, see `iot_brightness_to_send`
+    /// `value` is a percentage for most models, see `Device::iot_brightness_to_send`
     pub async fn set_brightness(&self, device: &DeviceEntry, value: u8) -> anyhow::Result<()> {
         log::trace!("set_brightness for {} to {value}", device.device);
         let device_topic = device.device_topic()?;
@@ -713,7 +713,8 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     if let Some(v) = packet.state.brightness {
         // Converted here, as the cache can also be seeded from a state that
         // is already a percentage
-        state.brightness = reported_brightness_percent(sku, v.into());
+        device.note_reported_brightness(v.into());
+        state.brightness = device.reported_brightness_percent(v.into());
         state.on = v != 0;
         state_updated = true;
     }
