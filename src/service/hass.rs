@@ -1927,6 +1927,10 @@ async fn mqtt_switch_command(
     } else if let Some(client) = state.get_platform_client().await {
         if let Some(http_dev) = &device.http_device_info {
             client.set_toggle_state(http_dev, &instance, on).await?;
+            state
+                .device_mut(&device.sku, &device.id)
+                .await
+                .assume_ceiling_fan_toggle(&instance, on);
             publish_assumed_toggle_state(&state, &device, &instance, on).await?;
         } else {
             anyhow::bail!("No platform state available to set {id} {instance} to {on}");

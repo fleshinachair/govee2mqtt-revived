@@ -1347,6 +1347,9 @@ impl State {
                 self.device_mut(&device.sku, &device.id)
                     .await
                     .set_floor_lamp_toggle(instance, on);
+                self.device_mut(&device.sku, &device.id)
+                    .await
+                    .assume_ceiling_fan_toggle(instance, on);
                 if let Some(zone) = crate::ble::ZoneToggle::from_instance(instance) {
                     // Clear any stale LAN/IoT cached state so Platform API's
                     // own `http_device_state` remains authoritative instead of

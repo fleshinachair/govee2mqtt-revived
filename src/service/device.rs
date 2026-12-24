@@ -831,6 +831,29 @@ impl Device {
         self.last_ceiling_fan_poll.replace(Utc::now());
     }
 
+    /// Assumes what a ceiling fan was just told to do, so that the value of
+    /// its last report is not published again while the next is on its way
+    pub fn assume_ceiling_fan_toggle(&mut self, instance: &str, on: bool) {
+        if !self.is_ceiling_fan() {
+            return;
+        }
+        match instance {
+            "mainLightToggle" => self.set_element_toggle(0, on),
+            "backgroundLightToggle" => self.set_element_toggle(1, on),
+            "fanToggle" => {
+                if let Some(fan) = self.fan_state.as_mut() {
+                    fan.on = on;
+                }
+            }
+            "reverseAirflowToggle" => {
+                if let Some(fan) = self.fan_state.as_mut() {
+                    fan.reverse = on;
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn set_element_state(&mut self, params: NotifyElementState) {
         self.element_state.replace(params);
     }
@@ -3147,6 +3170,19 @@ mod test {
         device.set_last_ceiling_fan_poll();
         assert!(!device.ceiling_fan_poll_due());
         assert!(!Device::new("H6072", "AA:BB").ceiling_fan_poll_due());
+    }
+
+    #[test]
+    fn a_ceiling_fan_toggle_is_assumed_until_the_next_report() {
+        let mut device = Device::new("H1310", "AA:BB:CC:DD:EE:FF:00:12");
+        device.set_fan_state(NotifyFanState::default());
+        device.set_element_state(Default::default());
+
+        device.assume_ceiling_fan_toggle("fanToggle", true);
+        device.assume_ceiling_fan_toggle("backgroundLightToggle", true);
+        assert!(device.fan_state.unwrap().on);
+        assert!(device.element_state.unwrap().background);
+        assert!(!device.element_state.unwrap().main);
     }
 
     #[test]
