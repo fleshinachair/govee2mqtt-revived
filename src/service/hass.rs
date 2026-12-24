@@ -1,15 +1,16 @@
 use crate::hass_mqtt::climate::mqtt_set_temperature;
 use crate::hass_mqtt::command_routes::{
-    device_id_segment, CommandTopic, AUTO_STOP_ROUTE, EFFECT_SPEED_COMMAND_ROUTE,
-    ENERGY_COUNTER_ROUTE, FAN_COMMAND_ROUTE, FAN_SET_PERCENTAGE_ROUTE, HUMIDIFIER_SET_MODE_ROUTE,
-    HUMIDIFIER_SET_TARGET_ROUTE, LAMP_PART_COMMAND_ROUTE, LIGHT_COMMAND_ROUTE,
-    LIGHT_SEGMENT_COMMAND_ROUTE, LIGHT_ZONE_COMMAND_ROUTE, MUSIC_SENSITIVITY_CLEAR_ROUTE,
-    MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE, ONECLICK_ROUTE, ONETAP_ADJUST_ROUTE,
-    PURGE_CACHES_ROUTE, REQUEST_PLATFORM_DATA_ROUTE, RIPPLE_FLOW_RATE_ROUTE, SCENE_NEXT_ROUTE,
-    SCENE_PREV_ROUTE, SET_BRIGHTNESS_PREF_ROUTE, SET_GROUP_WHITE_ROUTE, SET_HDMI_SOURCE_ROUTE,
-    SET_MODE_SCENE_ROUTE, SET_MOTION_DISTANCE_ROUTE, SET_MOTION_TIMEOUT_ROUTE,
-    SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE, SET_POWER_MEMORY_ROUTE, SET_SCREEN_SYNC_ROUTE,
-    SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE, VIBRANT_COLOR_COMMAND_ROUTE,
+    device_id_segment, is_segment_command, CommandTopic, AUTO_STOP_ROUTE,
+    EFFECT_SPEED_COMMAND_ROUTE, ENERGY_COUNTER_ROUTE, FAN_COMMAND_ROUTE, FAN_SET_PERCENTAGE_ROUTE,
+    HUMIDIFIER_SET_MODE_ROUTE, HUMIDIFIER_SET_TARGET_ROUTE, LAMP_PART_COMMAND_ROUTE,
+    LIGHT_COMMAND_ROUTE, LIGHT_SEGMENT_COMMAND_ROUTE, LIGHT_ZONE_COMMAND_ROUTE,
+    MUSIC_SENSITIVITY_CLEAR_ROUTE, MUSIC_SENSITIVITY_COMMAND_ROUTE, NUMBER_COMMAND_ROUTE,
+    ONECLICK_ROUTE, ONETAP_ADJUST_ROUTE, PURGE_CACHES_ROUTE, REQUEST_PLATFORM_DATA_ROUTE,
+    RIPPLE_FLOW_RATE_ROUTE, SCENE_NEXT_ROUTE, SCENE_PREV_ROUTE, SET_BRIGHTNESS_PREF_ROUTE,
+    SET_GROUP_WHITE_ROUTE, SET_HDMI_SOURCE_ROUTE, SET_MODE_SCENE_ROUTE, SET_MOTION_DISTANCE_ROUTE,
+    SET_MOTION_TIMEOUT_ROUTE, SET_MUSIC_PALETTE_ROUTE, SET_PIXELS_ROUTE, SET_POWER_MEMORY_ROUTE,
+    SET_SCREEN_SYNC_ROUTE, SET_TEMPERATURE_ROUTE, SET_WORK_MODE_ROUTE, SWITCH_COMMAND_ROUTE,
+    VIBRANT_COLOR_COMMAND_ROUTE,
 };
 use crate::hass_mqtt::enumerator::{
     enumerate_all_entites, enumerate_entities_for_device, enumerate_entities_for_devices,
@@ -214,6 +215,7 @@ impl MqttDispatchQueues {
             tokio::spawn(task);
             return;
         };
+        let task = after_earlier_segments(topic, state, task);
 
         let sender = self
             .by_device
@@ -244,6 +246,26 @@ impl MqttDispatchQueues {
             }
         }
     }
+}
+
+/// A command for a segment is done once it has joined a batch, before that is
+/// sent (see `State::batch_segment`). Any other command for the device waits
+/// for the batch, or switching a lamp off could be followed by a colour that
+/// lights it up again.
+fn after_earlier_segments(
+    topic: &str,
+    state: &StateHandle,
+    task: MqttDispatchTask,
+) -> MqttDispatchTask {
+    let label = match mqtt_device_dispatch_label(topic) {
+        Some(label) if !is_segment_command(topic) => label.to_string(),
+        _ => return task,
+    };
+    let state = state.clone();
+    Box::pin(async move {
+        state.segments_sent(&label).await;
+        task.await;
+    })
 }
 
 struct MqttDispatchRequest {
@@ -1720,34 +1742,38 @@ async fn mqtt_light_segment_command(
         wake_segment(&state, &id, segment).await?;
     }
 
-    // For most lights a colour waits a moment for the other segments of the
-    // light, so that they can share a request. That wait has
-    // to come before the device's turn to be controlled, which one command at a
-    // time would hold up the rest.
-    let named_color = command.color.as_ref().map(|c| (c.r, c.g, c.b));
+    // For most lights a colour or a brightness waits a moment for the other
+    // segments of the light, so that they can share a request
+    let mut named_color = command.color.as_ref().map(|c| (c.r, c.g, c.b));
     if let Some(device) = state.resolve_device(&id).await {
         // A lamp whose app switches a segment off with black is switched off,
         // and a black one on, the same way
         let wants_on = command.state != "OFF";
+        if wants_on && named_color.is_none() && device.reports_segment_colors_as_state() {
+            // An earlier command may be about to give the segment a colour, or
+            // to make it black
+            named_color = state
+                .waiting_segment_rgb(&device.id, segment)
+                .await
+                .map(|rgb| {
+                    if rgb == (0, 0, 0) {
+                        (255, 255, 255)
+                    } else {
+                        rgb
+                    }
+                });
+        }
         let rgb = device.segment_color_to_send(segment, wants_on, named_color);
-        // Brightness alone goes the same way for a lamp that reports its
-        // segments, so that it is compared with the report too
-        let is_brightness_alone = rgb.is_none()
-            && wants_on
-            && command.brightness.is_some()
-            && device.reports_segment_colors_as_state();
-        if (rgb.is_some() || is_brightness_alone) && device.batches_segments() {
+        let sets_brightness = wants_on && command.brightness.is_some();
+        if (rgb.is_some() || sets_brightness) && device.batches_segments() {
             log::info!("Command for {device} segment {segment}: {payload}");
-            return state
-                .batch_segment(
-                    &device.id,
-                    SegmentWish {
-                        segment,
-                        rgb,
-                        brightness: command.brightness,
-                    },
-                )
-                .await;
+            let wish = SegmentWish {
+                segment,
+                rgb,
+                brightness: command.brightness,
+            };
+            state.batch_segment(&device.id, wish).await;
+            return Ok(());
         }
     }
 
@@ -2504,6 +2530,100 @@ mod tests {
         command(1, OFF).await.unwrap();
         command(13, OFF).await.unwrap();
         assert_eq!(sent().await, colour(&[13], (0, 0, 0)));
+
+        // On right after Off, which has not been sent yet, and after a colour
+        command(12, OFF).await.unwrap();
+        command(12, ON).await.unwrap();
+        assert_eq!(sent().await, colour(&[12], (255, 255, 255)));
+        command(13, r#"{"state":"ON","color":{"r":215,"g":150,"b":255}}"#)
+            .await
+            .unwrap();
+        command(13, ON).await.unwrap();
+        assert_eq!(sent().await, colour(&[13], (215, 150, 255)));
+    }
+
+    /// fleshinachair/govee2mqtt-revived#51: Home Assistant sends one command
+    /// for each segment, and the commands of a device are carried out one
+    /// after another. They still share a request, and what comes after them
+    /// waits until it has been sent.
+    #[tokio::test]
+    async fn queued_segment_commands_share_a_request() {
+        use crate::ble::{encode_segment_brightness, encode_segment_rgb, SegmentRgbLayout};
+        const ID: &str = "H6:07:9S:EG:ME:NT:00:02";
+
+        let (state, sock) = light_with_loopback_lan("H6079", ID).await;
+        state
+            .device_mut("H6079", ID)
+            .await
+            .set_lan_device_status(crate::lan_api::DeviceStatus {
+                on: true,
+                brightness: 100,
+                ..Default::default()
+            });
+        let scheduler = start_mqtt_dispatch_scheduler(state.clone());
+        let send = |topic: String, task: MqttDispatchTask| {
+            assert!(scheduler.send(MqttDispatchRequest { topic, task }).is_ok());
+        };
+
+        for segment in 0..14 {
+            let state = state.clone();
+            send(
+                format!("gv2mqtt/light/{ID}/command/{segment}"),
+                Box::pin(async move {
+                    mqtt_light_segment_command(
+                        Payload(
+                            r#"{"state":"ON","color":{"r":255,"g":0,"b":0},"brightness":40}"#
+                                .to_string(),
+                        ),
+                        Params(IdAndSeg {
+                            id: ID.to_string(),
+                            segment: segment.to_string(),
+                        }),
+                        State(state),
+                    )
+                    .await
+                    .expect("the segment command is taken");
+                }),
+            );
+        }
+        let (next_tx, next_rx) = tokio::sync::oneshot::channel();
+        send(
+            format!("gv2mqtt/light/{ID}/command"),
+            Box::pin(async move {
+                let _ = next_tx.send(());
+            }),
+        );
+        tokio::time::timeout(Duration::from_secs(5), next_rx)
+            .await
+            .expect("the next command is not held up")
+            .expect("the next command runs");
+
+        // By then both requests have arrived, and nothing else has
+        let all: Vec<u32> = (0..14).collect();
+        for expected in [
+            encode_segment_brightness(&all, 40).unwrap().base64(),
+            encode_segment_rgb(SegmentRgbLayout::Rgbic, &all, 255, 0, 0)
+                .unwrap()
+                .base64(),
+        ] {
+            let mut buf = [0u8; 1500];
+            let len = tokio::time::timeout(Duration::from_millis(200), sock.recv(&mut buf))
+                .await
+                .expect("sent before the next command")
+                .expect("recv");
+            let message: serde_json::Value = serde_json::from_slice(&buf[..len]).unwrap();
+            assert_eq!(
+                message["msg"]["data"]["command"],
+                serde_json::json!(expected)
+            );
+        }
+        let mut buf = [0u8; 1500];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), sock.recv(&mut buf))
+                .await
+                .is_err(),
+            "one request for the brightness and one for the colour"
+        );
     }
 
     #[test]

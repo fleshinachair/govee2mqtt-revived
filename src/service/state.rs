@@ -20,7 +20,7 @@ use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
 use crate::service::poll_backoff::PollBackoff;
 use crate::service::segment_batch::{
-    plan_requests, requests_for, SegmentRequest, SegmentSetting, SegmentWish,
+    plan_requests, requests_for, Rgb, SegmentRequest, SegmentSetting, SegmentWish,
 };
 use crate::service::segment_resend::MissedSegments;
 use crate::temperature::{TemperatureScale, TemperatureValue};
@@ -63,11 +63,13 @@ pub struct SceneCatalogEntry {
 /// a whole light a few milliseconds apart.
 const SEGMENT_BATCH_WINDOW: Duration = Duration::from_millis(150);
 
-/// A segment command waiting to be sent, and where to tell its sender how it
-/// went
-struct PendingSegment {
-    wish: SegmentWish,
-    done: tokio::sync::oneshot::Sender<Result<(), String>>,
+/// The segment commands of one device that wait to be sent
+struct PendingSegments {
+    wishes: Vec<SegmentWish>,
+    /// Those that are being sent right now
+    sending: Vec<SegmentWish>,
+    /// Closes once these, and any that join them, have been sent
+    sent: tokio::sync::watch::Receiver<()>,
 }
 
 /// How a batch of segment commands gets to a light
@@ -178,7 +180,7 @@ pub struct State {
     extra_scene_models: Vec<String>,
     /// Their scenes, by model
     borrowed_scenes: Mutex<HashMap<String, BorrowedScenes>>,
-    pending_segments: Mutex<HashMap<String, Vec<PendingSegment>>>,
+    pending_segments: Mutex<HashMap<String, PendingSegments>>,
     /// Who was asked for a status when the IoT connection last dropped. Held
     /// only for a moment at a time, never across an await.
     iot_drops: std::sync::Mutex<IotDrops>,
@@ -2034,108 +2036,131 @@ impl State {
         }
     }
 
-    /// Sets one segment's colour (and brightness, if given), together with the
-    /// other segment commands for the same device that arrive within a moment. Returns when they have been sent, with the
-    /// error for this segment if its request failed.
-    pub async fn batch_segment(
-        self: &Arc<Self>,
-        device_id: &str,
-        wish: SegmentWish,
-    ) -> anyhow::Result<()> {
-        let (done, outcome) = tokio::sync::oneshot::channel();
-        let first = {
-            let mut pending = self.pending_segments.lock().await;
-            let waiting = pending.entry(device_id.to_string()).or_default();
-            waiting.push(PendingSegment { wish, done });
-            waiting.len() == 1
-        };
-        if first {
-            // Its own task, so that the batch is still sent if the command
-            // that started it is dropped
-            let state = self.clone();
-            let id = device_id.to_string();
-            tokio::spawn(async move {
-                sleep(SEGMENT_BATCH_WINDOW).await;
-                state.send_pending_segments(&id).await;
-            });
+    /// Sets one segment's colour, brightness or both, together with the other
+    /// segment commands for the same device that arrive within a moment.
+    ///
+    /// Returns before they are sent. The commands of a device are carried out
+    /// one after another, so waiting here would keep the next one from joining.
+    /// What must not overtake them waits for `segments_sent`.
+    pub async fn batch_segment(self: &Arc<Self>, device_id: &str, wish: SegmentWish) {
+        let mut pending = self.pending_segments.lock().await;
+        if let Some(waiting) = pending.get_mut(device_id) {
+            // An error means that the task below is gone, as after a panic
+            if waiting.sent.has_changed().is_ok() {
+                waiting.wishes.push(wish);
+                return;
+            }
         }
-        match outcome.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(message)) => Err(anyhow::anyhow!(message)),
-            Err(_) => Err(anyhow::anyhow!("the segment command was dropped")),
+        let (sending, sent) = tokio::sync::watch::channel(());
+        pending.insert(
+            device_id.to_string(),
+            PendingSegments {
+                wishes: vec![wish],
+                sending: vec![],
+                sent,
+            },
+        );
+        let state = self.clone();
+        let id = device_id.to_string();
+        tokio::spawn(async move {
+            state.send_pending_segments(&id).await;
+            drop(sending);
+        });
+    }
+
+    /// The colour that a segment is about to get, if a command for it is still
+    /// on its way
+    pub async fn waiting_segment_rgb(&self, device_id: &str, segment: u32) -> Option<Rgb> {
+        let pending = self.pending_segments.lock().await;
+        let pending = pending.get(device_id)?;
+        pending
+            .sending
+            .iter()
+            .chain(&pending.wishes)
+            .filter(|wish| wish.segment == segment)
+            .filter_map(|wish| wish.rgb)
+            .next_back()
+    }
+
+    /// Waits until the segment commands that were given for a device so far
+    /// have been sent
+    pub async fn segments_sent(self: &Arc<Self>, label: &str) {
+        if self.pending_segments.lock().await.is_empty() {
+            return;
+        }
+        let Some(device) = self.resolve_device(label).await else {
+            return;
+        };
+        let sent = self
+            .pending_segments
+            .lock()
+            .await
+            .get(&device.id)
+            .map(|pending| pending.sent.clone());
+        if let Some(mut sent) = sent {
+            // Nothing is ever sent through it, so this ends when it closes
+            let _ = sent.changed().await;
         }
     }
 
     async fn send_pending_segments(self: &Arc<Self>, device_id: &str) {
-        let batch = self
-            .pending_segments
-            .lock()
-            .await
-            .remove(device_id)
-            .unwrap_or_default();
-        let wishes: Vec<SegmentWish> = batch.iter().map(|pending| pending.wish).collect();
-        let failed = self.send_segment_wishes(device_id, &wishes).await;
-        for pending in batch {
-            let outcome = match failed.get(&pending.wish.segment) {
-                Some(message) => Err(message.clone()),
-                None => Ok(()),
+        loop {
+            sleep(SEGMENT_BATCH_WINDOW).await;
+            let wishes = match self.pending_segments.lock().await.get_mut(device_id) {
+                Some(pending) => {
+                    pending.sending = std::mem::take(&mut pending.wishes);
+                    pending.sending.clone()
+                }
+                None => return,
             };
-            // The sender may have gone away; the segments were sent anyway
-            let _ = pending.done.send(outcome);
+            if let Err(err) = self.send_segment_wishes(device_id, &wishes).await {
+                log::error!("While setting segments of {device_id}: {err:#}");
+            }
+
+            // More may have arrived while those were being sent
+            let mut pending = self.pending_segments.lock().await;
+            match pending.get_mut(device_id) {
+                Some(more) if !more.wishes.is_empty() => more.sending.clear(),
+                _ => {
+                    pending.remove(device_id);
+                    return;
+                }
+            }
         }
     }
 
-    /// Sends `wishes` in as few requests as possible. Returns the error for
-    /// each segment whose request failed.
+    /// Sends `wishes` in as few requests as possible. A request that fails is
+    /// logged and does not keep the others from being sent.
     async fn send_segment_wishes(
         self: &Arc<Self>,
         device_id: &str,
         wishes: &[SegmentWish],
-    ) -> HashMap<u32, String> {
-        let mut failed: HashMap<u32, String> = HashMap::new();
-        let fail_all = |failed: &mut HashMap<u32, String>, message: String| {
-            for wish in wishes {
-                failed.insert(wish.segment, message.clone());
-            }
-        };
-
-        let device = match self
+    ) -> anyhow::Result<()> {
+        let device = self
             .resolve_device_for_control_without_poll(device_id)
-            .await
-        {
-            Ok(device) => device,
-            Err(err) => {
-                fail_all(&mut failed, format!("{err:#}"));
-                return failed;
-            }
-        };
+            .await?;
         let client = self.get_platform_client().await;
         let segments: Vec<u32> = wishes.iter().map(|wish| wish.segment).collect();
-        let Some(route) = SegmentRoute::choose(&device, client.as_ref(), &segments, false) else {
-            fail_all(
-                &mut failed,
-                format!("Unable to control the segments of {device}"),
-            );
-            return failed;
-        };
+        let route = SegmentRoute::choose(&device, client.as_ref(), &segments, false)
+            .ok_or_else(|| anyhow::anyhow!("Unable to control the segments of {device}"))?;
 
         let (colour_limit, brightness_limit) = route.limits();
         let requests = plan_requests(wishes, colour_limit, brightness_limit);
         self.send_segment_requests(&device, route, &requests, true)
-            .await
+            .await;
+        Ok(())
     }
 
-    /// Returns the error for each segment whose request failed. If
-    /// `is_checked`, a segment command that the lamp turns out to have missed
-    /// is sent once more, for a lamp that reports its segments.
+    /// Errors are logged. If `is_checked`, a segment command that the lamp
+    /// turns out to have missed is sent once more, for a lamp that reports its
+    /// segments.
     async fn send_segment_requests(
         self: &Arc<Self>,
         device: &Coordinator,
         route: SegmentRoute<'_>,
         requests: &[SegmentRequest],
         is_checked: bool,
-    ) -> HashMap<u32, String> {
-        let mut failed: HashMap<u32, String> = HashMap::new();
+    ) {
         let mut sent_any = false;
         let mut recoloured = false;
         for request in requests {
@@ -2166,9 +2191,6 @@ impl State {
                         "Unable to set {device} segments {:?}: {err:#}",
                         request.segments()
                     );
-                    for segment in request.segments() {
-                        failed.entry(*segment).or_insert_with(|| format!("{err:#}"));
-                    }
                 }
             }
         }
@@ -2184,7 +2206,6 @@ impl State {
         if sent_any && device.reports_segment_colors_as_state() {
             self.request_status_soon(device).await;
         }
-        failed
     }
 
     /// Asks the lamp for its status, once it has announced no change of mode
@@ -2245,7 +2266,6 @@ impl State {
         );
         let (colour_limit, brightness_limit) = route.limits();
         let requests = requests_for(&missed.settings, colour_limit, brightness_limit);
-        // Errors are logged there
         self.send_segment_requests(&device, route, &requests, false)
             .await;
         Ok(true)
@@ -6720,42 +6740,69 @@ mod tests {
         );
     }
 
-    /// Segment commands that arrive together are sent as one batch, and each
-    /// of them hears how the batch went. With no cloud client there is nothing
-    /// to send through, so every one of them gets the error, and none is left
-    /// waiting.
+    /// A batch that cannot be sent is over with all the same: here there is
+    /// neither a LAN nor a cloud to send it through, or no such device
     #[tokio::test]
-    async fn segment_commands_that_arrive_together_all_hear_the_outcome() {
+    async fn a_segment_batch_that_fails_holds_nothing_up() {
         const ID: &str = "AA:BB:CC:DD:EE:FF:60:A1";
         let state: StateHandle = Arc::new(State::new());
         drop(state.device_mut("H60A1", ID).await);
-
         let wish = |segment| SegmentWish {
             segment,
             rgb: Some((255, 0, 0)),
-            brightness: None,
+            brightness: Some(10),
         };
-        let results = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                state.batch_segment(ID, wish(0)),
-                state.batch_segment(ID, wish(1)),
-                state.batch_segment(ID, wish(2)),
-            )
+
+        // Another device has none to wait for
+        state.segments_sent(ID).await;
+
+        for id in [ID, "no-such-device"] {
+            let err = state.send_segment_wishes(id, &[wish(0)]).await.unwrap_err();
+            assert!(!format!("{err:#}").is_empty());
+
+            for segment in 0..3 {
+                state.batch_segment(id, wish(segment)).await;
+            }
+            assert_eq!(state.pending_segments.lock().await[id].wishes.len(), 3);
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            state.segments_sent(ID).await;
+            while !state.pending_segments.lock().await.is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
         })
         .await
-        .expect("no command may be left waiting");
+        .expect("the batches are cleared");
+    }
 
-        for result in [results.0, results.1, results.2] {
-            let message = format!("{:#}", result.unwrap_err());
-            assert!(
-                message.contains("Unable to control the segments"),
-                "unexpected error: {message}"
-            );
-        }
-        assert!(
-            state.pending_segments.lock().await.is_empty(),
-            "the batch is cleared once sent"
+    /// The task that sends a batch can only disappear by a panic. The next
+    /// command then starts another one.
+    #[tokio::test]
+    async fn a_segment_command_does_not_join_a_batch_that_nobody_sends() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:A2";
+        let state: StateHandle = Arc::new(State::new());
+        drop(state.device_mut("H60A1", ID).await);
+        let wish = SegmentWish {
+            segment: 0,
+            rgb: Some((255, 0, 0)),
+            brightness: None,
+        };
+        let (_, sent) = tokio::sync::watch::channel(());
+        state.pending_segments.lock().await.insert(
+            ID.to_string(),
+            PendingSegments {
+                wishes: vec![wish; 2],
+                sending: vec![],
+                sent,
+            },
         );
+
+        state.batch_segment(ID, wish).await;
+        assert_eq!(state.pending_segments.lock().await[ID].wishes.len(), 1);
+        tokio::time::timeout(Duration::from_secs(5), state.segments_sent(ID))
+            .await
+            .expect("the new batch is sent");
+        assert!(state.pending_segments.lock().await.is_empty());
     }
 
     /// revived#70: what a lamp missed is not sent again once it has been given
@@ -6906,24 +6953,6 @@ mod tests {
                 .unwrap()
                 .base64()
         );
-    }
-
-    #[tokio::test]
-    async fn a_segment_command_for_an_unknown_device_gets_an_error() {
-        let state: StateHandle = Arc::new(State::new());
-        let wish = SegmentWish {
-            segment: 0,
-            rgb: Some((0, 0, 0)),
-            brightness: Some(10),
-        };
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            state.batch_segment("no-such-device", wish),
-        )
-        .await
-        .expect("the command may not be left waiting");
-        assert!(result.is_err());
-        assert!(state.pending_segments.lock().await.is_empty());
     }
 
     /// revived#61: the replies of the devices asked as the IoT connection

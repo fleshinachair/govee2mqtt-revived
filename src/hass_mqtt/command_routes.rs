@@ -125,6 +125,11 @@ pub fn device_id_segment(topic: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+/// Whether `topic` commands one segment of a light
+pub fn is_segment_command(topic: &str) -> bool {
+    param_from_topic(topic, LIGHT_SEGMENT_COMMAND_ROUTE, "segment").is_some()
+}
+
 fn param_from_topic<'a>(topic: &'a str, route: &str, param: &str) -> Option<&'a str> {
     let topic_segs: Vec<&str> = topic.split('/').collect();
     let route_segs: Vec<&str> = route.split('/').collect();
@@ -452,6 +457,19 @@ mod test {
             "truncated topic missing the /command suffix must not match"
         );
         assert_eq!(device_id_segment("totally/unrelated/topic/shape"), None);
+    }
+
+    #[test]
+    fn only_the_topic_of_one_segment_is_a_segment_command() {
+        assert!(is_segment_command("gv2mqtt/light/AABBCC/command/3"));
+        for topic in [
+            "gv2mqtt/light/AABBCC/command",
+            "gv2mqtt/light/AABBCC/zone/wall/command",
+            "gv2mqtt/switch/AABBCC/command/powerSwitch",
+            "gv2mqtt/purge-caches",
+        ] {
+            assert!(!is_segment_command(topic), "{topic}");
+        }
     }
 
     /// wez/govee2mqtt#102: people write access control lists from this list
