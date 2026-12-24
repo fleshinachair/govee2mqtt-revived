@@ -6952,7 +6952,7 @@ mod tests {
         state
             .device_mut("H6117", H6117)
             .await
-            .note_reported_brightness(179);
+            .note_reported_brightness(179, crate::service::device::BrightnessSource::Platform);
         set_brightness("H6117", H6117).await.unwrap();
         assert_eq!(sent().await, vec![serde_json::json!(70)]);
     }
