@@ -95,6 +95,12 @@ async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Res
         }
     }
 
+    if device.is_ceiling_fan() {
+        if let Err(err) = state.poll_ceiling_fan(device).await {
+            log::error!("while polling the fan of {device}: {err:#}");
+        }
+    }
+
     if device.supports_zone_toggles() || device.supports_hardware_settings() {
         if let Err(err) = state.poll_pt_real_status(device).await {
             log::error!("while polling ptReal status for {device}: {err:#}");

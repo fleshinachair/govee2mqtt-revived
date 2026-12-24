@@ -1,9 +1,9 @@
 use crate::ble::{
     ButtonIndicatorConfig, H2800RadarConfig, LightModeReport, NotifyElementState,
-    NotifyEnergyMonitoring, NotifyFloorLampLights, NotifyHumidifierNightlightParams,
-    NotifyKettleBaseStatus, NotifyKettleHeatingState, NotifyKettleKeepWarm,
-    NotifyRiceCookerProgramParams, NotifySegmentColors, NotifyTankWater, NotifyZoneState,
-    SegmentColor, SegmentRgbLayout, ZoneToggle,
+    NotifyEnergyMonitoring, NotifyFanState, NotifyFloorLampLights,
+    NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
+    NotifyKettleKeepWarm, NotifyRiceCookerProgramParams, NotifySegmentColors, NotifyTankWater,
+    NotifyZoneState, SegmentColor, SegmentRgbLayout, ZoneToggle, CEILING_FAN_SKUS,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
@@ -395,6 +395,10 @@ pub struct Device {
     /// never reports it.
     zone_kelvin: Vec<(&'static str, u32)>,
     pub target_humidity_percent: Option<u8>,
+    /// The fan of an H1310/H1370, as it last reported it over AWS IoT
+    pub fan_state: Option<NotifyFanState>,
+    last_ceiling_fan_poll: Option<DateTime<Utc>>,
+
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
     /// What a leak sensor's last event said
@@ -794,6 +798,29 @@ impl Device {
     /// changes nothing, so nothing else would republish its Status.
     pub fn missing_report_due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         missing_report_due(self.device_state()?.updated, self.missing_reported_for, now)
+    }
+
+    pub fn is_ceiling_fan(&self) -> bool {
+        CEILING_FAN_SKUS.contains(&self.sku.as_str())
+    }
+
+    pub fn set_fan_state(&mut self, report: NotifyFanState) {
+        self.fan_state.replace(report);
+    }
+
+    /// A ceiling fan only pushes its reports when something changes, and the
+    /// LAN API keeps its state fresh, so nothing else would ask for them
+    /// after a restart
+    pub fn ceiling_fan_poll_due(&self) -> bool {
+        self.is_ceiling_fan()
+            && (self.fan_state.is_none() || self.element_state.is_none())
+            && self
+                .last_ceiling_fan_poll
+                .is_none_or(|last| Utc::now() - last > *POLL_INTERVAL)
+    }
+
+    pub fn set_last_ceiling_fan_poll(&mut self) {
+        self.last_ceiling_fan_poll.replace(Utc::now());
     }
 
     pub fn set_element_state(&mut self, params: NotifyElementState) {
@@ -3104,6 +3131,27 @@ mod test {
     }
 
     use super::*;
+
+    #[test]
+    fn a_ceiling_fan_is_asked_for_its_report_until_it_has_sent_one() {
+        let mut device = Device::new("H1310", "AA:BB:CC:DD:EE:FF:00:12");
+        assert!(device.ceiling_fan_poll_due());
+        device.set_last_ceiling_fan_poll();
+        assert!(!device.ceiling_fan_poll_due());
+        assert!(!Device::new("H6072", "AA:BB").ceiling_fan_poll_due());
+    }
+
+    #[test]
+    fn h1310_offers_the_color_temperature_range_govee_lists() {
+        let mut device = Device::new("H1310", "AA:BB:CC:DD:EE:FF:00:12");
+        device.http_device_info = Some(
+            crate::platform_api::from_json(include_str!(
+                "../../test-data/h1310_platform_metadata.json"
+            ))
+            .unwrap(),
+        );
+        assert_eq!(device.get_color_temperature_range(), Some((2700, 6500)));
+    }
 
     #[test]
     fn segment_colours_are_kept_per_position() {

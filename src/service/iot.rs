@@ -733,6 +733,10 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         device.last_iot_mode_update = Some(Utc::now());
     }
 
+    // An H1310/H1370 goes on answering onOff=1 after it is switched off, so
+    // its light report decides instead
+    let mut lights_on = None;
+
     if let Some(op) = &packet.op {
         let is_light = matches!(device.device_type(), DeviceType::Light);
         for cmd in &op.command {
@@ -758,7 +762,13 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                     }
                 }
                 GoveeBlePacket::NotifyElementState(params) => {
+                    if device.is_ceiling_fan() {
+                        lights_on = Some(params.main || params.background);
+                    }
                     device.set_element_state(params);
+                }
+                GoveeBlePacket::NotifyFanState(fan) => {
+                    device.set_fan_state(fan);
                 }
                 GoveeBlePacket::NotifyTankWater(tank) => {
                     device.set_tank_water(tank);
@@ -852,8 +862,8 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     // when the packet carried no power, brightness or colour (e.g. `ptReal`
     // settings replies with `"state": {}`, or only a mode) so stale IoT light
     // state cannot beat fresh LAN status or clear an active scene.
-    if let Some(on_off) = packet.state.on_off {
-        state.on = on_off != 0;
+    if let Some(on) = lights_on.or(packet.state.on_off.map(|on_off| on_off != 0)) {
+        state.on = on;
         state_updated = true;
     }
     if state_updated {
@@ -1225,6 +1235,37 @@ mod test {
             "op": {"command": [mode_frame, "qhEAHg8PAP8yAAAAAAAAAAAAAGg="]}
         }))
         .unwrap()
+    }
+
+    /// The light report frames are `aa 36 <main> <ring>`, captured from an
+    /// H1310, which goes on answering onOff=1 once it is switched off
+    #[test]
+    fn a_ceiling_fan_is_off_when_both_its_lights_are() {
+        let status = |frame: &[u8]| -> Packet {
+            let mut bytes = frame.to_vec();
+            bytes.resize(19, 0);
+            bytes.push(bytes.iter().fold(0, |sum, b| sum ^ b));
+            let frame = data_encoding::BASE64.encode(&bytes);
+            serde_json::from_value(serde_json::json!({
+                "sku": "H1310",
+                "device": "AA:BB:CC:DD:EE:FF:00:12",
+                "cmd": "status",
+                "state": {"onOff": 1, "brightness": 99},
+                "op": {"command": [frame]}
+            }))
+            .unwrap()
+        };
+        let mut device = Device::new("H1310", "AA:BB:CC:DD:EE:FF:00:12");
+
+        merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x36, 0, 0]));
+        assert!(!device.device_state().unwrap().on);
+
+        merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x36, 0, 1]));
+        assert!(device.device_state().unwrap().on);
+
+        merge_iot_packet(&mut device, "H1310", &status(&[0xaa, 0x31, 1, 3, 1]));
+        let fan = device.fan_state.unwrap();
+        assert_eq!((fan.on, fan.speed, fan.reverse), (true, 3, true));
     }
 
     /// The frames are an H2800's: `aa 05 04 19 82` after "Neon City" was

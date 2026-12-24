@@ -262,6 +262,8 @@ fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
     match instance {
         "mainLightToggle" => device.element_state.map(|e| e.main),
         "backgroundLightToggle" => device.element_state.map(|e| e.background),
+        "fanToggle" => device.fan_state.map(|fan| fan.on),
+        "reverseAirflowToggle" => device.fan_state.map(|fan| fan.reverse),
         "baseLightToggle" => device.floor_lamp_lights.map(|l| l.base),
         "pillarLightToggle" => device.floor_lamp_lights.map(|l| l.pillar),
         GRADIENT_TOGGLE_INSTANCE => device.gradient_state,
