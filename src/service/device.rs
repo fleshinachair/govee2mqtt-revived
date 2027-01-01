@@ -5201,6 +5201,34 @@ mod test {
         assert!(other.direct_music_style("Music: Rhythm").is_none());
     }
 
+    /// revived#91: the page and Home Assistant showed a white while the lamp
+    /// played a style picked elsewhere
+    #[test]
+    fn an_h6076_names_the_music_style_it_reports() {
+        let mut info = h2800_music_info();
+        info.sku = "H6076".to_string();
+        let options = ["Bounce", "Calm", "Dynamic", "Torch"];
+        let options: Vec<_> = (0..)
+            .zip(options)
+            .map(|(value, name)| serde_json::json!({"name": name, "value": value}))
+            .collect();
+        let mut raw = serde_json::to_value(&info).unwrap();
+        raw["capabilities"][0]["parameters"]["fields"][0]["options"] = options.into();
+        let mut lamp = Device::new("H6076", "AA:BB:CC:DD:EE:FF:42:2A");
+        lamp.set_http_device_info(serde_json::from_value(raw).unwrap());
+        let report = |style| LightModeReport::Music {
+            style,
+            sensitivity: 99,
+        };
+        lamp.set_reported_light_mode(report(0x08));
+        assert_eq!(lamp.active_scene_name(), Some("Music: Bounce"));
+        lamp.set_reported_light_mode(report(0x50));
+        assert_eq!(lamp.active_scene_name(), Some("Music: Torch"));
+        // Calm or Dynamic: the id alone does not say
+        lamp.set_reported_light_mode(report(0x04));
+        assert_eq!(lamp.active_scene_name(), None);
+    }
+
     /// The H2800 reports the sensitivity the bridge writes over LAN; a model
     /// whose report holds another slot than the Platform API's keeps the
     /// stored value

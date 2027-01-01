@@ -1384,12 +1384,16 @@ impl SetMusicPaletteFragmented {
 /// colours, `… <parameter> 01 <R G B>` for one fixed colour. Seen on an H2800:
 /// the light switches at once and reports the frame back in `aa 05 13`;
 /// `01 01 00 ff 00` made it react to sound in green only.
+///
+/// An H6076 has `0f` in place of `13`, and no parameter for most styles.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct SetMusicStyle {
+    /// See [`crate::music::mode_byte`]
+    pub mode: u8,
     pub style: u8,
     pub sensitivity: u8,
     /// See [`crate::music::MusicStyle::lan_parameter`]
-    pub parameter: u8,
+    pub parameter: Option<u8>,
     pub colour: Option<[u8; 3]>,
 }
 
@@ -1400,14 +1404,8 @@ impl SetMusicStyle {
             "sensitivity is a percentage, got {}",
             self.sensitivity
         );
-        let mut frame = vec![
-            0x33,
-            0x05,
-            0x13,
-            self.style,
-            self.sensitivity,
-            self.parameter,
-        ];
+        let mut frame = vec![0x33, 0x05, self.mode, self.style, self.sensitivity];
+        frame.extend(self.parameter);
         match self.colour {
             Some(colour) => {
                 frame.push(0x01);
@@ -2309,7 +2307,8 @@ pub struct Base64HexBytes(HexBytes);
 ///
 /// Music mode is `aa 05 13 <style> <sensitivity> <style parameters…>`, with
 /// the model's own style id (see [`crate::music`]), whether the style was
-/// picked in the Govee app or through the Platform API.
+/// picked in the Govee app or through the Platform API. Some models have
+/// another mode than `13` for it, see [`crate::music::mode_byte`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LightModeReport {
     Scene(u16),
@@ -2318,7 +2317,7 @@ pub enum LightModeReport {
 }
 
 impl LightModeReport {
-    fn parse(frame: &[u8]) -> Option<Self> {
+    fn parse(frame: &[u8], music_mode: u8) -> Option<Self> {
         if frame.len() != 20 {
             return None;
         }
@@ -2328,10 +2327,12 @@ impl LightModeReport {
         }
         match body {
             [0xaa, 0x05, 0x04, lo, hi, ..] => Some(Self::Scene(u16::from_le_bytes([*lo, *hi]))),
-            [0xaa, 0x05, 0x13, style, sensitivity, ..] => Some(Self::Music {
-                style: *style,
-                sensitivity: *sensitivity,
-            }),
+            [0xaa, 0x05, mode, style, sensitivity, ..] if *mode == music_mode => {
+                Some(Self::Music {
+                    style: *style,
+                    sensitivity: *sensitivity,
+                })
+            }
             [0xaa, 0x05, mode, ..] => Some(Self::Other(*mode)),
             _ => None,
         }
@@ -2349,8 +2350,8 @@ impl Base64HexBytes {
 
     /// Only meaningful for lights: other devices use `aa 05` for their own
     /// settings.
-    pub fn light_mode_report(&self) -> Option<LightModeReport> {
-        LightModeReport::parse(&self.0 .0)
+    pub fn light_mode_report(&self, sku: &str) -> Option<LightModeReport> {
+        LightModeReport::parse(&self.0 .0, crate::music::mode_byte(sku))
     }
 
     /// Whether this is a `33 05` mode command. A light that was just given a
@@ -3659,18 +3660,20 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
         };
         // Cover with automatic colours, as the H2800 took it
         let cover = bytes(SetMusicStyle {
+            mode: 0x13,
             style: 0xa4,
             sensitivity: 100,
-            parameter: 0x01,
+            parameter: Some(0x01),
             colour: None,
         });
         assert_eq!(cover.len(), 20);
         assert_eq!(cover[..8], [0x33, 0x05, 0x13, 0xa4, 0x64, 0x01, 0x00, 0x00]);
         // Energic in green only
         let green = bytes(SetMusicStyle {
+            mode: 0x13,
             style: 0x53,
             sensitivity: 100,
-            parameter: 0x01,
+            parameter: Some(0x01),
             colour: Some([0x00, 0xff, 0x00]),
         });
         assert_eq!(
@@ -3687,25 +3690,42 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
         .is_err());
     }
 
+    /// The lamp reports music as mode 0f, which is something else elsewhere
+    #[test]
+    fn an_h6076_reports_music_under_another_mode() {
+        let bounce = Base64HexBytes::with_bytes(vec![0xaa, 0x05, 0x0f, 0x08, 0x63]);
+        assert_eq!(
+            bounce.light_mode_report("H6076"),
+            Some(LightModeReport::Music {
+                style: 0x08,
+                sensitivity: 99
+            })
+        );
+        assert_eq!(
+            bounce.light_mode_report("H2800"),
+            Some(LightModeReport::Other(0x0f))
+        );
+    }
+
     #[test]
     fn light_mode_report() {
         // Captured from an H2800 playing "Neon City" (code 33305), then
         // "Leisure" (33309), then showing a solid colour
         assert_eq!(
-            frame("qgUEGYIAAAAAAAAAAAAAAAAAADA=").light_mode_report(),
+            frame("qgUEGYIAAAAAAAAAAAAAAAAAADA=").light_mode_report("H2800"),
             Some(LightModeReport::Scene(33305))
         );
         assert_eq!(
-            frame("qgUEHYIAAAAAAAAAAAAAAAAAADQ=").light_mode_report(),
+            frame("qgUEHYIAAAAAAAAAAAAAAAAAADQ=").light_mode_report("H2800"),
             Some(LightModeReport::Scene(33309))
         );
         assert_eq!(
-            frame("qgUVAAAAAAAAAAAAAAAAAAAAALo=").light_mode_report(),
+            frame("qgUVAAAAAAAAAAAAAAAAAAAAALo=").light_mode_report("H2800"),
             Some(LightModeReport::Other(0x15))
         );
         // Captured from an H2800 playing the music style "Cover" (0xa4)
         assert_eq!(
-            frame("qgUTpGQBAP8AAAAAAAAAAAAAAII=").light_mode_report(),
+            frame("qgUTpGQBAP8AAAAAAAAAAAAAAII=").light_mode_report("H2800"),
             Some(LightModeReport::Music {
                 style: 0xa4,
                 sensitivity: 100
@@ -3713,15 +3733,15 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
         );
         // Another part of the same status report
         assert_eq!(
-            frame("qhEAHg8PAP8yAAAAAAAAAAAAAGg=").light_mode_report(),
+            frame("qhEAHg8PAP8yAAAAAAAAAAAAAGg=").light_mode_report("H2800"),
             None
         );
         // A wrong checksum, and a frame that is cut short
         assert_eq!(
-            frame("qgUEGYIAAAAAAAAAAAAAAAAAADE=").light_mode_report(),
+            frame("qgUEGYIAAAAAAAAAAAAAAAAAADE=").light_mode_report("H2800"),
             None
         );
-        assert_eq!(frame("qgUEGYI=").light_mode_report(), None);
+        assert_eq!(frame("qgUEGYI=").light_mode_report("H2800"), None);
     }
 
     #[test]

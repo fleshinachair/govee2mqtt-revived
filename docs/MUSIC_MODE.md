@@ -122,6 +122,9 @@ app. Where the style id is in the table below and the device offers that style
 as a `Music: <style>` effect, Home Assistant shows it as the light's effect,
 like a scene picked in the app.
 
+The H6076 reports `aa 05 0f <style id> <sensitivity>` instead. Its Calm and Dynamic
+share one id, so a report of that one names no effect.
+
 A model marked *read-back only* has its style ids mapped from this report but
 no palette frames tried, so `set-music-palette` refuses it.
 
@@ -161,6 +164,23 @@ account it goes over LAN, and otherwise the Platform API is asked as before. The
 the one in Govee's own list for the lamp; another source has them the other way
 round.
 
+The H6076 has a frame of its own, over LAN only. Energic, Hopping, Strike, Vibrate and
+Bounce have no parameter byte. Calm and Dynamic are the app's Rhythm with its switch,
+`00` or `01`:
+
+```text
+33 05 0f <style> <sensitivity 0-99> [00|01 for Rhythm] 00            automatic colours
+33 05 0f <style> <sensitivity 0-99> [00|01 for Rhythm] 01 <R G B>    one fixed colour
+```
+
+jknysz sent Bounce this way, and the lamp played it and stayed on the network, which it
+leaves when the Govee app sets a music mode over Wi-Fi
+([#91](https://github.com/fleshinachair/govee2mqtt-revived/issues/91)). The others are as
+in [teh-hippo/ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble) and not
+tried over the LAN. Separation, Skittles, CandyCrush, Fusion, Torch and Luminous need a
+palette upload first, so they still go through the Platform API, which this lamp often
+ignores.
+
 ## Supported devices
 
 Music styles are selected on the wire by a **profile id** that is
@@ -179,6 +199,7 @@ SKUs, and ids are not portable. The mapped SKUs live in
 | H8057 | Flood lights, four heads | fragmented, 17 | Waves, Shiny, Hopping (background), Flow, Colorful |
 | H2800 | Monitor light bar | read-back only, styles over LAN | Rhythm, Rolling, Smudge, Wave, MusicSurround, Hopping, Energic, Gradient Movement, Cover, Sway |
 | H6022 | Table lamp | styles through the account or LAN, no palette | Rhythm, Rolling, Energic, Spectrum |
+| H6076 | Floor lamp | styles over LAN, no palette | Energic, Hopping, Dynamic, Calm, Strike, Vibrate, Bounce; named only: Separation, Skittles, CandyCrush, Fusion, Torch, Luminous |
 | H612F | LED strip | styles through the account or LAN, no palette; not confirmed | Rhythm, Sprouting, Shiny |
 
 The style ids above were captured from app traffic and visually verified

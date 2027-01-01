@@ -189,6 +189,17 @@ The control needs the LAN API, or else an AWS IoT connection (a Govee account
 login). Govee's official API cannot set a speed, so the bridge sends the effect
 itself. A light has no control if none of its effects has a speed.
 
+## Why does one light in a Govee group not follow the group's effect?
+
+An effect for a group made in the Govee app goes through Govee's cloud, as a group has no
+address on your network. Some lights ignore effects that come that way, such as the
+H6076, although Govee says that all went well. The bridge cannot make up for it, because
+it does not know which lights are in the group.
+
+Set the effect on that light itself: the bridge sends it over your network where it can.
+To do it in one go, make a light group in Home Assistant with the lights in it, instead
+of using the Govee group.
+
 ## How do the Scene Next / Previous buttons work?
 
 This fork adds **"Scene Next"** and **"Scene Previous"** buttons to

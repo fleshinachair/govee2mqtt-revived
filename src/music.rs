@@ -48,6 +48,9 @@ pub enum StyleShape {
     /// No `a3` palette at all: one colour rides inside the activation
     /// frame. [`crate::ble::SetMusicInline`].
     Inline,
+    /// Only the id is known, which names the style in a report. It needs a
+    /// palette upload that nobody has tried from here, so it is never sent.
+    NameOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +62,8 @@ pub struct MusicStyle {
     /// The byte after the sensitivity in the `33 05 13` activation frame,
     /// for models that switch styles over LAN with that frame alone. Its
     /// meaning is not known; the value is the one the Govee app leaves.
-    pub lan_parameter: u8,
+    /// `None` where the frame has no such byte.
+    pub lan_parameter: Option<u8>,
 }
 
 /// Which way the activation frame of a music style goes to a light
@@ -99,7 +103,7 @@ const fn plain(name: &'static str, profile: u8) -> MusicStyle {
         name,
         profile,
         shape: StyleShape::Palette(&[]),
-        lan_parameter: 0x01,
+        lan_parameter: Some(0x01),
     }
 }
 
@@ -109,7 +113,7 @@ const fn with_tail(name: &'static str, profile: u8, tail: &'static [u8]) -> Musi
         name,
         profile,
         shape: StyleShape::Palette(tail),
-        lan_parameter: 0x01,
+        lan_parameter: Some(0x01),
     }
 }
 
@@ -124,7 +128,7 @@ const fn with_background(
         name,
         profile,
         shape: StyleShape::Background { brightness, suffix },
-        lan_parameter: 0x01,
+        lan_parameter: Some(0x01),
     }
 }
 
@@ -135,7 +139,7 @@ const fn with_lan_parameter(name: &'static str, profile: u8, lan_parameter: u8) 
         name,
         profile,
         shape: StyleShape::Palette(&[]),
-        lan_parameter,
+        lan_parameter: Some(lan_parameter),
     }
 }
 
@@ -145,7 +149,7 @@ const fn inline(name: &'static str, profile: u8) -> MusicStyle {
         name,
         profile,
         shape: StyleShape::Inline,
-        lan_parameter: 0x01,
+        lan_parameter: Some(0x01),
     }
 }
 
@@ -153,8 +157,28 @@ const fn inline(name: &'static str, profile: u8) -> MusicStyle {
 /// app leaves the byte after the sensitivity at zero there
 const fn with_zero_parameter(style: MusicStyle) -> MusicStyle {
     MusicStyle {
-        lan_parameter: 0x00,
+        lan_parameter: Some(0x00),
         ..style
+    }
+}
+
+/// A style of the H6076, switched on with the activation frame alone. Only its
+/// Rhythm has the byte after the sensitivity: 1 for Dynamic, 0 for Calm.
+const fn floor_lamp(name: &'static str, profile: u8, lan_parameter: Option<u8>) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::Inline,
+        lan_parameter,
+    }
+}
+
+const fn name_only(name: &'static str, profile: u8) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::NameOnly,
+        lan_parameter: None,
     }
 }
 
@@ -366,7 +390,51 @@ static MUSIC_PROFILES: &[SkuMusicProfiles] = &[
             with_zero_parameter(plain("Shiny", 0x31)),
         ],
     },
+    // fleshinachair/govee2mqtt-revived#91. The Platform API seldom gets a style
+    // to this lamp, and it leaves the network when the app sends one over Wi-Fi.
+    // jknysz read the ids from its `aa 05 0f` report (Wi-Fi 1.00.34, BLE
+    // 1.04.11) and sent Bounce over the LAN: it played and the lamp stayed
+    // connected. The frames of the others are those that
+    // teh-hippo/ha-govee-led-ble has for this lamp, not tried over the LAN.
+    // Govee lists Calm and Dynamic where the app has one Rhythm with a switch.
+    SkuMusicProfiles {
+        sku: "H6076",
+        activation: Some(StyleRoute::Lan),
+        dialect: None,
+        styles: &[
+            floor_lamp("Energic", 0x00, None),
+            floor_lamp("Hopping", 0x02, None),
+            floor_lamp("Dynamic", 0x04, Some(0x01)),
+            floor_lamp("Calm", 0x04, Some(0x00)),
+            floor_lamp("Strike", 0x06, None),
+            floor_lamp("Vibrate", 0x07, None),
+            floor_lamp("Bounce", 0x08, None),
+            name_only("Separation", 0x32),
+            name_only("Skittles", 0x4d),
+            name_only("CandyCrush", 0x4e),
+            name_only("Fusion", 0x4f),
+            name_only("Torch", 0x50),
+            name_only("Luminous", 0x51),
+        ],
+    },
 ];
+
+/// The mode that a light shows music under: it is switched on with
+/// `33 05 <mode>` and reported with `aa 05 <mode>`
+pub fn mode_byte(sku: &str) -> u8 {
+    match sku {
+        "H6076" => 0x0f,
+        _ => 0x13,
+    }
+}
+
+/// The highest sensitivity that the activation frame takes
+pub fn max_sensitivity(sku: &str) -> u8 {
+    match sku {
+        "H6076" => 99,
+        _ => 100,
+    }
+}
 
 /// Look up a style on a given SKU: the dialect the SKU speaks and the
 /// style's profile id and shape. Style names match the Govee app
@@ -407,6 +475,7 @@ pub fn direct_music_style(sku: &str, name: &str) -> Option<DirectStyle> {
         .styles
         .iter()
         .find(|style| style.name.eq_ignore_ascii_case(name))
+        .filter(|style| style.shape != StyleShape::NameOnly)
         .map(|style| DirectStyle { route, style })
 }
 
@@ -555,10 +624,13 @@ mod test {
             let found = direct_music_style(sku, name)?;
             Some((found.route, found.style.profile, found.style.lan_parameter))
         };
-        assert_eq!(direct("H2800", "sway"), Some((StyleRoute::Lan, 0xa5, 0x01)));
+        assert_eq!(
+            direct("H2800", "sway"),
+            Some((StyleRoute::Lan, 0xa5, Some(0x01)))
+        );
         assert_eq!(
             direct("H2800", "Rolling"),
-            Some((StyleRoute::Lan, 0x32, 0x0b))
+            Some((StyleRoute::Lan, 0x32, Some(0x0b)))
         );
         assert_eq!(direct("H2800", "Nope"), None);
         // Models mapped for palettes keep their own frames
@@ -566,20 +638,30 @@ mod test {
 
         // Named as the Platform API lists them for the H6022 and the H612F
         let account = StyleRoute::AccountFirst;
-        assert_eq!(direct("H6022", "Spectrum"), Some((account, 0x06, 0)));
-        assert_eq!(direct("H6022", "Rolling"), Some((account, 0x04, 0)));
-        assert_eq!(direct("H612F", "Shiny"), Some((account, 0x31, 0)));
+        assert_eq!(direct("H6022", "Spectrum"), Some((account, 0x06, Some(0))));
+        assert_eq!(direct("H6022", "Rolling"), Some((account, 0x04, Some(0))));
+        assert_eq!(direct("H612F", "Shiny"), Some((account, 0x31, Some(0))));
         assert_eq!(music_style_name("H612F", 0x31), Some("Shiny"));
+
+        let lan = StyleRoute::Lan;
+        assert_eq!(direct("H6076", "Bounce"), Some((lan, 0x08, None)));
+        assert_eq!(direct("H6076", "Dynamic"), Some((lan, 0x04, Some(1))));
+        assert_eq!(direct("H6076", "Calm"), Some((lan, 0x04, Some(0))));
+        // These need an upload, so they are named but not sent
+        assert_eq!(direct("H6076", "Torch"), None);
+        assert_eq!(music_style_name("H6076", 0x50), Some("Torch"));
     }
 
-    /// Every id in the table names its style: no two styles of a model share one
+    /// Every id in the table names its style: no two styles of a model share one,
+    /// except the two that are one style with a switch
     #[test]
     fn no_model_has_two_styles_with_one_id() {
         for entry in MUSIC_PROFILES {
             for style in entry.styles {
+                let is_switched = ["Calm", "Dynamic"].contains(&style.name);
                 assert_eq!(
                     style_name_by_id(entry.styles, style.profile),
-                    Some(style.name),
+                    (!is_switched).then_some(style.name),
                     "{} {}",
                     entry.sku,
                     style.name

@@ -888,7 +888,7 @@ fn music_palette_frames(
             tail.extend_from_slice(suffix);
             Some(tail)
         }
-        StyleShape::Inline => None,
+        StyleShape::Inline | StyleShape::NameOnly => None,
     };
 
     let encoded = match (dialect, tail) {

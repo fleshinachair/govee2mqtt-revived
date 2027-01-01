@@ -3950,8 +3950,9 @@ impl State {
         // room for a colour. The others bring their own.
         let takes_colour = route == StyleRoute::Lan || style.shape == StyleShape::Inline;
         let command = crate::ble::SetMusicStyle {
+            mode: crate::music::mode_byte(&device.sku),
             style: style.profile,
-            sensitivity: sensitivity.min(100),
+            sensitivity: sensitivity.min(crate::music::max_sensitivity(&device.sku)),
             parameter: style.lan_parameter,
             colour: colour.filter(|_| takes_colour).map(|c| [c.r, c.g, c.b]),
         };
@@ -6805,9 +6806,10 @@ mod tests {
             Base64HexBytes::encode_for_sku(
                 "Generic:Light",
                 &crate::ble::SetMusicStyle {
+                    mode: 0x13,
                     style,
                     sensitivity,
-                    parameter,
+                    parameter: Some(parameter),
                     colour: None,
                 },
             )
@@ -6916,6 +6918,38 @@ mod tests {
         }
     }
 
+    /// The very packet that jknysz's lamp switched to Bounce with (revived#91)
+    #[tokio::test]
+    async fn an_h6076_gets_its_music_style_over_lan() {
+        const ID: &str = "H6:07:60:MU:SI:C0:00:01";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .device_mut("H6076", ID)
+            .await
+            .set_lan_device(LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: ID.to_string(),
+                sku: "H6076".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        let device = state.device_by_id(ID).await.unwrap();
+        state
+            .device_set_scene(&device, "Music: Bounce")
+            .await
+            .unwrap();
+        assert_eq!(
+            recv_lan_pt_real(&sock).await,
+            ["MwUPCGMAAAAAAAAAAAAAAAAAAFI="]
+        );
+        let device = state.device_by_id(ID).await.unwrap();
+        assert_eq!(device.active_scene_name(), Some("Music: Bounce"));
+    }
+
     /// revived#87: which lights a group or a Tap-to-Run switches on is not known
     #[tokio::test]
     async fn a_lamp_that_a_group_switched_on_did_not_come_back_by_itself() {
@@ -6957,9 +6991,10 @@ mod tests {
             Base64HexBytes::encode_for_sku(
                 "Generic:Light",
                 &crate::ble::SetMusicStyle {
+                    mode: 0x13,
                     style: 0x53,
                     sensitivity: 100,
-                    parameter: 0x01,
+                    parameter: Some(0x01),
                     colour: Some([0, 255, 0]),
                 },
             )

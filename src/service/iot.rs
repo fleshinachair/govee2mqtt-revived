@@ -620,10 +620,9 @@ fn missed_segments(
         return None;
     }
     let frames = &packet.op.as_ref()?.command;
-    if !frames
-        .iter()
-        .any(|frame| frame.light_mode_report() == Some(LightModeReport::Other(SOLID_COLOUR_MODE)))
-    {
+    if !frames.iter().any(|frame| {
+        frame.light_mode_report(sku) == Some(LightModeReport::Other(SOLID_COLOUR_MODE))
+    }) {
         return None;
     }
     let mut reported = vec![];
@@ -706,7 +705,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         let is_light = matches!(device.device_type(), DeviceType::Light);
         for cmd in &op.command {
             if is_light {
-                if let Some(report) = cmd.light_mode_report() {
+                if let Some(report) = cmd.light_mode_report(sku) {
                     device.set_reported_light_mode(report);
                 }
             }
