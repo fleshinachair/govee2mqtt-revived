@@ -37,7 +37,20 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundred and first pre-release
+## Status: one hundred and second pre-release
+
+On 2027-01-01, asked for by the maintainer: a way to see what the Govee app does.
+
+* `src/service/app_recorder.rs` keeps what one device sends to the account topic between
+  Record and Stop, and compares the first status with the last. What the app publishes
+  goes to the device's own topic, which Govee does not let another client read.
+* Tap-to-Runs saved meanwhile are read past the cache (`latest_one_clicks`). They hold
+  the app's commands, as `iotMsg` and as `blueMsg` (Bluetooth).
+* Not built: a reader for the Bluetooth log of an Android phone.
+
+---
+
+## Earlier status: one hundred and first pre-release
 
 On 2027-01-01, all from jknysz:
 

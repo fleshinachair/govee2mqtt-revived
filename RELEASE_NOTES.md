@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): one hundred and first pre-release
+# Govee to MQTT (Revived): one hundred and second pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -33,6 +33,16 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the one hundred and first pre-release
+
+* **Learn from the Govee app**, a new page. Can the app do something that the bridge can't?
+  Press Record, change it in the app, press Stop. The page shows how the device's report
+  differs before and after. If you also save the change as a new Tap-to-Run, it often
+  shows the command itself. Copy the result into a GitHub issue, so that it can be built.
+  Nothing is sent from the page; names, device IDs and account details are left out. It
+  needs your Govee account, and a device that reports to it. Not tried with a real
+  device yet. [How to](docs/FAQ.md#the-govee-app-can-do-something-that-the-bridge-cant-how-can-i-help).
 
 ## New since the one hundredth pre-release
 

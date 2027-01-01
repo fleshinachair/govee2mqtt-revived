@@ -1,5 +1,11 @@
 # Changelog
 
+## One hundred and second pre-release
+
+- New page, Learn from the Govee app: records what a device reports while you change something in the app, to paste into a GitHub issue
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## One hundred and first pre-release
 
 - H6076: most music effects go over the LAN

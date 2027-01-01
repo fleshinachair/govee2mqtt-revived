@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the one hundred and second pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A Govee account in the settings, and any device | **Learn from the Govee app** on the web page: record one change that the bridge can't make, and save it as a Tap-to-Run as well | The copied text, and whether it has anything private in it that should be left out |
+
 New in the one hundred and first pre-release:
 
 | You have | Try | Tell us |
