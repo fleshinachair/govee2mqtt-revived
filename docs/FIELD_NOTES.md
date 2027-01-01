@@ -90,9 +90,20 @@ and H60B0 rules are in `src/ble.rs`.
   as two scenes (H7025 "Christmas-A" and "Christmas-B"). Choosing by name over
   the LAN gives the first.
 - H6020 (`sceneType` 5, `50`, a two-byte little-endian length, then the body):
-  **no working form found.** Ignored: `02` plus parameters, parameters unchanged,
-  `58` plus the complete parameters, and `58` plus the body without the header.
-  `58` replacing the leading `50` was accepted but played a different animation.
+  `58` goes in place of the leading `50`. That is enough for the 11 scenes whose
+  body does not start with `16`. The other 83 hold small PNG pictures, and play a
+  different animation in the usual `a3` frames. They need `a4` frames with a two-byte
+  index, every frame the full 20 bytes, and at most 30 frames in one message: 849
+  bytes in one worked and 2225 did not. hanspi61 found this on their lamp
+  ([#101](https://github.com/fleshinachair/govee2mqtt-revived/issues/101)); Fireworks,
+  Party, Spring, Winter, Thunderstorm and Christmas Gift played. Over Bluetooth two
+  more bytes after the scene code choose a sound
+  ([ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble)). They are
+  left at zero here, so the lamp should play no sound. The speed of these scenes
+  can't be set yet.
+- The H1310 library has the same `50` form. Not tried, and sent with the generic `02`.
+- An H6008 (1.07.03, Wi-Fi 1.02.13) did nothing with scenes, colour or brightness in
+  `ptReal` over the LAN (same report).
 - Not tried: the H6009 (`sceneType` 1).
 - Reported by kaisengit in
   [#44](https://github.com/fleshinachair/govee2mqtt-revived/issues/44), tested on

@@ -664,8 +664,38 @@ impl LanDevice {
             "sending scene packet {encoded:x?} for {scene_name}, code {}",
             effect.scene_code
         );
-        self.send_real(encoded).await
+        for (nth, message) in scene_messages(&self.sku, encoded).into_iter().enumerate() {
+            if nth > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            self.send_real(message).await?;
+        }
+        Ok(())
     }
+}
+
+/// The most frames of a painted scene in one message. An H6020 takes no notice
+/// of an upload that does not fit one network packet, and hanspi61 found that
+/// it takes one split like this (fleshinachair/govee2mqtt-revived#101).
+const PAINTED_FRAMES_PER_MESSAGE: usize = 30;
+
+/// The messages that the frames of a scene go out in: one, except for a model
+/// with painted scenes. The frame that selects the scene stays with the end of
+/// the upload.
+fn scene_messages(sku: &str, mut frames: Vec<String>) -> Vec<Vec<String>> {
+    if !crate::ble::PAINTED_SCENE_SKUS.contains(&sku) {
+        return vec![frames];
+    }
+    let select = frames.pop();
+    let mut messages: Vec<Vec<String>> = frames
+        .chunks(PAINTED_FRAMES_PER_MESSAGE)
+        .map(<[String]>::to_vec)
+        .collect();
+    match messages.last_mut() {
+        Some(last) => last.extend(select),
+        None => messages.push(select.into_iter().collect()),
+    }
+    messages
 }
 
 /// The `ptReal` commands that start one effect of the scene library, for a
@@ -1157,6 +1187,24 @@ mod tests {
     }
 
     // -- LanQueryPolicy --
+
+    #[test]
+    fn a_painted_scene_is_split_over_several_messages() {
+        let frames = |count: usize| (0..count).map(|n| n.to_string()).collect::<Vec<_>>();
+        let sizes = |sku: &str, count: usize| {
+            let messages = scene_messages(sku, frames(count));
+            assert_eq!(messages.concat(), frames(count), "{sku} {count}");
+            messages.iter().map(Vec::len).collect::<Vec<_>>()
+        };
+        // The last frame selects the scene
+        assert_eq!(sizes("H6020", 3), [3]);
+        assert_eq!(sizes("H6020", 31), [31]);
+        assert_eq!(sizes("H6020", 32), [30, 2]);
+        assert_eq!(sizes("H6020", 105), [30, 30, 30, 15]);
+        assert_eq!(sizes("H6020", 1), [1]);
+        // Others get theirs as before
+        assert_eq!(sizes("H6022", 105), [105]);
+    }
 
     #[test]
     fn default_schedule_doubles_from_350ms() {

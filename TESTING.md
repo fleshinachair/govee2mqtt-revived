@@ -679,7 +679,6 @@ New in the twelfth pre-release. These need a setup **without** a Govee API key:
 | You have | Try | Tell us |
 |---|---|---|
 | H607C or H60B0 | Choose several effects, then the same names in the Govee app | Which you chose, and whether the two look the same |
-| H6020 | Nothing for now: effects are known not to work without an API key | |
 
 New in the eleventh pre-release:
 

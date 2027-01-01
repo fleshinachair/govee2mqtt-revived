@@ -866,6 +866,14 @@ struct ScenePrefixRules {
 /// fleshinachair/govee2mqtt-revived#44). Others take the generic upload.
 const CODE_ALONE_WITHOUT_PARAMS: &[&str] = &["H60B0"];
 
+/// Models whose scene library holds `50 <length, 2 bytes, low first> <body>`,
+/// where a body that starts with 0x16 has small PNG pictures in it. Such a
+/// painted scene is long and needs [`painted_scene_frames`]; in the usual
+/// frames the lamp plays something else. hanspi61 found this on an H6020
+/// (fleshinachair/govee2mqtt-revived#101), from what teh-hippo/ha-govee-led-ble
+/// sends over Bluetooth. The H1310 library has the same form, not tried.
+pub const PAINTED_SCENE_SKUS: &[&str] = &["H6020"];
+
 /// Used for any model without a specific entry below. This matches the
 /// behaviour that govee2mqtt had for every model prior to this table existing.
 const GENERIC_SCENE_RULES: ScenePrefixRules = ScenePrefixRules {
@@ -902,6 +910,13 @@ const SCENE_PREFIX_RULES: &[ScenePrefixRules] = &[
         line_prefix: 0xa3,
         header: Some((0x51, 0x5a)),
         prefixes: &[(&[0x0a], &[0x0a]), (&[], &[0x02])],
+    },
+    // See PAINTED_SCENE_SKUS
+    ScenePrefixRules {
+        skus: &["H6020"],
+        line_prefix: 0xa3,
+        header: None,
+        prefixes: &[(&[0x50], &[0x58]), (&[], &[0x02])],
     },
     ScenePrefixRules {
         skus: &["H6022"],
@@ -1008,6 +1023,31 @@ impl ScenePrefixRules {
         }
         params
     }
+}
+
+/// The frames of a painted scene: `a4`, numbered with two bytes, low first.
+/// Every frame has to be the full 20 bytes, the last one too.
+///
+/// ```text
+/// a4 00 00 01 <number of frames, 2 bytes> <first 13 bytes>
+/// a4 <index, 2 bytes> <16 bytes>
+/// a4 ff ff <the rest>
+/// ```
+fn painted_scene_frames(upload: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let (start, rest) = upload.split_at(upload.len().min(13));
+    let parts: Vec<&[u8]> = rest.chunks(16).collect();
+    let (last, middle) = parts.split_last().context("the scene is cut short")?;
+    let [low, high] = u16::try_from(parts.len() + 1)
+        .context("the scene is too long to send")?
+        .to_le_bytes();
+
+    let mut frames = finish([&[0xa4, 0x00, 0x00, 0x01, low, high], start].concat());
+    for (index, part) in (1u16..).zip(middle) {
+        let [low, high] = index.to_le_bytes();
+        frames.extend(finish([&[0xa4, low, high], *part].concat()));
+    }
+    frames.extend(finish([&[0xa4, 0xff, 0xff], *last].concat()));
+    Ok(frames)
 }
 
 /// Reported by the H7145 humidifier in the same `aa 17 00 <flag>` status frame
@@ -1135,7 +1175,14 @@ impl SetSceneCode {
         }
 
         let rules = ScenePrefixRules::for_scene(&self.sku, self.scene_type);
+        let is_painted = PAINTED_SCENE_SKUS.contains(&self.sku.as_str())
+            && matches!(bytes.as_slice(), [0x50, _, _, 0x16, ..]);
         let bytes = rules.apply(bytes);
+        if is_painted {
+            let mut frames = painted_scene_frames(&bytes)?;
+            frames.extend(select_scene);
+            return Ok(frames);
+        }
 
         let mut data = vec![rules.line_prefix, 0x00, 0x01, 0x00 /* line count */];
         let mut num_lines = 0u8;
@@ -3465,6 +3512,62 @@ a3 ff 00 01 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 5d
         let generic = frames("H607C");
         assert_eq!(generic.len(), 40);
         assert_eq!(&generic[20..], &alone[..]);
+    }
+
+    /// What hanspi61's H6020 played over the LAN as the Govee app shows it
+    /// (fleshinachair/govee2mqtt-revived#101)
+    #[test]
+    fn h6020_scene_frames() {
+        const FIREWORKS_PARAM: &str = "UBgACEYAAP8G/wAA/38A//8AAP8AAAD/iwD/";
+        const SPRING_PARAM: &str = "UI0AFgEBAWQAAAGCAAF3AIlQTkcNChoKAAAADUlIRFIAAAAVAAAACwgCAAAAH6lRKgAAAD5JREFUKBVj/N+3l4ECwMIg8oMC7QwsDAIfKNT/nTL9opS6nzL9z1kocT4Dy3EeDkoMYKJEM1AvyzGOAbUfACtYCjRFOUp1AAAAAElFTkSuQmCCCzlkAWQAAAAA";
+        let frames = |code: u16, param: &str| {
+            let command = SetSceneCode::new(code, param.to_string(), "H6020".to_string(), Some(5));
+            scene_hex(&command)
+        };
+
+        k9::snapshot!(
+            frames(19024, FIREWORKS_PARAM),
+            "
+a3 00 01 02 58 18 00 08 46 00 00 ff 06 ff 00 00 ff 7f 00 28
+a3 ff ff ff 00 00 ff 00 00 00 ff 8b 00 ff 00 00 00 00 00 28
+33 05 04 50 4a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 28
+"
+        );
+        k9::snapshot!(
+            frames(18759, SPRING_PARAM),
+            "
+a4 00 00 01 0a 00 58 8d 00 16 01 01 01 64 00 00 01 82 00 8a
+a4 01 00 01 77 00 89 50 4e 47 0d 0a 1a 0a 00 00 00 0d 49 50
+a4 02 00 48 44 52 00 00 00 15 00 00 00 0b 08 02 00 00 00 ec
+a4 03 00 1f a9 51 2a 00 00 00 3e 49 44 41 54 28 15 63 fc ee
+a4 04 00 df b7 97 81 02 c0 c2 20 f2 83 02 ed 0c 2c 0c 02 4e
+a4 05 00 1f 28 d4 ff 9d 32 fd a2 94 ba 9f 32 fd cf 59 28 8d
+a4 06 00 71 3e 03 cb 71 1e 0e 4a 0c 60 a2 44 33 50 2f cb 03
+a4 07 00 31 8e 01 b5 1f 00 2b 58 0a 34 45 39 4a 75 00 00 b9
+a4 08 00 00 00 49 45 4e 44 ae 42 60 82 0b 39 64 01 64 00 97
+a4 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 a4
+33 05 04 47 49 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3c
+"
+        );
+        // Without parameters, as before
+        assert_eq!(
+            frames(40, "").lines().next(),
+            Some("a3 ff 01 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5e")
+        );
+    }
+
+    #[test]
+    fn painted_scenes_are_cut_at_16_bytes() {
+        // 13 in the first frame and 16 in each of the others
+        for (length, frames) in [(14, 2), (29, 2), (30, 3), (13 + 16 * 300, 301)] {
+            let upload = vec![0x58; length];
+            let sent = painted_scene_frames(&upload).unwrap();
+            assert_eq!(sent.len(), frames * 20, "{length}");
+            assert_eq!(sent[4..6], (frames as u16).to_le_bytes(), "{length}");
+            assert_eq!(sent[sent.len() - 20..][..3], [0xa4, 0xff, 0xff]);
+        }
+        assert!(painted_scene_frames(&[0x58; 13]).is_err());
+        assert!(painted_scene_frames(&[]).is_err());
     }
 
     /// H6022 has two rules; the one matching the actual prefix must win.

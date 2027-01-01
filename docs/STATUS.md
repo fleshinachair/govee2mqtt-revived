@@ -131,9 +131,6 @@ has not been proven.
 * [#749](https://github.com/wez/govee2mqtt/issues/749): high processor use after a broker restart. It happens inside the
   bundled MQTT library (libmosquitto 2.0.9). Reading its code did not explain the
   reported trace, and it has not been reproduced. Restarting the add-on clears it.
-* H6020 without a Govee API key: effects chosen over the LAN do nothing. A
-  contributor tried five ways of sending them on their lamp and none was right
-  ([notes](FIELD_NOTES.md#scenes-over-the-lan)).
 
 ## Pull requests held back
 

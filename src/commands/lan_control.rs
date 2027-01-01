@@ -1,4 +1,4 @@
-use crate::ble::{Base64HexBytes, SegmentRgbLayout, SetSceneCode};
+use crate::ble::{Base64HexBytes, SegmentRgbLayout};
 use crate::lan_api::{Client, DiscoOptions};
 use crate::service::quirks::{resolve_quirk, LocalSegmentProtocol};
 use crate::undoc_api::GoveeUndocumentedApi;
@@ -115,37 +115,26 @@ impl LanControlCommand {
                 }
             }
             SubCommand::Scene { list, scene } => {
-                let mut scene_code_by_name = BTreeMap::new();
+                let mut effect_by_name = BTreeMap::new();
                 for category in GoveeUndocumentedApi::get_scenes_for_device(&device.sku).await? {
                     for scene in category.scenes {
                         for effect in scene.light_effects {
                             if effect.scene_code != 0 {
-                                scene_code_by_name.insert(
-                                    Uncased::new(scene.scene_name),
-                                    SetSceneCode::new(
-                                        effect.scene_code,
-                                        effect.scence_param,
-                                        device.sku.clone(),
-                                        Some(effect.scene_type),
-                                    ),
-                                );
+                                effect_by_name.insert(Uncased::new(scene.scene_name), effect);
                                 break;
                             }
                         }
                     }
                 }
                 if *list {
-                    for name in scene_code_by_name.keys() {
+                    for name in effect_by_name.keys() {
                         println!("{name}");
                     }
                 } else {
                     let scene =
                         Uncased::new(scene.clone().context("specify a scene name or --list")?);
-                    if let Some(code) = scene_code_by_name.get(&scene) {
-                        let encoded =
-                            Base64HexBytes::encode_for_sku("Generic:Light", code)?.base64();
-                        println!("Computed {encoded:?}");
-                        device.send_real(encoded).await?;
+                    if let Some(effect) = effect_by_name.get(&scene) {
+                        device.set_scene_effect(scene.as_str(), effect).await?;
                     } else {
                         anyhow::bail!("scene {scene} not found");
                     }
