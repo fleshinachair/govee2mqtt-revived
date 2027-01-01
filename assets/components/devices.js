@@ -4,6 +4,7 @@ import { live } from 'lit/directives/live.js';
 import { Task } from '@lit/task';
 import { timeAgo } from './timeago.js';
 import { ICONS } from './icons.js';
+import { report_version } from './version.js';
 
 const LAN_HELP_URL = 'https://github.com/fleshinachair/govee2mqtt-revived/blob/main/docs/LAN.md';
 
@@ -98,6 +99,7 @@ export class DeviceList extends LitElement {
         throw new Error(response.status);
       }
       const devices = await response.json();
+      report_version(devices[0]?.version);
       for (const item of devices) {
         this._load_effects(item);
       }

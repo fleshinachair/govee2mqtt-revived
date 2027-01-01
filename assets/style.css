@@ -21,6 +21,22 @@ body {
   gap: 0.25rem 1.25rem;
 }
 
+/* Stays in view, also where the page was scrolled down */
+gv-updated {
+  display: block;
+  position: sticky;
+  top: 0.5rem;
+  z-index: 1020;
+}
+
+.device-updated {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
 /* A dot before a line that says whether something is working */
 .device-state::before {
   content: "";

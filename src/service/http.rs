@@ -19,6 +19,7 @@ use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
 use crate::service::health::Health;
 use crate::service::state::StateHandle;
+use crate::version_info::govee_version;
 use anyhow::Context;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request};
@@ -137,6 +138,8 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
         /// The lights of the lamp that can be switched one by one. They are
         /// only reached over LAN
         pub parts: Vec<PartItem>,
+        /// Of the bridge, so that an open page can tell when it was updated
+        pub version: &'static str,
     }
 
     let devices: Vec<_> = devices
@@ -181,6 +184,7 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
                 controllable: d.is_controllable(),
                 group: d.is_group(),
                 parts,
+                version: govee_version(),
                 sku: d.sku,
                 id: d.id,
             }
