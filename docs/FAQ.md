@@ -364,6 +364,12 @@ The second line is there for lights only, and not when the change came within
 
 To be sure, stop the add-on for a while. If it still happens, it is not the bridge.
 
+## The web page looks the same after an update
+
+The top of the page shows the version it is from. If that is still the old one, load the
+page again. The Home Assistant app on a phone can keep the old page until you reset its
+frontend cache, which is in the app's own settings.
+
 ## Why are there so many updates?
 
 On purpose. This fork exists to get fixes to people quickly, so each fix is
