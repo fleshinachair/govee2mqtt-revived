@@ -514,12 +514,14 @@ fn quirk_table() -> Vec<Quirk> {
         // No LAN API. Without a quirk the IoT API is never used, and commands
         // go over the slow, rate limited Platform API.
         // <https://github.com/wez/govee2mqtt/issues/621>
-        Quirk::light("H6006", BULB),
+        // Its white ends at 2700 K, where the Platform API offers 2000 to 9000.
+        // So does that of the H6008 below (fleshinachair/govee2mqtt-revived#100).
+        Quirk::light("H6006", BULB).with_color_temp_range(2700, 6500),
         Quirk::light("H600D", BULB),
         Quirk::light("H601B", BULB),
         // The same, reported by an owner running these bulbs and strips
         Quirk::light("H6004", BULB).with_color_temp_range(2700, 6500),
-        Quirk::light("H6008", BULB),
+        Quirk::light("H6008", BULB).with_color_temp_range(2700, 6500),
         Quirk::light("H6009", BULB),
         Quirk::light("H612B", STRIP).with_color_temp_range(2700, 6500),
         // DreamView G1 Pro: commands over the Platform API are sometimes lost.
@@ -949,7 +951,7 @@ mod test {
 
     #[test]
     fn narrow_white_range_applies_without_the_platform_api() {
-        for sku in ["H60C1", "H61F5", "H705E"] {
+        for sku in ["H60C1", "H61F5", "H705E", "H6006", "H6008"] {
             let range = resolve_quirk(sku).and_then(|q| q.color_temp_range);
             assert_eq!(range, Some((2700, 6500)), "{sku}");
         }
