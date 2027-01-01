@@ -741,7 +741,7 @@ pub fn is_missing(updated: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 /// than Available.
 fn status_summary(state: Option<&DeviceState>, now: DateTime<Utc>) -> String {
     match state {
-        Some(state) if is_missing(state.updated, now) => "Missing",
+        Some(state) if state.is_missing(now) => "Missing",
         Some(DeviceState {
             online: Some(false),
             ..

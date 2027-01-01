@@ -11,7 +11,6 @@
 
 use crate::hass_mqtt::lamp_part::{command_lamp_part, shown_part_state};
 use crate::hass_mqtt::light::{effect_list, with_no_effect};
-use crate::hass_mqtt::sensor::is_missing;
 use crate::lamp_parts::{self, PartCommand};
 use crate::platform_api::DeviceType;
 use crate::service::account_login::LoginRefusal;
@@ -146,7 +145,7 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
             let ip = d.ip_addr();
             let missing = device_state
                 .as_ref()
-                .is_some_and(|state| is_missing(state.updated, now));
+                .is_some_and(|state| state.is_missing(now));
             let parts = lamp_parts::parts(&d.sku)
                 .iter()
                 .filter(|part| part.has_switch() && d.lan_device.is_some())

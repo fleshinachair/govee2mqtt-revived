@@ -758,6 +758,18 @@ pub struct DeviceState {
     pub updated: DateTime<Utc>,
 }
 
+/// The `source` of what a group was last asked to do, see
+/// `compute_assumed_group_state`
+const ASSUMED: &str = "ASSUMED";
+
+impl DeviceState {
+    /// Whether it is so old that the device has gone silent. What a group was
+    /// last asked to do does not get old: no report will ever replace it.
+    pub fn is_missing(&self, now: DateTime<Utc>) -> bool {
+        self.source != ASSUMED && crate::hass_mqtt::sensor::is_missing(self.updated, now)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UndocDeviceInfo {
     pub room_name: Option<String>,
@@ -891,7 +903,11 @@ impl Device {
     /// show Missing, if Home Assistant has not been told yet. A silent device
     /// changes nothing, so nothing else would republish its Status.
     pub fn missing_report_due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        missing_report_due(self.device_state()?.updated, self.missing_reported_for, now)
+        let state = self.device_state()?;
+        state
+            .is_missing(now)
+            .then(|| missing_report_due(state.updated, self.missing_reported_for, now))
+            .flatten()
     }
 
     pub fn is_ceiling_fan(&self) -> bool {
@@ -2511,7 +2527,7 @@ impl Device {
             scene: self.shown_scene_name().map(str::to_string),
             mode: None,
             mode_updated: None,
-            source: "ASSUMED",
+            source: ASSUMED,
             updated,
         })
     }
@@ -3947,6 +3963,22 @@ mod test {
         group.assume_group_light(GroupLight::Colour(red));
         let state = group.device_state().expect("assumed state");
         assert_eq!((state.color, state.kelvin), (red, 0));
+    }
+
+    /// revived#57: a group that was on was dimmed on the web page, and its
+    /// Status read Missing, a quarter of an hour after its last command
+    #[test]
+    fn a_group_does_not_go_missing() {
+        let later = Utc::now() + chrono::Duration::days(1);
+        let mut group = Device::new("GeneralGroup", "11263859");
+        group.assume_group_power(true);
+        assert!(!group.device_state().unwrap().is_missing(later));
+        assert_eq!(group.missing_report_due(later), None);
+
+        let mut light = Device::new("H6076", "AA:BB:CC:DD:EE:FF:11:22");
+        light.set_lan_device_status(LanDeviceStatus::default());
+        assert!(light.device_state().unwrap().is_missing(later));
+        assert!(light.missing_report_due(later).is_some());
     }
 
     #[test]
