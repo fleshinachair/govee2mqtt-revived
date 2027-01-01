@@ -1184,13 +1184,15 @@ impl SetSceneCode {
             return Ok(frames);
         }
 
+        // The count is one byte. Only some scenes of the H6811 and H70B3 are longer.
+        const TOO_LONG: &str = "the scene is too long to send";
         let mut data = vec![rules.line_prefix, 0x00, 0x01, 0x00 /* line count */];
         let mut num_lines = 0u8;
         let mut last_line_marker = 1;
 
         for b in bytes {
             if data.len().is_multiple_of(19) {
-                num_lines += 1;
+                num_lines = num_lines.checked_add(1).context(TOO_LONG)?;
 
                 data.push(rules.line_prefix);
                 last_line_marker = data.len();
@@ -1203,7 +1205,7 @@ impl SetSceneCode {
         // The last line uses 0xff as the indicator, rather than its line number
         data[last_line_marker] = 0xff;
         // back-patch the number of lines into the packet
-        data[3] = num_lines + 1;
+        data[3] = num_lines.checked_add(1).context(TOO_LONG)?;
 
         // Now apply padding and checksums
         let mut padded = vec![];
@@ -3554,6 +3556,19 @@ a4 ff ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 a4
             frames(40, "").lines().next(),
             Some("a3 ff 01 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5e")
         );
+    }
+
+    #[test]
+    fn a_scene_with_more_frames_than_can_be_counted_is_refused() {
+        // With the 0x02 in front: 15 bytes in the first frame, 17 in the others
+        let encode = |length: usize| {
+            let param = data_encoding::BASE64.encode(&vec![0x01; length]);
+            SetSceneCode::new(1, param, "H9999".to_string(), None).encode()
+        };
+        let longest = 14 + 17 * 254;
+        assert_eq!(encode(longest).unwrap().len(), 20 * 256);
+        assert!(encode(longest + 1).is_err());
+        assert!(encode(6000).is_err());
     }
 
     #[test]
