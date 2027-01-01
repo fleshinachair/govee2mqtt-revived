@@ -38,6 +38,8 @@ References such as `wez#739` are issues and pull requests in
 
 All of this is from jknysz's tests and suggestions.
 
+Thank you to Justin for the donation through Buy Me a Coffee.
+
 * **H6076: music effects go over the LAN.** Energic, Hopping, Dynamic, Calm, Strike,
   Vibrate and Bounce are sent straight to the lamp, as it often ignores them from
   Govee's cloud. Bounce was tried on a real lamp, by hand; the others were not. With
