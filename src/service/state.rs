@@ -424,6 +424,9 @@ impl State {
         let now = chrono::Utc::now();
         for device in self.devices_by_id.lock().await.values_mut() {
             device.outside_changes.commanded(now);
+            // A lamp that this switches on did not come back on by itself
+            // (revived#87)
+            device.off_watch.stop();
         }
     }
 
@@ -6910,6 +6913,29 @@ mod tests {
                     frame(&[0x33, 0x05, 0x13, 0x31, 25])
                 );
             }
+        }
+    }
+
+    /// revived#87: which lights a group or a Tap-to-Run switches on is not known
+    #[tokio::test]
+    async fn a_lamp_that_a_group_switched_on_did_not_come_back_by_itself() {
+        let state: StateHandle = Arc::new(State::new());
+        for (id, by_group) in [("AA:87:01", false), ("AA:87:02", true)] {
+            let said = |on| LanDeviceStatus {
+                on,
+                ..Default::default()
+            };
+            {
+                let mut lamp = state.device_mut("H6076", id).await;
+                lamp.note_command(Route::Lan, Setting::Power(false));
+                lamp.set_lan_device_status(said(false));
+            }
+            if by_group {
+                state.note_command_to_any_device().await;
+            }
+            let mut lamp = state.device_mut("H6076", id).await;
+            lamp.set_lan_device_status(said(true));
+            assert_eq!(lamp.off_watch.came_back_on(), u32::from(!by_group));
         }
     }
 
