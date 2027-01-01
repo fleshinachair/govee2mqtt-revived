@@ -4002,9 +4002,9 @@ impl State {
         anyhow::bail!("Unable to set scene for {device}");
     }
 
-    /// Switches a light to a music style with the `33 05 13` frame, with
-    /// automatic colours, or one colour when `colour` is given. Says which way
-    /// it went.
+    /// Switches a light to a music style with the `33 05 13` frame, and the
+    /// colours ahead of it where the style needs them: automatic colours, or one
+    /// colour when `colour` is given. Says which way it went.
     async fn send_music_style(
         &self,
         device: &Device,
@@ -4015,14 +4015,31 @@ impl State {
         // Of the styles that go through the account, only the older ones have
         // room for a colour. The others bring their own.
         let takes_colour = route == StyleRoute::Lan || style.shape == StyleShape::Inline;
-        let command = crate::ble::SetMusicStyle {
-            mode: crate::music::mode_byte(&device.sku),
-            style: style.profile,
-            sensitivity: sensitivity.min(crate::music::max_sensitivity(&device.sku)),
-            parameter: style.lan_parameter,
-            colour: colour.filter(|_| takes_colour).map(|c| [c.r, c.g, c.b]),
-        };
-        let encoded = Base64HexBytes::encode_for_sku("Generic:Light", &command)?.base64();
+        let colour = colour.filter(|_| takes_colour).map(|c| [c.r, c.g, c.b]);
+        let mode = crate::music::mode_byte(&device.sku);
+        let level = sensitivity.min(crate::music::max_sensitivity(&device.sku));
+        let encoded = if style.shape == StyleShape::OwnPalette {
+            let command = crate::ble::SetMusicPalette {
+                mode,
+                profile: style.profile,
+                colors: match colour {
+                    Some(colour) => vec![colour; crate::music::FEWEST_OWN_COLOURS],
+                    None => crate::music::RAINBOW.to_vec(),
+                },
+                sensitivity: level,
+            };
+            Base64HexBytes::encode_for_sku("Generic:Light", &command)?
+        } else {
+            let command = crate::ble::SetMusicStyle {
+                mode,
+                style: style.profile,
+                sensitivity: level,
+                parameter: style.lan_parameter,
+                colour,
+            };
+            Base64HexBytes::encode_for_sku("Generic:Light", &command)?
+        }
+        .base64();
         let label = format!("set music style {} (sensitivity {sensitivity})", style.name);
         match route {
             StyleRoute::AccountFirst => {
@@ -7027,6 +7044,33 @@ pub(crate) mod tests {
         );
         let device = state.device_by_id(ID).await.unwrap();
         assert_eq!(device.active_scene_name(), Some("Music: Bounce"));
+
+        // One that needs its colours first
+        let torch = device.direct_music_style("Music: Torch").unwrap();
+        let red = Some(DeviceColor { r: 255, g: 0, b: 0 });
+        let frame = |bytes: &[u8]| Base64HexBytes::with_bytes(bytes.to_vec()).base64();
+        for (colour, first, second) in [
+            (
+                None,
+                "a3000102415007ff0000ff7f00ffff0000ff00",
+                "a3ff0000ff00ffff8b00ff",
+            ),
+            (red, "a3000102415004ff0000ff0000ff0000ff0000", "a3ff"),
+        ] {
+            state
+                .send_music_style(&device, torch, 100, colour)
+                .await
+                .unwrap();
+            let hex = |text: &str| {
+                let bytes = data_encoding::HEXLOWER.decode(text.as_bytes()).unwrap();
+                frame(&bytes)
+            };
+            let activation = frame(&[0x33, 0x05, 0x0f, 0x50, 99]);
+            assert_eq!(
+                recv_lan_pt_real(&sock).await,
+                [hex(first), hex(second), activation].concat()
+            );
+        }
     }
 
     /// revived#98: a light that a group had changed was shown as before until

@@ -888,18 +888,28 @@ fn music_palette_frames(
             tail.extend_from_slice(suffix);
             Some(tail)
         }
-        StyleShape::Inline | StyleShape::NameOnly => None,
+        StyleShape::Inline | StyleShape::OwnPalette | StyleShape::NameOnly => None,
     };
 
     let encoded = match (dialect, tail) {
-        (MusicDialect::Classic, _) => crate::ble::Base64HexBytes::encode_for_sku(
-            "Generic:Light",
-            &crate::ble::SetMusicPalette {
-                profile: style.profile,
-                colors,
-                sensitivity: command.sensitivity,
-            },
-        )?,
+        (MusicDialect::Classic, _) => {
+            // More has not been tried on the models with this dialect
+            anyhow::ensure!(
+                colors.len() <= 7,
+                "{} takes at most 7 colours, got {}",
+                device.sku,
+                colors.len()
+            );
+            crate::ble::Base64HexBytes::encode_for_sku(
+                "Generic:Light",
+                &crate::ble::SetMusicPalette {
+                    mode: crate::music::mode_byte(&device.sku),
+                    profile: style.profile,
+                    colors,
+                    sensitivity: command.sensitivity,
+                },
+            )?
+        }
         (MusicDialect::Fragmented { .. }, None) => {
             if colors.len() > 1 {
                 log::warn!(

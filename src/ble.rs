@@ -1185,10 +1185,10 @@ impl SetSceneCode {
 /// ```text
 /// a3 00 01 02 41 <profile> <ncolors> <first 12 palette bytes>
 /// a3 ff <remaining palette bytes>
-/// 33 05 13 <profile> <sensitivity>
+/// 33 05 <mode> <profile> <sensitivity>
 /// ```
 ///
-/// The palette body is `ncolors` RGB triples; with at most 7 colours the
+/// The palette body is `ncolors` RGB triples; with at most 8 colours the
 /// classic dialect always fits in exactly two `a3` fragments. `profile`
 /// is the SKU-specific style id from [`crate::music::music_profile`] —
 /// it is not the Platform API's `musicMode` enum value.
@@ -1202,6 +1202,8 @@ impl SetSceneCode {
 /// per-frame semantics in `docs/MUSIC_MODE.md`.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct SetMusicPalette {
+    /// See [`crate::music::mode_byte`]
+    pub mode: u8,
     pub profile: u8,
     pub colors: Vec<[u8; 3]>,
     pub sensitivity: u8,
@@ -1210,8 +1212,8 @@ pub struct SetMusicPalette {
 impl SetMusicPalette {
     fn encode(&self) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(
-            (1..=7).contains(&self.colors.len()),
-            "music palette wants 1..=7 colours, got {}",
+            (1..=8).contains(&self.colors.len()),
+            "music palette wants 1..=8 colours, got {}",
             self.colors.len()
         );
         anyhow::ensure!(
@@ -1242,7 +1244,7 @@ impl SetMusicPalette {
         frames.append(&mut finish(vec![
             0x33,
             0x05,
-            0x13,
+            self.mode,
             self.profile,
             self.sensitivity,
         ]));
@@ -3920,6 +3922,7 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
     #[test]
     fn music_palette_four_colours() {
         let command = SetMusicPalette {
+            mode: 0x13,
             profile: 0x72,
             colors: vec![
                 [0xff, 0x7a, 0x00],
@@ -3940,11 +3943,12 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
         );
     }
 
-    /// Seven colours is the classic-dialect maximum: 21 palette bytes,
-    /// split 12 into the first fragment and 9 into the `a3 ff` tail.
+    /// 21 palette bytes, split 12 into the first fragment and 9 into the
+    /// `a3 ff` tail.
     #[test]
     fn music_palette_seven_colours_spills_into_tail() {
         let command = SetMusicPalette {
+            mode: 0x13,
             profile: 0x33,
             colors: (1..=7u8).map(|i| [i, 2 * i, 3 * i]).collect(),
             sensitivity: 100,
@@ -3960,9 +3964,41 @@ a3 ff 05 0a 0f 06 0c 12 07 0e 15 00 00 00 00 00 00 00 00 58
         );
     }
 
+    /// What the Govee app sent an H6076 for Torch, as jknysz recorded it
+    /// (fleshinachair/govee2mqtt-revived#91)
+    #[test]
+    fn music_palette_of_an_h6076_as_the_app_sends_it() {
+        let blue = [0x00, 0x80, 0xff];
+        let command = SetMusicPalette {
+            mode: 0x0f,
+            profile: 0x50,
+            colors: vec![
+                [0x50, 0xb7, 0x91],
+                blue,
+                blue,
+                blue,
+                [0x80, 0x5f, 0x80],
+                [0xff, 0x2c, 0x43],
+                [0xff, 0x02, 0xea],
+                [0xff, 0x00, 0xf1],
+            ],
+            sensitivity: 99,
+        };
+
+        k9::snapshot!(
+            hex_lines(&command.encode().unwrap()),
+            "
+a3 00 01 02 41 50 08 50 b7 91 00 80 ff 00 80 ff 00 80 ff b0
+a3 ff 80 5f 80 ff 2c 43 ff 02 ea ff 00 f1 00 00 00 00 00 8a
+33 05 0f 50 63 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a
+"
+        );
+    }
+
     #[test]
     fn music_palette_rejects_bad_input() {
         let base = SetMusicPalette {
+            mode: 0x13,
             profile: 0x72,
             colors: vec![[255, 0, 0]],
             sensitivity: 99,
@@ -3975,7 +4011,7 @@ a3 ff 05 0a 0f 06 0c 12 07 0e 15 00 00 00 00 00 00 00 00 58
         assert!(empty.encode().is_err());
 
         let too_many = SetMusicPalette {
-            colors: vec![[0, 0, 0]; 8],
+            colors: vec![[0, 0, 0]; 9],
             ..base.clone()
         };
         assert!(too_many.encode().is_err());
@@ -4297,6 +4333,7 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
     #[test]
     fn music_palette_is_registered_for_generic_lights() {
         let command = SetMusicPalette {
+            mode: 0x13,
             profile: 0x72,
             colors: vec![[255, 0, 0]],
             sensitivity: 99,

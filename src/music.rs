@@ -48,10 +48,30 @@ pub enum StyleShape {
     /// No `a3` palette at all: one colour rides inside the activation
     /// frame. [`crate::ble::SetMusicInline`].
     Inline,
+    /// Switched on with the palette [`RAINBOW`] ahead of the activation frame,
+    /// without which the light has no colours to play it in.
+    /// [`crate::ble::SetMusicPalette`].
+    OwnPalette,
     /// Only the id is known, which names the style in a report. It needs a
     /// palette upload that nobody has tried from here, so it is never sent.
     NameOnly,
 }
+
+/// What the Govee app starts an [`StyleShape::OwnPalette`] style with,
+/// according to teh-hippo/ha-govee-led-ble
+pub const RAINBOW: [[u8; 3]; 7] = [
+    [0xff, 0x00, 0x00],
+    [0xff, 0x7f, 0x00],
+    [0xff, 0xff, 0x00],
+    [0x00, 0xff, 0x00],
+    [0x00, 0x00, 0xff],
+    [0x00, 0xff, 0xff],
+    [0x8b, 0x00, 0xff],
+];
+
+/// The fewest colours that the Govee app takes for every
+/// [`StyleShape::OwnPalette`] style: Luminous wants this many
+pub const FEWEST_OWN_COLOURS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MusicStyle {
@@ -170,6 +190,16 @@ const fn floor_lamp(name: &'static str, profile: u8, lan_parameter: Option<u8>) 
         profile,
         shape: StyleShape::Inline,
         lan_parameter,
+    }
+}
+
+/// A style of the H6076 that needs its colours uploaded first
+const fn own_palette(name: &'static str, profile: u8) -> MusicStyle {
+    MusicStyle {
+        name,
+        profile,
+        shape: StyleShape::OwnPalette,
+        lan_parameter: None,
     }
 }
 
@@ -394,9 +424,12 @@ static MUSIC_PROFILES: &[SkuMusicProfiles] = &[
     // to this lamp, and it leaves the network when the app sends one over Wi-Fi.
     // jknysz read the ids from its `aa 05 0f` report (Wi-Fi 1.00.34, BLE
     // 1.04.11) and sent Bounce over the LAN: it played and the lamp stayed
-    // connected. The frames of the others are those that
+    // connected. So did Calm and Dynamic, which Govee lists where the app has
+    // one Rhythm with a switch. The frames of the others are those that
     // teh-hippo/ha-govee-led-ble has for this lamp, not tried over the LAN.
-    // Govee lists Calm and Dynamic where the app has one Rhythm with a switch.
+    // The palette frames are what the app sent for Torch, as jknysz recorded
+    // it. The app offers the other four the same settings: only colours.
+    // Separation has more, which are not known.
     SkuMusicProfiles {
         sku: "H6076",
         activation: Some(StyleRoute::Lan),
@@ -410,11 +443,11 @@ static MUSIC_PROFILES: &[SkuMusicProfiles] = &[
             floor_lamp("Vibrate", 0x07, None),
             floor_lamp("Bounce", 0x08, None),
             name_only("Separation", 0x32),
-            name_only("Skittles", 0x4d),
-            name_only("CandyCrush", 0x4e),
-            name_only("Fusion", 0x4f),
-            name_only("Torch", 0x50),
-            name_only("Luminous", 0x51),
+            own_palette("Skittles", 0x4d),
+            own_palette("CandyCrush", 0x4e),
+            own_palette("Fusion", 0x4f),
+            own_palette("Torch", 0x50),
+            own_palette("Luminous", 0x51),
         ],
     },
 ];
@@ -647,8 +680,10 @@ mod test {
         assert_eq!(direct("H6076", "Bounce"), Some((lan, 0x08, None)));
         assert_eq!(direct("H6076", "Dynamic"), Some((lan, 0x04, Some(1))));
         assert_eq!(direct("H6076", "Calm"), Some((lan, 0x04, Some(0))));
-        // These need an upload, so they are named but not sent
-        assert_eq!(direct("H6076", "Torch"), None);
+        assert_eq!(direct("H6076", "Torch"), Some((lan, 0x50, None)));
+        // Its upload is not known, so it is named but not sent
+        assert_eq!(direct("H6076", "Separation"), None);
+        assert_eq!(music_style_name("H6076", 0x32), Some("Separation"));
         assert_eq!(music_style_name("H6076", 0x50), Some("Torch"));
     }
 

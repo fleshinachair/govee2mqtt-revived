@@ -175,11 +175,26 @@ Bounce have no parameter byte. Calm and Dynamic are the app's Rhythm with its sw
 
 jknysz sent Bounce this way, and the lamp played it and stayed on the network, which it
 leaves when the Govee app sets a music mode over Wi-Fi
-([#91](https://github.com/fleshinachair/govee2mqtt-revived/issues/91)). The others are as
-in [teh-hippo/ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble) and not
-tried over the LAN. Separation, Skittles, CandyCrush, Fusion, Torch and Luminous need a
-palette upload first, so they still go through the Platform API, which this lamp often
-ignores.
+([#91](https://github.com/fleshinachair/govee2mqtt-revived/issues/91)). Calm and Dynamic
+work too. The others are as in
+[teh-hippo/ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble) and not
+tried over the LAN.
+
+Skittles, CandyCrush, Fusion, Torch and Luminous need their colours first, in the two
+`a3` frames of the classic dialect:
+
+```text
+a3 00 01 02 41 <style> <ncolors> <first 12 colour bytes>
+a3 ff <remaining colour bytes>
+33 05 0f <style> <sensitivity 0-99>
+```
+
+jknysz recorded these frames for Torch, with eight colours, when a Tap-to-Run of the
+Govee app set it. The bridge sends seven colours from red to violet, which the app starts
+with according to teh-hippo/ha-govee-led-ble, or the one given with the effect. Not yet
+tried over the LAN. Separation also has a separation point and a gradient in the app,
+whose bytes are not known here, so it still goes through the Platform API, which this lamp
+often ignores.
 
 ## Supported devices
 
@@ -199,7 +214,7 @@ SKUs, and ids are not portable. The mapped SKUs live in
 | H8057 | Flood lights, four heads | fragmented, 17 | Waves, Shiny, Hopping (background), Flow, Colorful |
 | H2800 | Monitor light bar | read-back only, styles over LAN | Rhythm, Rolling, Smudge, Wave, MusicSurround, Hopping, Energic, Gradient Movement, Cover, Sway |
 | H6022 | Table lamp | styles through the account or LAN, no palette | Rhythm, Rolling, Energic, Spectrum |
-| H6076 | Floor lamp | styles over LAN, no palette | Energic, Hopping, Dynamic, Calm, Strike, Vibrate, Bounce; named only: Separation, Skittles, CandyCrush, Fusion, Torch, Luminous |
+| H6076 | Floor lamp | styles over LAN, no palette of your own | Energic, Hopping, Dynamic, Calm, Strike, Vibrate, Bounce, Skittles, CandyCrush, Fusion, Torch, Luminous; named only: Separation |
 | H612F | LED strip | styles through the account or LAN, no palette; not confirmed | Rhythm, Sprouting, Shiny |
 
 The style ids above were captured from app traffic and visually verified
