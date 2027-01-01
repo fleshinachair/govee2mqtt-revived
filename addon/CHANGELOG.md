@@ -1,5 +1,15 @@
 # Changelog
 
+## One hundred and first pre-release
+
+- H6076: most music effects go over the LAN
+- Web page: scrolling past the White slider on a phone no longer ends the effect on show
+- Web page: groups have a Brightness slider, no Color where they have none, and are no longer dimmed after a while. Their Status no longer turns to Missing
+- Web page: shows the version, and refreshes itself after an update
+- The log no longer says that a light came back on when a group or Tap-to-Run switched it on
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## One hundredth pre-release
 
 - Web page: On and Off buttons for the separate lights of an H60B0 and H16B0 with LAN control

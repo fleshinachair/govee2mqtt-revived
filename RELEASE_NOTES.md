@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): one hundredth pre-release
+# Govee to MQTT (Revived): one hundred and first pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -33,6 +33,27 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the one hundredth pre-release
+
+All of this is from jknysz's tests and suggestions.
+
+* **H6076: music effects go over the LAN.** Energic, Hopping, Dynamic, Calm, Strike,
+  Vibrate and Bounce are sent straight to the lamp, as it often ignores them from
+  Govee's cloud. Bounce was tried on a real lamp, by hand; the others were not. With
+  your Govee account, a style picked in the app is shown by name too, except Rhythm
+  (#91).
+* **Scrolling past the White slider on a phone no longer ends the effect on show**, and
+  the tile no longer flashes white (#94).
+* **Groups on the web page**: a Brightness slider where Govee offers one, no Color for a
+  group that can only be switched (#98), and no dimmed icon a quarter of an hour after
+  the last command. Their Status in Home Assistant no longer turns to Missing either
+  (#57).
+* **The web page says when the bridge was updated** and refreshes itself after 60 seconds,
+  or at once with a button. It waits while you are using it. The version is in the header
+  (#99). A page that is open now has to be refreshed by hand one more time.
+* The log no longer says that a light "came back on" when a group or a Tap-to-Run
+  switched it on (#87).
 
 ## New since the ninety-ninth pre-release
 

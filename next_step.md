@@ -37,7 +37,23 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundredth pre-release
+## Status: one hundred and first pre-release
+
+On 2027-01-01, all from jknysz:
+
+* fleshinachair/govee2mqtt-revived#91: music styles of the H6076 over LAN (`music.rs`,
+  `mode_byte`). Only Bounce was tried. Six styles need an `a3` palette upload, not built.
+* fleshinachair/govee2mqtt-revived#94: under a finger the White slider holds `white`
+  instead of `kelvin`, so nothing has to be put back when the finger scrolls.
+* fleshinachair/govee2mqtt-revived#57: what a group was last asked does not go Missing
+  (`DeviceState::is_missing`).
+* fleshinachair/govee2mqtt-revived#98 and #99: `/api/devices` has `supports_rgb`,
+  `supports_brightness` and `version`; `assets/components/version.js` has the banner.
+* fleshinachair/govee2mqtt-revived#87: a command to any device ends `off_watch` too.
+
+---
+
+## Earlier status: one hundredth pre-release
 
 On 2027-01-01, from jknysz's reports:
 
