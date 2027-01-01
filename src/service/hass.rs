@@ -4475,4 +4475,25 @@ mod group_command_test {
             ]
         );
     }
+
+    /// revived#94: the web page sends a colour without switching the group on
+    /// first, and the group then had no state to show
+    #[tokio::test]
+    async fn a_group_given_a_colour_is_taken_to_be_on() {
+        let _serialized = live_path_guard();
+        let (base_url, _) = capture_server();
+        let state = group_state(base_url).await;
+        let group = state.device_by_id(GROUP).await.unwrap();
+        assert!(group.device_state().is_none());
+
+        state
+            .device_set_color_rgb(&group, 255, 0, 255)
+            .await
+            .unwrap();
+
+        let group = state.device_by_id(GROUP).await.unwrap();
+        let shown = group.device_state().expect("what was last asked of it");
+        assert!(shown.on);
+        assert_eq!((shown.color.r, shown.color.g, shown.color.b), (255, 0, 255));
+    }
 }

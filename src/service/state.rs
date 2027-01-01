@@ -3098,15 +3098,17 @@ impl State {
         }
     }
 
-    /// Notes what a group was just asked to show, and reports it. Any other
-    /// device is left alone.
+    /// Notes what a group was just asked to show, and that it is on, as Home
+    /// Assistant takes it to be, and reports it. Any other device is left alone.
     async fn assume_group_light(self: &Arc<Self>, device: &Device, light: GroupLight) {
         if !device.is_group() {
             return;
         }
-        self.device_mut(&device.sku, &device.id)
-            .await
-            .assume_group_light(light);
+        {
+            let mut group = self.device_mut(&device.sku, &device.id).await;
+            group.assume_group_light(light);
+            group.assume_group_power(true);
+        }
         if let Err(err) = self.notify_of_state_change(&device.id).await {
             log::error!("Failed to report what {device} was asked to show: {err:#}");
         }
@@ -3693,6 +3695,11 @@ impl State {
         }
         self.forget_wide_segments(device).await;
         let path = self.send_scene(device, scene, music_color).await?;
+        // Without a power state a group has no state at all, and the web page
+        // could not show the effect (revived#94)
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .assume_group_power(true);
         // A scene is not read back, so report it now rather than at the next
         // poll, which can be half a minute away
         if let Err(err) = self.notify_of_state_change(&device.id).await {
@@ -6270,6 +6277,44 @@ mod tests {
     /// What it guards: the `Device` a control command holds is a clone taken by
     /// `resolve_device_for_control` *before* it acquires the per-device permit,
     /// so a slider write landing while the command queues is absent from it.
+    /// revived#94: an effect set on the web page played, but the group had no
+    /// state to show it in
+    #[tokio::test]
+    async fn a_group_shows_the_effect_it_was_given() {
+        use crate::platform_api::test::{capture_server, live_path_guard, music_device};
+
+        let _serialized = live_path_guard();
+        let (base_url, _) = capture_server();
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+        for sku in ["SameModeGroup", "H6159"] {
+            let mut info = music_device();
+            info.sku = sku.to_string();
+            info.device = format!("effect-on-{sku}");
+            state
+                .device_mut(&info.sku, &info.device)
+                .await
+                .set_http_device_info(info.clone());
+            let device = state.device_by_id(&info.device).await.expect("in the map");
+            state
+                .device_set_scene(&device, "Music: Rhythm")
+                .await
+                .expect("accepted");
+        }
+
+        let group = state.device_by_id("effect-on-SameModeGroup").await.unwrap();
+        let shown = group.device_state().expect("what was last asked of it");
+        assert!(shown.on);
+        assert_eq!(shown.scene.as_deref(), Some("Music: Rhythm"));
+        // Any other light says itself whether it is on
+        let light = state.device_by_id("effect-on-H6159").await.unwrap();
+        assert!(light.device_state().is_none());
+    }
+
     #[tokio::test]
     async fn device_set_scene_sends_the_freshly_stored_sensitivity() {
         use crate::platform_api::test::{capture_server, live_path_guard, music_device};
