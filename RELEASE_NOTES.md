@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): one hundred and second pre-release
+# Govee to MQTT (Revived): one hundred and third pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -33,6 +33,13 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the one hundred and second pre-release
+
+* **Lights in a Govee group catch up sooner.** After a command for a group, or a
+  Tap-to-Run, the bridge asks the lights with LAN control for their state within
+  seconds. It does not know which lights are in the group, and noticed only at its
+  regular check, up to half a minute later. Prompted by jknysz's test (#98).
 
 ## New since the one hundred and first pre-release
 

@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the one hundred and third pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A group made in the Govee app, of lights with LAN control | Switch the group from Home Assistant or the web page | Whether each light shows the change within about 10 seconds |
+
 New in the one hundred and second pre-release:
 
 | You have | Try | Tell us |
@@ -77,7 +83,6 @@ New in the one hundred and first pre-release:
 | You have | Try | Tell us |
 |---|---|---|
 | An H6076 with LAN control | Pick Music: Energic, Hopping, Strike, Vibrate, Calm and Dynamic | Which ones the lamp plays, and whether Calm and Dynamic are the right way round |
-| A group made in the Govee app | Move its Brightness slider on the web page | Whether the lights follow |
 
 New in the one hundredth pre-release:
 

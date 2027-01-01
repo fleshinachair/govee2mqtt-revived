@@ -1,5 +1,11 @@
 # Changelog
 
+## One hundred and third pre-release
+
+- Lights with LAN control show what a Govee group or a Tap-to-Run did to them within seconds, not up to half a minute later
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## One hundred and second pre-release
 
 - New page, Learn from the Govee app: records what a device reports while you change something in the app, to paste into a GitHub issue

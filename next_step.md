@@ -37,7 +37,17 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundred and second pre-release
+## Status: one hundred and third pre-release
+
+On 2027-01-01: `State::look_at_lan_devices` asks all devices on the LAN for their status
+2 and 6 seconds after a command for a group or a Tap-to-Run. In
+fleshinachair/govee2mqtt-revived#98 the web page showed an H6076 as before until jknysz
+loaded it again. That the regular poll, every 30 seconds, was the cause is likely but not
+confirmed. The same report confirms the Brightness slider of groups.
+
+---
+
+## Earlier status: one hundred and second pre-release
 
 On 2027-01-01, asked for by the maintainer: a way to see what the Govee app does.
 
