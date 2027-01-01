@@ -37,7 +37,23 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-ninth pre-release
+## Status: one hundredth pre-release
+
+On 2027-01-01, from jknysz's reports:
+
+* fleshinachair/govee2mqtt-revived#97: the web page switches the parts in
+  `lamp_parts.rs` that have an off switch (`/api/device/<id>/part/<part>/power/on`), and
+  a part that nothing is known of is published as unknown (`shown_part_state`).
+* fleshinachair/govee2mqtt-revived#94: any light command or effect given to a group
+  counts as "on", whoever sends it. An effect hides the earlier colour on the page.
+
+Left as it is: a light that resumes an effect by itself when it is switched on shows its
+last white or colour, because its LAN status names no effect. The lights in a group do
+not show an effect sent to the group either: the bridge does not know who is in it.
+
+---
+
+## Earlier status: ninety-ninth pre-release
 
 On 2026-12-31, fleshinachair/govee2mqtt-revived#96 by MatrixJson: the speeds of the
 H1310 and H1370 leave the effect list of their light; one that is sent as an effect

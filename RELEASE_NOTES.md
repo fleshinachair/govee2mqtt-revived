@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-ninth pre-release
+# Govee to MQTT (Revived): one hundredth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -34,6 +34,22 @@ cannot recover by itself, and relies on being restarted.
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
 
+## New since the ninety-ninth pre-release
+
+* **The web page switches the separate lights of an H60B0 and H16B0**: Ripple Light,
+  Side Light and Lower Light, or Bar, Upper Ring and Lower Ring. It needs LAN control.
+  The lamp does not report these, so the page shows what was last asked for, and
+  neither button is pressed while that is not known. Suggested by jknysz (#97). Not
+  tried on a real lamp from the web page yet.
+* **Those part lights no longer read Off when nothing is known of them.** After a
+  restart of the bridge they stayed Off in Home Assistant while the lamp was on. They
+  now read Unknown until you set one. Found by jknysz (#97).
+* **A group shows the effect or colour you give it on the web page.** It did so only
+  once the group had been switched on or off. Found by jknysz (#94).
+* **While an effect plays, the web page no longer shows the colour from before it.**
+  The tile and Color show a blend of colours instead, and White is faded. Found by
+  jknysz (#94).
+
 ## New since the ninety-eighth pre-release
 
 * **Ceiling fans H1310 and H1370: the fan speeds are no longer among the light's
@@ -42,7 +58,8 @@ References such as `wez#739` are issues and pull requests in
   scene it was showing. The bridge's own web page listed the speeds with the scenes, so
   the speed can no longer be set there. By MatrixJson (#96), who tried it on an H1310.
 * **Every way of setting a fan speed now starts a fan that is stopped**, and Home
-  Assistant shows it as on without a Govee account too. Not tried on a real fan.
+  Assistant shows it as on without a Govee account too. MatrixJson has since tried the
+  select, the fan entity and an effect on an H1310, with a Govee account.
 
 ## New since the ninety-seventh pre-release
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## One hundredth pre-release
+
+- Web page: On and Off buttons for the separate lights of an H60B0 and H16B0 with LAN control
+- The experimental part lights read Unknown, not Off, until one is set
+- Web page: a group shows the effect or colour it was given
+- Web page: while an effect plays, the tile and Color no longer show an earlier colour
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-ninth pre-release
 
 - The speeds of the ceiling fans H1310 and H1370 are no longer among the light's effects. Use the fan entity or the Fan Speed select. Automations that pick a speed as an effect keep working

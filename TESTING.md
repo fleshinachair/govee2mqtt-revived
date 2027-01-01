@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the one hundredth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H60B0 or H16B0 with LAN control | Switch one of its lights with the buttons on the web page | Whether the right light reacts, and whether the page agrees with the lamp |
+
 New in the ninety-ninth pre-release:
 
 | You have | Try | Tell us |
