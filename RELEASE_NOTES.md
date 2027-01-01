@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): one hundred and third pre-release
+# Govee to MQTT (Revived): one hundred and fourth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -33,6 +33,27 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the one hundred and third pre-release
+
+* **H6020: effects work over the LAN**, so without a Govee API key too. They did nothing
+  before. hanspi61 worked out how this lamp wants them and tried six with their own
+  script (#101), from what
+  [teh-hippo/ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble) sends over
+  Bluetooth. Not yet tried through the bridge. The lamp plays no sound with them, and
+  their speed can't be set.
+* **H6076: Torch, Skittles, CandyCrush, Fusion and Luminous go over the LAN**, like the
+  other music effects, in the colours from red to violet or in the one you give with the
+  effect. jknysz recorded what the app sends for Torch with the new **Learn from the Govee
+  app** page (#91), so that page works on a real lamp. Not yet tried over the LAN.
+  Separation still goes through Govee's cloud.
+* **H6006 and H6008: white goes from 2700 to 6500 K**, as in the Govee app. Home Assistant
+  offered 2000 to 9000 K, and the bulbs stopped at 2700 K. Reported by jknysz (#100).
+* Three very long effects, two of the H6811 and one of the H70B3, are no longer sent over
+  the LAN, as the light would get a garbled upload. They go through Govee's cloud if you
+  have an API key.
+* If the web page looks the same after an update, see
+  [the FAQ](docs/FAQ.md#the-web-page-looks-the-same-after-an-update).
 
 ## New since the one hundred and second pre-release
 

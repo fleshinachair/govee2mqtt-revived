@@ -1,5 +1,13 @@
 # Changelog
 
+## One hundred and fourth pre-release
+
+- H6020: effects work over the LAN, without a Govee API key too
+- H6076: the music effects Torch, Skittles, CandyCrush, Fusion and Luminous go over the LAN
+- H6006 and H6008: white goes from 2700 to 6500 K, not 2000 to 9000 K
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## One hundred and third pre-release
 
 - Lights with LAN control show what a Govee group or a Tap-to-Run did to them within seconds, not up to half a minute later

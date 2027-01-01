@@ -37,7 +37,23 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundred and third pre-release
+## Status: one hundred and fourth pre-release
+
+On 2027-01-01:
+
+* fleshinachair/govee2mqtt-revived#101, from hanspi61: scenes of the H6020 over the LAN
+  (`PAINTED_SCENE_SKUS`, `painted_scene_frames`, `scene_messages`). They tried the frames
+  with their own script, not through the bridge. Not built: the scene's sound and speed.
+  The H1310 library has the same form, not tried.
+* fleshinachair/govee2mqtt-revived#91, from jknysz: Torch and four more styles of the
+  H6076 with an `a3` palette ahead (`StyleShape::OwnPalette`). Only Torch was recorded.
+  Not built: Separation, and colours of your own through `set-music-palette`.
+* fleshinachair/govee2mqtt-revived#100, from jknysz: the white range of the H6006 and
+  H6008. That of the H6009 is not known.
+
+---
+
+## Earlier status: one hundred and third pre-release
 
 On 2027-01-01: `State::look_at_lan_devices` asks all devices on the LAN for their status
 2 and 6 seconds after a command for a group or a Tap-to-Run. In

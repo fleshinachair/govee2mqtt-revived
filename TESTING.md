@@ -66,6 +66,14 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the one hundred and fourth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H6020 with LAN control, and no API key or `prefer_lan_scenes` on | Pick a few effects, such as Spring, Fireworks and Jellyfish | Whether each looks as in the Govee app |
+| An H6076 with LAN control | Pick Music: Torch, then Skittles, CandyCrush, Fusion and Luminous | Which ones the lamp plays, and in which colours |
+| An H6006 or H6008 | Set the warmest and coolest white in Home Assistant | Whether the bulb takes both |
+
 New in the one hundred and third pre-release:
 
 | You have | Try | Tell us |
