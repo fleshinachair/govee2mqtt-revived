@@ -44,6 +44,9 @@ addresses and sign-in details. It does include device models, what they can do,
 and their latest readings, such as temperature or presence. Issues are public,
 so read it before you attach it.
 
+Can the Govee app do something that the bridge can't? **Learn from the Govee app** on the
+same page [records what is needed to add it](docs/FAQ.md#the-govee-app-can-do-something-that-the-bridge-cant-how-can-i-help).
+
 If the web page will not open,
 [open an issue](https://github.com/fleshinachair/govee2mqtt-revived/issues/new/choose)
 with your device model (such as H6159), the version, and the log. Check the log

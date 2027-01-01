@@ -14,6 +14,7 @@ use crate::hass_mqtt::light::{effect_list, with_no_effect};
 use crate::lamp_parts::{self, PartCommand};
 use crate::platform_api::DeviceType;
 use crate::service::account_login::LoginRefusal;
+use crate::service::app_recorder;
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
@@ -138,6 +139,9 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
         /// The lights of the lamp that can be switched one by one. They are
         /// only reached over LAN
         pub parts: Vec<PartItem>,
+        /// Whether the "Learn from the Govee app" page can record it: it
+        /// reports to the Govee account
+        pub recordable: bool,
         /// Of the bridge, so that an open page can tell when it was updated
         pub version: &'static str,
     }
@@ -184,6 +188,10 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
                 controllable: d.is_controllable(),
                 group: d.is_group(),
                 parts,
+                recordable: d
+                    .undoc_device_info
+                    .as_ref()
+                    .is_some_and(|info| info.entry.device_ext.device_settings.topic.is_some()),
                 version: govee_version(),
                 sku: d.sku,
                 id: d.id,
@@ -483,6 +491,45 @@ async fn login_resend(
     }
 }
 
+#[derive(Deserialize)]
+struct WhatToRecord {
+    device: String,
+}
+
+/// Starts to record what a device reports, for the "Learn from the Govee app"
+/// page. A JSON body is asked for, as in `login_resend`.
+async fn recording_start(
+    State(state): State<StateHandle>,
+    body: Result<Json<WhatToRecord>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(WhatToRecord { device }) = body.map_err(bad_request)?;
+    let device = resolve_device_read_only(&state, &device).await?;
+    if !app_recorder::start(&state, &device)
+        .await
+        .map_err(generic)?
+    {
+        return Err(response_with_code(
+            StatusCode::CONFLICT,
+            format!("{device} cannot be asked for its status through the Govee account"),
+        ));
+    }
+    Ok(Json(state.app_recorder().view()).into_response())
+}
+
+async fn recording_stop(
+    State(state): State<StateHandle>,
+    body: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Result<Response, Response> {
+    let _ = body.map_err(bad_request)?;
+    app_recorder::stop(&state).await.map_err(generic)?;
+    Ok(Json(state.app_recorder().view()).into_response())
+}
+
+/// The latest recording, or null
+async fn recording_view(State(state): State<StateHandle>) -> Response {
+    Json(state.app_recorder().view()).into_response()
+}
+
 async fn redirect_to_index() -> Response {
     axum::response::Redirect::to("assets/index.html").into_response()
 }
@@ -535,6 +582,15 @@ fn build_router(state: StateHandle) -> Router {
         .route(
             "/api/login/resend",
             post(login_resend).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route("/api/recording", get(recording_view))
+        .route(
+            "/api/recording/start",
+            post(recording_start).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/recording/stop",
+            post(recording_stop).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/", get(redirect_to_index))
         .nest_service("/assets", ServeDir::new("assets"))
@@ -758,6 +814,66 @@ mod login_test {
         let state = std::sync::Arc::new(crate::service::state::State::new());
         tokio::spawn(serve_http(state.clone(), listener));
         Ok((base, state))
+    }
+
+    /// From "Record" to "Stop", with a lamp that answers each status request
+    #[tokio::test]
+    async fn what_a_lamp_reports_is_recorded() -> anyhow::Result<()> {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:11:22";
+        let (base, state) = serve().await?;
+        let ask = |what: &str, body: Value| {
+            let url = format!("{base}/api/recording/{what}");
+            async move { reqwest::Client::new().post(url).json(&body).send().await }
+        };
+        let latest = || async { reqwest::get(format!("{base}/api/recording")).await };
+
+        assert_eq!(latest().await?.json::<Value>().await?, Value::Null);
+        assert_eq!(ask("start", json!({"device": ID})).await?.status(), 404);
+        drop(state.device_mut("H2800", ID).await);
+        // No Govee account, so nothing would be heard
+        assert_eq!(ask("start", json!({"device": ID})).await?.status(), 409);
+        assert_eq!(latest().await?.json::<Value>().await?, Value::Null);
+        // As a form on another site could send it
+        let form = reqwest::Client::new()
+            .post(format!("{base}/api/recording/start"))
+            .body(format!("device={ID}"))
+            .send()
+            .await?;
+        assert_eq!(form.status(), 400);
+
+        let published = crate::service::state::tests::account_lamp(&state, "H2800", ID).await;
+        let listed: Value = reqwest::get(format!("{base}/api/devices"))
+            .await?
+            .json()
+            .await?;
+        assert_eq!(listed[0]["recordable"], true);
+
+        let started: Value = ask("start", json!({"device": ID})).await?.json().await?;
+        assert_eq!(started["running"], true);
+        assert_eq!(started["ready"], false);
+        assert_eq!(published.lock().unwrap().len(), 1);
+        let recorder = state.app_recorder();
+        recorder.note(include_bytes!("../../test-data/h2800-iot-status.json"));
+
+        // The last status arrives while the page waits for the answer
+        let lamp = async {
+            while published.lock().unwrap().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            recorder.note(include_bytes!(
+                "../../test-data/h2800-iot-scene-status.json"
+            ));
+        };
+        let (stopped, ()) = tokio::join!(ask("stop", json!({})), lamp);
+        let stopped: Value = stopped?.json().await?;
+        assert_eq!(stopped["running"], false);
+        assert_eq!(
+            stopped["report"]["changed"]["state"]["mode"],
+            json!({"was": 5, "is": 7})
+        );
+        assert!(!stopped["report"].to_string().contains(ID));
+        assert_eq!(latest().await?.json::<Value>().await?["running"], false);
+        Ok(())
     }
 
     async fn post_code(base: &str, body: &Value) -> anyhow::Result<reqwest::Response> {

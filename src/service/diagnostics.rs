@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 /// Stands in for any text that may have been chosen by the user
-const TEXT: &str = "<text>";
+pub(crate) const TEXT: &str = "<text>";
 /// Scene lists run to hundreds of entries, which say little beyond a few
 const LONGEST_LIST: usize = 40;
 /// Keys of capability metadata whose text comes from Govee's own schema
@@ -132,7 +132,7 @@ pub async fn collect(state: &StateHandle) -> Report {
 
 /// Short text made of the characters that Govee's identifiers use. Notably
 /// excludes the colons of a device id or network address.
-fn is_label(text: &str) -> bool {
+pub(crate) fn is_label(text: &str) -> bool {
     text.len() <= 60
         && text
             .chars()
@@ -148,7 +148,7 @@ fn label(text: &str) -> String {
 }
 
 /// A version number such as `3.01.10`, and nothing else
-fn version_number(text: &str) -> String {
+pub(crate) fn version_number(text: &str) -> String {
     if text.len() <= 20
         && text.chars().all(|c| c.is_ascii_digit() || c == '.')
         && text.split('.').count() < 4

@@ -1,5 +1,6 @@
 pub mod account_commands;
 pub mod account_login;
+pub mod app_recorder;
 pub mod command_check;
 pub mod coordinator;
 pub mod device;

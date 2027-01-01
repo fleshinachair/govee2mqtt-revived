@@ -50,6 +50,11 @@ don't control the lamp from Home Assistant or the app during a round.
   which says for each model what was seen on hardware. Much of what
   they list is marked as a guess, or is for another model. Treat it as a
   candidate, never as a fact.
+* **A recording.** **Learn from the Govee app** on the bridge's web page shows what
+  the device reports before and after a change in the app, and the commands of a
+  Tap-to-Run that was saved meanwhile. Those are what the app itself sends, over
+  Wi-Fi (`wifi`) and over Bluetooth (`bluetooth`). See
+  [the FAQ](FAQ.md#the-govee-app-can-do-something-that-the-bridge-cant-how-can-i-help).
 * **The app.** What it offers for the lamp says what must exist: if it
   can switch a ring off, there is a packet for that.
 

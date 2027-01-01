@@ -961,6 +961,7 @@ async fn run_iot_subscriber(
             Event::Message(msg) => {
                 let payload = String::from_utf8_lossy(&msg.payload);
                 log::trace!("{} -> {payload}", msg.topic);
+                state.app_recorder().note(&msg.payload);
 
                 match from_json::<Packet, _>(&msg.payload) {
                     Ok(packet) => {
@@ -1758,6 +1759,45 @@ mod reconnect_test {
             other => panic!("expected Stalled, got {other:?}"),
         }
         drop(tx);
+    }
+
+    /// Also one that the rest of the bridge cannot read
+    #[tokio::test]
+    async fn what_the_account_sends_reaches_a_recording() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:11:22";
+        let state = StateHandle::default();
+        state.app_recorder().begin(&Device::new("H2800", ID), None);
+        let (tx, rx) = async_channel::unbounded();
+        for payload in [
+            include_str!("../../test-data/h2800-iot-status.json").to_string(),
+            json!({"device": ID, "state": {"onOff": "odd"}}).to_string(),
+        ] {
+            tx.send(Event::Message(mosquitto_rs::Message {
+                topic: "GA/test".to_string(),
+                payload: payload.into_bytes(),
+                qos: QoS::AtMostOnce,
+                retain: false,
+                mid: 0,
+            }))
+            .await
+            .unwrap();
+        }
+        drop(tx);
+        let client = mosquitto_rs::Client::with_id("g2m-recording", true).unwrap();
+        // Never dropped: destroying a mosquitto client hangs on Windows GNU
+        // builds.
+        std::mem::forget(client.clone());
+        let acct = from_json(
+            r#"{"A":"","B":"","accountId":1,"client":"","isSavvyUser":false,
+                "token":"","tokenExpireCycle":1,"topic":"GA/test"}"#,
+        )
+        .unwrap();
+        run_iot_subscriber(rx, state.clone(), client, acct, &AtomicBool::new(true))
+            .await
+            .unwrap();
+        let view = serde_json::to_value(state.app_recorder().view()).unwrap();
+        assert_eq!(view["ready"], true);
+        assert_eq!(view["report"]["messages"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

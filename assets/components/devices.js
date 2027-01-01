@@ -806,6 +806,9 @@ export class DeviceList extends LitElement {
           ${fact('IP', item.ip)}
           ${fact('ID', this._render_id(item))}
         </dl>
+        ${item.recordable
+          ? html`<a class="small" href="learn.html?device=${encodeURIComponent(item.id)}">Learn from the Govee app</a>`
+          : nothing}
       </div>`;
   }
 

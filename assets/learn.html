@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Learn from the Govee app</title>
+    <link rel="icon" href="favicon.ico" type="image/x-icon" />
+    <link href="bootstrap.min.css" rel="stylesheet" />
+    <link href="style.css" rel="stylesheet" />
+    <script src="theme.js"></script>
+    <script type="module" src="learn.js"></script>
+  </head>
+  <body>
+    <main class="container py-4">
+      <div class="theme-picker">
+        <label for="theme" class="small text-body-secondary">Theme</label>
+        <select id="theme" class="form-select form-select-sm w-auto">
+          <option value="auto">Follow system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+      <p><a href="index.html">&larr; Back to devices</a></p>
+      <h1>Learn from the Govee app</h1>
+      <p>
+        Can the Govee app do something with a device that Govee2MQTT can't? Do
+        it in the app while this page records what the device reports. That can
+        show what is needed to add it.
+      </p>
+      <div id="unavailable" class="alert alert-warning" hidden></div>
+
+      <div id="steps" hidden>
+        <h2 class="h5 mt-4"><label for="device">1. Choose the device</label></h2>
+        <select id="device" class="form-select mb-3"></select>
+
+        <h2 class="h5">2. Start recording</h2>
+        <p>
+          Until you stop, don't control the device from Home Assistant.
+        </p>
+        <p>
+          <button id="start" type="button" class="btn btn-primary">Record</button>
+        </p>
+
+        <h2 class="h5">3. Change one thing in the Govee app</h2>
+        <p id="progress" class="alert alert-info" role="status" hidden></p>
+        <p>
+          If you can, also save the same change as a new Tap-to-Run in the app. It
+          often holds the command itself. You can delete it afterwards.
+        </p>
+        <label for="what">What did you change?</label>
+        <input
+          id="what"
+          class="form-control mb-3"
+          maxlength="120"
+          autocomplete="off"
+          placeholder="For example: Music mode, Bounce"
+        />
+
+        <h2 class="h5">4. Stop recording</h2>
+        <p>
+          <button id="stop" type="button" class="btn btn-primary" disabled>Stop</button>
+        </p>
+      </div>
+
+      <div id="result" hidden>
+        <h2 class="h5 mt-4">What was recorded</h2>
+        <ul id="summary"></ul>
+        <div class="alert alert-warning">
+          <strong>Issues are public.</strong> Nothing is sent from this page. Names,
+          device IDs and account details are left out, but please read the recording
+          before you share it.
+        </div>
+        <p class="d-flex flex-wrap gap-2">
+          <button id="copy" type="button" class="btn btn-primary">Copy</button>
+          <a
+            id="issue"
+            class="btn btn-secondary"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Open a GitHub issue</a
+          >
+        </p>
+        <pre id="recording" class="border rounded p-3"></pre>
+      </div>
+    </main>
+  </body>
+</html>

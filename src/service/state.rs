@@ -14,6 +14,7 @@ use crate::platform_api::{
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_commands::{Due, ANSWER_DUE};
 use crate::service::account_login::AccountLogin;
+use crate::service::app_recorder::AppRecorder;
 use crate::service::command_check::{Route, Setting, SETTLED_AFTER};
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
@@ -201,6 +202,7 @@ pub struct State {
     platform_poll_backoff: Mutex<PollBackoff>,
     undoc_client: Mutex<Option<GoveeUndocumentedApi>>,
     account_login: AccountLogin,
+    app_recorder: AppRecorder,
     iot_client: Mutex<Option<IotClient>>,
     hass_client: Mutex<Option<HassClient>>,
     /// Whether the local MQTT broker can be reached
@@ -599,6 +601,10 @@ impl State {
     /// Where the Govee account sign-in stands
     pub fn account_login(&self) -> &AccountLogin {
         &self.account_login
+    }
+
+    pub fn app_recorder(&self) -> &AppRecorder {
+        &self.app_recorder
     }
 
     #[allow(dead_code)]
@@ -4386,7 +4392,7 @@ fn fan_speed_called(device: &Device, name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lan_api::DeviceStatus as LanDeviceStatus;
     use crate::platform_api::test::SceneCatalogFixture;
@@ -5472,10 +5478,11 @@ mod tests {
 
     /// A light that is only reached through the Govee account, and what it is
     /// sent. It has answered a command before.
-    async fn account_light(
+    /// A lamp that the Govee account reaches, and what it is sent
+    pub(crate) async fn account_lamp(
         state: &StateHandle,
+        sku: &str,
         id: &str,
-        repeat_missed: bool,
     ) -> crate::service::iot::Published {
         let client = mosquitto_rs::Client::with_id(&format!("g2m-{id}"), true).unwrap();
         let (iot, published) = IotClient::recording_for_test(client);
@@ -5483,8 +5490,20 @@ mod tests {
         // builds.
         std::mem::forget(iot.clone());
         state.set_iot_client(iot).await;
+        state
+            .device_mut(sku, id)
+            .await
+            .set_undoc_device_info(test_undoc_entry(sku, id), None);
+        published
+    }
+
+    async fn account_light(
+        state: &StateHandle,
+        id: &str,
+        repeat_missed: bool,
+    ) -> crate::service::iot::Published {
+        let published = account_lamp(state, "H6072", id).await;
         let mut device = state.device_mut("H6072", id).await;
-        device.set_undoc_device_info(test_undoc_entry("H6072", id), None);
         device.set_iot_device_status(LanDeviceStatus {
             on: true,
             brightness: 100,

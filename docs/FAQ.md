@@ -99,6 +99,23 @@ If it doesn't, [file an issue](https://github.com/fleshinachair/govee2mqtt-reviv
 your device SKU and we can investigate whether a quirks entry is needed.
 See [Supported Devices](SKUS.md) for more details.
 
+## The Govee app can do something that the bridge can't. How can I help?
+
+Record it. This needs the email and password of your Govee account in the bridge's
+settings, and a device that is connected to Wi-Fi.
+
+1. On the bridge's web page, choose **Learn from the Govee app**, then the device.
+2. Press **Record**, and wait until the page says that it is recording.
+3. Change one thing in the Govee app, and type on the page what it was.
+4. If you can, save the same change as a new Tap-to-Run in the app. It often holds the
+   command itself, which the device's own report does not.
+5. Press **Stop**, then **Copy**, and paste it into a GitHub issue.
+
+Record one change at a time. The page shows how the device's report differs before and
+after, with the packets in hex. It cannot see what the app sends: Govee lets only the
+device read that. Names, device IDs and account details are left out, but read the
+recording before you share it.
+
 ## Can I control the separate lights of my lamp? (experimental)
 
 For three models only, on the LAN API:
