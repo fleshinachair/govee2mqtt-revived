@@ -124,6 +124,9 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
         /// reads Missing
         pub missing: bool,
         pub cloud_online: Option<bool>,
+        /// Which of these the device takes, as Home Assistant is told
+        pub supports_rgb: bool,
+        pub supports_brightness: bool,
         /// The lowest and highest white colour temperature, in kelvin, where
         /// the light has one to set
         pub color_temp_range: Option<(u32, u32)>,
@@ -146,6 +149,10 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
             let missing = device_state
                 .as_ref()
                 .is_some_and(|state| state.is_missing(now));
+            let supports_brightness = d.supports_brightness()
+                || d.http_device_info
+                    .as_ref()
+                    .is_some_and(|info| info.supports_brightness());
             let parts = lamp_parts::parts(&d.sku)
                 .iter()
                 .filter(|part| part.has_switch() && d.lan_device.is_some())
@@ -168,6 +175,8 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
                 lan_active: ip.is_some(),
                 missing,
                 cloud_online,
+                supports_rgb: d.supports_rgb(),
+                supports_brightness,
                 color_temp_range: d.get_color_temperature_range(),
                 controllable: d.is_controllable(),
                 group: d.is_group(),

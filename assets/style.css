@@ -70,7 +70,8 @@ body {
   background: linear-gradient(to right, #ffae54, #fff1e4, #cfe0ff);
 }
 
-.device-white.is-unused {
+.device-white.is-unused,
+.device-brightness.is-unused {
   opacity: 0.55;
 }
 

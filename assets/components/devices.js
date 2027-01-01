@@ -365,6 +365,19 @@ export class DeviceList extends LitElement {
     return this._shown(item.id, 'white', this._shown_kelvin(item));
   }
 
+  // 0 while it is not known, as for a group that was not given one yet
+  _shown_brightness(item) {
+    return this._shown(item.id, 'brightness', item.state?.brightness ?? 0);
+  }
+
+  _has_brightness(item) {
+    return item.supports_brightness && (item.group || item.device_type === 'devices.types.light');
+  }
+
+  _has_color(item) {
+    return item.supports_rgb && !NO_COLOR.has(item.device_type);
+  }
+
   _render_summary(devices) {
     const count = devices.length;
     const local = devices.filter((item) => item.lan_active && !item.missing).length;
@@ -436,7 +449,10 @@ export class DeviceList extends LitElement {
     const lit = power !== reported ? power : Boolean(state?.light_on ?? state?.on);
 
     let style = nothing;
-    const colored = state && lit && !NO_COLOR.has(item.device_type);
+    // A plain white light has a colour to show as well, but a group that can
+    // only be switched has none
+    const colored = state && lit && !NO_COLOR.has(item.device_type)
+      && (!item.group || item.supports_rgb || item.color_temp_range);
     const effect = colored && this._playing(item) !== '';
     if (colored && !effect) {
       const color = this._shown_color(item);
@@ -627,7 +643,7 @@ export class DeviceList extends LitElement {
         .checked=${live(this._shown(item.id, 'power', Boolean(item.state?.on)))}
       ></span>`;
 
-    const color_picker = unreachable || NO_COLOR.has(item.device_type) ? nothing : html`
+    const color_picker = unreachable || !this._has_color(item) ? nothing : html`
       <input
         class="form-control form-control-color ${this._playing(item) ? 'is-unused' : ''}"
         data-id=${item.id}
@@ -637,23 +653,25 @@ export class DeviceList extends LitElement {
         type="color"
         .value=${live(this._shown_color(item))}>`;
 
-    const brightness = unreachable || item.device_type !== 'devices.types.light' ? nothing : html`
+    const level = this._shown_brightness(item);
+    const level_unknown = item.group && !level;
+    const brightness = unreachable || !this._has_brightness(item) ? nothing : html`
       <input
-        class="form-range device-brightness"
+        class="form-range device-brightness ${level_unknown ? 'is-unused' : ''}"
         type="range"
         min="1"
         max="100"
         data-id=${item.id}
         data-kind="brightness"
         aria-label="Brightness for ${item.name}"
-        title="${this._shown(item.id, 'brightness', item.state?.brightness ?? 0)}%"
-        ?disabled=${!item.state || item.group}
+        title=${level_unknown ? 'Brightness' : `${level}%`}
+        ?disabled=${!item.state && !item.group}
         @pointerdown=${this._touch_slider}
         @pointercancel=${this._scroll_past_slider}
         @keydown=${this._use_keys_on_slider}
         @input=${this._drag_brightness}
         @change=${this._set_brightness}
-        .value=${live(String(this._shown(item.id, 'brightness', item.state?.brightness ?? 0)))}>`;
+        .value=${live(String(level_unknown ? 50 : level))}>`;
 
     const effects = unreachable ? nothing : this._render_effects(item);
     return { power_switch, color_picker, brightness, white: this._render_white(item), effects };
@@ -763,7 +781,7 @@ export class DeviceList extends LitElement {
 
   _render_details(item) {
     const { color_picker, brightness, white, effects } = this._controls(item);
-    const level = this._shown(item.id, 'brightness', item.state?.brightness);
+    const level = this._shown_brightness(item);
     const kelvin = this._white_position(item);
     const control = (name, input) => input === nothing
       ? nothing
@@ -775,7 +793,7 @@ export class DeviceList extends LitElement {
     return html`
       <div class="device-details">
         ${control('Effect', effects)}
-        ${control(level === undefined ? 'Brightness' : `Brightness (${level}%)`, brightness)}
+        ${control(level || (item.state && !item.group) ? `Brightness (${level}%)` : 'Brightness', brightness)}
         ${control(kelvin ? `White (${kelvin} K)` : 'White', white)}
         ${control('Color', color_picker)}
         ${this._render_parts(item)}
