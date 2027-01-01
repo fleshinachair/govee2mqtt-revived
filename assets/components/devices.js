@@ -240,7 +240,11 @@ export class DeviceList extends LitElement {
   // whatever the slider still says about that touch is not sent to the light.
   _touch_slider(e) {
     const { id, kind } = e.target.dataset;
-    this._touch = { held: this._held.get(`${id} ${kind}`), scrolled: false };
+    this._touch = {
+      held: this._held.get(`${id} ${kind}`),
+      scrolled: false,
+      finger: e.pointerType !== 'mouse',
+    };
   }
 
   _scroll_past_slider(e) {
@@ -251,6 +255,7 @@ export class DeviceList extends LitElement {
     } else {
       this._held.delete(key);
     }
+    this._forget(id, 'white');
     this._touch = { scrolled: true };
     this.requestUpdate();
   }
@@ -288,9 +293,15 @@ export class DeviceList extends LitElement {
     this._send(device_id, 'effect', `scene?name=${encodeURIComponent(name)}`);
   }
 
-  // White light at a colour temperature: warm on the left, cool on the right
+  // White light at a colour temperature: warm on the left, cool on the right.
+  // Under a finger only the slider itself moves, as the finger may yet scroll:
+  // the colour or the effect that the light shows ends once it is lifted.
   _drag_white(e) {
     if (this._touch?.scrolled) {
+      return;
+    }
+    if (this._touch?.finger) {
+      this._hold(e.target.dataset.id, 'white', Number(e.target.value), 30);
       return;
     }
     this._forget(e.target.dataset.id, 'color');
@@ -304,6 +315,8 @@ export class DeviceList extends LitElement {
     }
     const device_id = e.target.dataset.id;
     const kelvin = Number(e.target.value);
+    this._forget(device_id, 'white');
+    this._forget(device_id, 'color');
     this._hold(device_id, 'effect', '');
     this._hold(device_id, 'kelvin', kelvin);
     this._send(device_id, 'kelvin', `colortemp/${kelvin}`);
@@ -345,6 +358,11 @@ export class DeviceList extends LitElement {
   // 0 while the light shows a colour or an effect
   _shown_kelvin(item) {
     return this._playing(item) ? 0 : this._shown(item.id, 'kelvin', item.state?.kelvin ?? 0);
+  }
+
+  // Where the slider for white stands, which a finger may be moving
+  _white_position(item) {
+    return this._shown(item.id, 'white', this._shown_kelvin(item));
   }
 
   _render_summary(devices) {
@@ -572,7 +590,7 @@ export class DeviceList extends LitElement {
     }
     const [min, max] = range;
     // With nothing to show, the slider rests in the middle, faded
-    const kelvin = this._shown_kelvin(item);
+    const kelvin = this._white_position(item);
 
     return html`
       <input
@@ -746,7 +764,7 @@ export class DeviceList extends LitElement {
   _render_details(item) {
     const { color_picker, brightness, white, effects } = this._controls(item);
     const level = this._shown(item.id, 'brightness', item.state?.brightness);
-    const kelvin = this._shown_kelvin(item);
+    const kelvin = this._white_position(item);
     const control = (name, input) => input === nothing
       ? nothing
       : html`<div><span class="small text-body-secondary">${name}</span>${input}</div>`;
