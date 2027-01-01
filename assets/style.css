@@ -74,6 +74,28 @@ body {
   opacity: 0.55;
 }
 
+/* The lights of a lamp that can be switched one by one */
+.device-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+
+.device-parts > div {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* In the table they stand under the name, as part of the same row */
+.device-row.has-parts > td {
+  border-bottom-width: 0;
+}
+
+.device-parts-row .device-parts {
+  padding-left: 2.85rem;
+}
+
 /* Bootstrap keeps this row pale yellow in dark mode */
 [data-bs-theme="dark"] .table-warning {
   --bs-table-color: var(--bs-warning-text-emphasis);
@@ -213,6 +235,21 @@ button.device-icon:focus-visible {
 /* The dot only takes up room in the table, where it lines up the words */
 .device-details .device-state:not(.is-good, .is-bad)::before {
   display: none;
+}
+
+/* One below the other on a phone, with the buttons in line */
+.device-details .device-parts {
+  flex-direction: column;
+}
+
+.device-details .device-parts > div {
+  justify-content: space-between;
+  max-width: 16rem;
+}
+
+.device-details .device-parts .btn {
+  min-width: 3.5rem;
+  min-height: 2.5rem;
 }
 
 .device-details dl {

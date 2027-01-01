@@ -229,6 +229,11 @@ fn kelvin_step(kelvin: u32) -> u32 {
 }
 
 impl Part {
+    /// Whether the part can really be switched off, rather than only dimmed
+    pub fn has_switch(&self) -> bool {
+        self.power.is_some()
+    }
+
     pub fn has_colour(&self) -> bool {
         !matches!(
             self.control,

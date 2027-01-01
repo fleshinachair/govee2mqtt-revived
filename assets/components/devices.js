@@ -319,6 +319,16 @@ export class DeviceList extends LitElement {
     this._send(device_id, 'color', `color/${color.slice(1)}`);
   }
 
+  // One of the separate lights of a lamp. Switching one on can switch another
+  // off, or the lamp on, so look again at once
+  async _set_part(e) {
+    const { id, part, power } = e.currentTarget.dataset;
+    const kind = `part ${part}`;
+    this._hold(id, kind, power === 'on');
+    await this._send(id, kind, `part/${part}/power/${power}`);
+    this._deviceListTask.run();
+  }
+
   _render_summary(devices) {
     const count = devices.length;
     const local = devices.filter((item) => item.lan_active && !item.missing).length;
@@ -609,6 +619,37 @@ export class DeviceList extends LitElement {
     return { power_switch, color_picker, brightness, white: this._render_white(item), effects };
   }
 
+  // The lights of a lamp that can be switched one by one. The lamp does not
+  // report them: neither button is pressed while nothing is known of one
+  _render_parts(item) {
+    if (!item.parts?.length) {
+      return nothing;
+    }
+    return html`
+      <div class="device-parts">
+        ${item.parts.map((part) => {
+          const on = this._shown(item.id, `part ${part.slug}`, part.on);
+          const button = (power, pressed) => html`
+            <button
+              type="button"
+              class="btn btn-sm btn-outline-primary ${pressed ? 'active' : ''}"
+              data-id=${item.id}
+              data-part=${part.slug}
+              data-power=${power}
+              aria-label="Switch the ${part.name} of ${item.name} ${power}"
+              aria-pressed=${pressed}
+              @click=${this._set_part}>${power === 'on' ? 'On' : 'Off'}</button>`;
+          return html`
+            <div title="Shows what was last asked for: the lamp does not report this">
+              <span class="small text-body-secondary">${part.name}</span>
+              <span class="btn-group" role="group" aria-label=${part.name}>
+                ${button('on', on === true)}${button('off', on === false)}
+              </span>
+            </div>`;
+        })}
+      </div>`;
+  }
+
   _render_updated(item) {
     return item.state ? html`${timeAgo(new Date(item.state.updated))}` : nothing;
   }
@@ -618,7 +659,7 @@ export class DeviceList extends LitElement {
     const waiting = !item.state && !item.group && item.controllable !== false;
 
     return html`
-      <tr class="device-row ${waiting ? 'table-warning' : ''}">
+      <tr class="device-row ${waiting ? 'table-warning' : ''} ${item.parts?.length ? 'has-parts' : ''}">
         <td>
           <div class="device-name">
             ${this._render_icon(item)}
@@ -638,7 +679,10 @@ export class DeviceList extends LitElement {
         <td>${this._render_id(item)}</td>
         <td style="width: 10em">${this._render_updated(item)}</td>
         <td>${this._render_status(item)}</td>
-      </tr>`;
+      </tr>
+      ${item.parts?.length
+        ? html`<tr class="device-parts-row"><td colspan="11">${this._render_parts(item)}</td></tr>`
+        : nothing}`;
   }
 
   _toggle_open(e) {
@@ -694,6 +738,7 @@ export class DeviceList extends LitElement {
         ${control(level === undefined ? 'Brightness' : `Brightness (${level}%)`, brightness)}
         ${control(kelvin ? `White (${kelvin} K)` : 'White', white)}
         ${control('Color', color_picker)}
+        ${this._render_parts(item)}
         <dl>
           ${fact('Status', this._render_status(item))}
           ${fact('Last updated', this._render_updated(item))}

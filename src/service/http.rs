@@ -9,8 +9,10 @@
 // 1.94 to 1.98; the code it flags is unchanged and predates that.
 #![allow(clippy::result_large_err)]
 
+use crate::hass_mqtt::lamp_part::{command_lamp_part, shown_part_state};
 use crate::hass_mqtt::light::{effect_list, with_no_effect};
 use crate::hass_mqtt::sensor::is_missing;
+use crate::lamp_parts::{self, PartCommand};
 use crate::platform_api::DeviceType;
 use crate::service::account_login::LoginRefusal;
 use crate::service::coordinator::Coordinator;
@@ -94,6 +96,16 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
     let api_configured = state.get_platform_client().await.is_some();
     let now = Utc::now();
 
+    /// One of the separate lights of a lamp, see `lamp_parts`
+    #[derive(Serialize)]
+    struct PartItem {
+        pub slug: &'static str,
+        pub name: &'static str,
+        /// What was last asked of it, as the lamp does not report it. `None`
+        /// if that is not known
+        pub on: Option<bool>,
+    }
+
     #[derive(Serialize)]
     struct DeviceItem {
         pub sku: String,
@@ -120,6 +132,9 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
         pub controllable: bool,
         /// A group made in the Govee app, for which Govee reports no status
         pub group: bool,
+        /// The lights of the lamp that can be switched one by one. They are
+        /// only reached over LAN
+        pub parts: Vec<PartItem>,
     }
 
     let devices: Vec<_> = devices
@@ -132,6 +147,15 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
             let missing = device_state
                 .as_ref()
                 .is_some_and(|state| is_missing(state.updated, now));
+            let parts = lamp_parts::parts(&d.sku)
+                .iter()
+                .filter(|part| part.has_switch() && d.lan_device.is_some())
+                .map(|part| PartItem {
+                    slug: part.slug,
+                    name: part.name,
+                    on: shown_part_state(&d, part.slug).map(|state| state.on),
+                })
+                .collect();
             DeviceItem {
                 name: d.name(),
                 device_type: d.device_type(),
@@ -148,6 +172,7 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
                 color_temp_range: d.get_color_temperature_range(),
                 controllable: d.is_controllable(),
                 group: d.is_group(),
+                parts,
                 sku: d.sku,
                 id: d.id,
             }
@@ -181,6 +206,32 @@ async fn device_power_off(
 
     state
         .device_power_on(&device, false)
+        .await
+        .map_err(generic)?;
+
+    Ok(response_with_code(StatusCode::OK, "ok"))
+}
+
+/// Switches one of the separate lights of a lamp, see `lamp_parts`
+async fn device_part_power(
+    State(state): State<StateHandle>,
+    Path((id, part, power)): Path<(String, String, String)>,
+) -> Result<Response, Response> {
+    let on = match power.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => return Err(bad_request(format!("expected on or off, not {power}"))),
+    };
+    let device = resolve_device_read_only(&state, &id).await?;
+    if !lamp_parts::part(&device.sku, &part).is_some_and(|part| part.has_switch()) {
+        return Err(not_found(format!("{device} has no light named {part}")));
+    }
+
+    let command = PartCommand {
+        on,
+        ..Default::default()
+    };
+    command_lamp_part(&state, &device.id, &part, command)
         .await
         .map_err(generic)?;
 
@@ -442,6 +493,10 @@ fn build_router(state: StateHandle) -> Router {
         .route("/api/device/{id}/power/on", get(device_power_on))
         .route("/api/device/{id}/power/off", get(device_power_off))
         .route(
+            "/api/device/{id}/part/{part}/power/{power}",
+            get(device_part_power),
+        )
+        .route(
             "/api/device/{id}/brightness/{level}",
             get(device_set_brightness),
         )
@@ -589,6 +644,91 @@ mod device_list_test {
             let device = devices.iter().find(|device| device["id"] == id).unwrap();
             assert_eq!(device["missing"], missing, "{id}");
         }
+        Ok(())
+    }
+
+    /// revived#97: the lights of a lamp can be switched one by one, and one
+    /// that nothing is known of does not read "off"
+    #[tokio::test]
+    async fn the_lights_of_a_lamp_are_listed_and_switched() -> anyhow::Result<()> {
+        const LAMP: &str = "H6:0B:00:PA:RT:00:00:21";
+        let lamp = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        crate::lan_api::set_test_cmd_port(LAMP, lamp.local_addr()?.port());
+        let state = std::sync::Arc::new(crate::service::state::State::new());
+        for (sku, id) in [
+            ("H60B0", LAMP),
+            ("H16B0", "AA:16"),
+            ("H7025", "AA:70"),
+            ("H6076", "AA:60"),
+        ] {
+            let lan_device = crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse()?,
+                device: id.to_string(),
+                sku: sku.to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            };
+            state.device_mut(sku, id).await.set_lan_device(lan_device);
+        }
+        // Without LAN control there is no way to reach them
+        drop(state.device_mut("H60B0", "AA:61").await);
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}/api", listener.local_addr()?);
+        tokio::spawn(serve_http(state, listener));
+        let parts = |id: &'static str| {
+            let url = format!("{base}/devices");
+            async move {
+                let devices: Vec<Value> = reqwest::get(url).await?.json().await?;
+                let device = devices.iter().find(|device| device["id"] == id);
+                let parts = device.context("listed")?["parts"]
+                    .as_array()
+                    .context("an array")?
+                    .iter()
+                    .map(|part| (part["slug"].clone(), part["on"].clone()))
+                    .collect::<Vec<_>>();
+                anyhow::Ok(parts)
+            }
+        };
+        let switch = |path: &'static str| {
+            let url = format!("{base}/device/{LAMP}/part/{path}");
+            async move { anyhow::Ok(reqwest::get(url).await?.status().as_u16()) }
+        };
+
+        let unknown = |slug: &str| (json!(slug), Value::Null);
+        assert_eq!(
+            parts(LAMP).await?,
+            [unknown("ripple"), unknown("side"), unknown("lower")]
+        );
+        // Only what has an off switch of its own
+        assert_eq!(
+            parts("AA:16").await?,
+            [unknown("bar"), unknown("upper"), unknown("lower")]
+        );
+        for id in ["AA:70", "AA:60", "AA:61"] {
+            assert_eq!(parts(id).await?, [], "{id}");
+        }
+
+        assert_eq!(switch("side/power/on").await?, 200);
+        let mut buf = [0u8; 2048];
+        let limit = std::time::Duration::from_secs(2);
+        let (len, _) = tokio::time::timeout(limit, lamp.recv_from(&mut buf)).await??;
+        let sent: Value = serde_json::from_slice(&buf[..len])?;
+        let packet = crate::ble::Base64HexBytes::with_bytes(vec![0x33, 0x30, 2, 1]).base64();
+        assert_eq!(sent["msg"]["data"]["command"], json!(packet));
+        assert_eq!(
+            parts(LAMP).await?,
+            [
+                unknown("ripple"),
+                (json!("side"), json!(true)),
+                unknown("lower")
+            ]
+        );
+
+        assert_eq!(switch("kitchen/power/on").await?, 404);
+        assert_eq!(switch("side/power/maybe").await?, 400);
         Ok(())
     }
 }

@@ -113,8 +113,13 @@ Each is a light called "... (experimental)", which starts **disabled**: enable
 it on the device's page in Home Assistant. Nothing is sent to your lamp unless
 you use one.
 
+The parts of the H60B0 and H16B0 also have On and Off buttons on the bridge's web
+page. On a phone, tap the name of the lamp to see them.
+
 * The lamp does not report its parts, so what is shown is what was last asked
   for. A change made to the whole lamp, or in the Govee app, is not reflected.
+  After a restart of the bridge a part is unknown until you set it; on the web
+  page neither of its buttons is then pressed.
 * An H7025 bulb has no off switch: "off" dims it to 1%, and it stays dim until
   you switch that bulb on again. The same goes for a single segment of the
   H16B0.
