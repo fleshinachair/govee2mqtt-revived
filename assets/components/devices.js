@@ -280,6 +280,8 @@ export class DeviceList extends LitElement {
   _set_effect(e) {
     const device_id = e.target.dataset.id;
     const name = e.target.value;
+    this._forget(device_id, 'color');
+    this._forget(device_id, 'kelvin');
     this._hold(device_id, 'effect', name);
     // In the query, because Home Assistant's ingress hands a path on unescaped:
     // a name with "#", "?" or "/" in it would arrive cut short
@@ -292,6 +294,7 @@ export class DeviceList extends LitElement {
       return;
     }
     this._forget(e.target.dataset.id, 'color');
+    this._hold(e.target.dataset.id, 'effect', '', 30);
     this._hold(e.target.dataset.id, 'kelvin', Number(e.target.value), 30);
   }
 
@@ -301,6 +304,7 @@ export class DeviceList extends LitElement {
     }
     const device_id = e.target.dataset.id;
     const kelvin = Number(e.target.value);
+    this._hold(device_id, 'effect', '');
     this._hold(device_id, 'kelvin', kelvin);
     this._send(device_id, 'kelvin', `colortemp/${kelvin}`);
   }
@@ -308,12 +312,14 @@ export class DeviceList extends LitElement {
   // While a colour is being picked, a refresh must leave it alone
   _drag_color(e) {
     this._forget(e.target.dataset.id, 'kelvin');
+    this._hold(e.target.dataset.id, 'effect', '', 300);
     this._hold(e.target.dataset.id, 'color', e.target.value, 300);
   }
 
   _set_color(e) {
     const device_id = e.target.dataset.id;
     const color = e.target.value;
+    this._hold(device_id, 'effect', '');
     this._hold(device_id, 'color', color);
     // Without the "#": ingress drops it and everything after it
     this._send(device_id, 'color', `color/${color.slice(1)}`);
@@ -327,6 +333,18 @@ export class DeviceList extends LitElement {
     this._hold(id, kind, power === 'on');
     await this._send(id, kind, `part/${part}/power/${power}`);
     this._deviceListTask.run();
+  }
+
+  // The effect that is playing, or '' while there is none. A light goes on
+  // reporting the colour or the white that it had before
+  _playing(item) {
+    const scene = this._shown(item.id, 'effect', item.state?.scene ?? '');
+    return scene === 'None' ? '' : scene;
+  }
+
+  // 0 while the light shows a colour or an effect
+  _shown_kelvin(item) {
+    return this._playing(item) ? 0 : this._shown(item.id, 'kelvin', item.state?.kelvin ?? 0);
   }
 
   _render_summary(devices) {
@@ -400,7 +418,9 @@ export class DeviceList extends LitElement {
     const lit = power !== reported ? power : Boolean(state?.light_on ?? state?.on);
 
     let style = nothing;
-    if (state && lit && !NO_COLOR.has(item.device_type)) {
+    const colored = state && lit && !NO_COLOR.has(item.device_type);
+    const effect = colored && this._playing(item) !== '';
+    if (colored && !effect) {
       const color = this._shown_color(item);
       const value = parseInt(color.slice(1), 16);
       const [r, g, b] = [value >> 16, (value >> 8) & 255, value & 255];
@@ -411,7 +431,7 @@ export class DeviceList extends LitElement {
     return html`
       <button
         type="button"
-        class="device-icon ${power ? 'is-on' : ''} ${item.missing && power === reported ? 'is-missing' : ''}"
+        class="device-icon ${power ? 'is-on' : ''} ${effect ? 'is-effect' : ''} ${item.missing && power === reported ? 'is-missing' : ''}"
         style=${style}
         data-id=${item.id}
         title="Switch ${power ? 'off' : 'on'}"
@@ -429,8 +449,10 @@ export class DeviceList extends LitElement {
     }
     // Like the tile, this does not wait for the bridge to report a change
     const power = this._shown(item.id, 'power', state.on);
+    const effect = this._playing(item);
     if (item.group) {
-      return `${power ? 'On' : 'Off'} (as last asked: Govee reports no status for groups)`;
+      const shown = power && effect ? `On · ${effect}` : power ? 'On' : 'Off';
+      return `${shown} (as last asked: Govee reports no status for groups)`;
     }
     if (NO_POWER.has(item.device_type)) {
       return 'Sensor';
@@ -449,8 +471,8 @@ export class DeviceList extends LitElement {
     if (item.device_type === 'devices.types.light') {
       parts.push(`${state.brightness}%`);
     }
-    if (state.scene) {
-      parts.push(state.scene);
+    if (effect) {
+      parts.push(effect);
     }
     return parts.join(' · ');
   }
@@ -549,8 +571,8 @@ export class DeviceList extends LitElement {
       return nothing;
     }
     const [min, max] = range;
-    // 0 while the light shows a colour: the slider then rests in the middle, faded
-    const kelvin = this._shown(item.id, 'kelvin', item.state?.kelvin ?? 0);
+    // With nothing to show, the slider rests in the middle, faded
+    const kelvin = this._shown_kelvin(item);
 
     return html`
       <input
@@ -589,7 +611,7 @@ export class DeviceList extends LitElement {
 
     const color_picker = unreachable || NO_COLOR.has(item.device_type) ? nothing : html`
       <input
-        class="form-control form-control-color"
+        class="form-control form-control-color ${this._playing(item) ? 'is-unused' : ''}"
         data-id=${item.id}
         aria-label="Color for ${item.name}"
         @input=${this._drag_color}
@@ -724,7 +746,7 @@ export class DeviceList extends LitElement {
   _render_details(item) {
     const { color_picker, brightness, white, effects } = this._controls(item);
     const level = this._shown(item.id, 'brightness', item.state?.brightness);
-    const kelvin = this._shown(item.id, 'kelvin', item.state?.kelvin);
+    const kelvin = this._shown_kelvin(item);
     const control = (name, input) => input === nothing
       ? nothing
       : html`<div><span class="small text-body-secondary">${name}</span>${input}</div>`;

@@ -74,6 +74,15 @@ body {
   opacity: 0.55;
 }
 
+/* An effect has no one colour to show */
+.form-control-color.is-unused::-webkit-color-swatch {
+  background-image: linear-gradient(to right, #e5484d, #f5d90a, #30a46c, #0091ff, #8e4ec6);
+}
+
+.form-control-color.is-unused::-moz-color-swatch {
+  background-image: linear-gradient(to right, #e5484d, #f5d90a, #30a46c, #0091ff, #8e4ec6);
+}
+
 /* The lights of a lamp that can be switched one by one */
 .device-parts {
   display: flex;
@@ -140,6 +149,11 @@ button.device-icon.is-on {
   border-color: var(--bs-primary);
   background-color: var(--bs-primary);
   color: #fff;
+}
+
+/* An effect has no one colour */
+button.device-icon.is-effect {
+  background-image: linear-gradient(135deg, #c62a2f, #8e4ec6, #0072c9);
 }
 
 /* Nothing heard from it for a while, so it may not be on at all */
