@@ -35,7 +35,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{
@@ -195,6 +195,8 @@ pub struct State {
     iot_drops: std::sync::Mutex<IotDrops>,
     devices_by_id: Mutex<HashMap<String, Device>>,
     semaphore_by_id: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// How often `look_at_lan_devices` was called
+    lan_looks: AtomicU64,
     control_generation_by_id: Mutex<HashMap<String, u64>>,
     music_sensitivity_publish_by_id: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     lan_client: Mutex<Option<LanClient>>,
@@ -429,6 +431,59 @@ impl State {
             // A lamp that this switches on did not come back on by itself
             // (revived#87)
             device.off_watch.stop();
+        }
+    }
+
+    /// To be called when a command that may have changed any of the devices was
+    /// sent. The regular poll would notice up to half a minute later, so this
+    /// asks all those on the LAN for their status. It does so twice, as Govee's
+    /// cloud can take a few seconds to reach them. Of several calls in a row
+    /// only the last one asks.
+    pub async fn look_at_lan_devices(self: &Arc<Self>) {
+        let this_look = self.lan_looks.fetch_add(1, Ordering::Relaxed) + 1;
+        for delay in [2, 4] {
+            sleep(Duration::from_secs(delay)).await;
+            if self.lan_looks.load(Ordering::Relaxed) != this_look {
+                return;
+            }
+            let Some(client) = self.get_lan_client().await else {
+                return;
+            };
+            let mut asked = tokio::task::JoinSet::new();
+            for lan_device in self
+                .devices()
+                .await
+                .into_iter()
+                .filter_map(|d| d.lan_device)
+            {
+                let state = self.clone();
+                let client = client.clone();
+                asked.spawn(async move {
+                    // One that does not answer is left to the regular poll
+                    if let Ok(status) = client.query_status_respecting_breaker(&lan_device).await {
+                        state.take_lan_status(&lan_device, status).await;
+                    }
+                });
+            }
+            while asked.join_next().await.is_some() {}
+        }
+    }
+
+    /// Stores what a device on the LAN answered, and passes on a change
+    async fn take_lan_status(
+        self: &Arc<Self>,
+        lan_device: &LanDevice,
+        status: crate::lan_api::DeviceStatus,
+    ) {
+        let LanDevice { sku, device, .. } = lan_device;
+        let is_changed = self
+            .device_mut(sku, device)
+            .await
+            .set_lan_device_status(status);
+        if is_changed {
+            if let Err(err) = self.notify_of_state_change(device).await {
+                log::warn!("Telling Home Assistant about {device}: {err:#}");
+            }
         }
     }
 
@@ -3043,6 +3098,11 @@ impl State {
         let Some(device) = self.device_by_id(&id).await else {
             return;
         };
+
+        if device.is_group() {
+            let state = self.clone();
+            tokio::spawn(async move { state.look_at_lan_devices().await });
+        }
 
         let iot_available = self
             .get_iot_client()
@@ -6967,6 +7027,49 @@ pub(crate) mod tests {
         );
         let device = state.device_by_id(ID).await.unwrap();
         assert_eq!(device.active_scene_name(), Some("Music: Bounce"));
+    }
+
+    /// revived#98: a light that a group had changed was shown as before until
+    /// the regular poll
+    #[tokio::test]
+    async fn lights_are_asked_for_their_status_after_a_group_command() {
+        const LAMP: &str = "H6:07:60:GR:OU:P0:00:01";
+        const GROUP: &str = "11263859";
+        let state: StateHandle = Arc::new(State::new());
+        // It is on, and answers so
+        lan_lamp(&state, "H6076", LAMP, "", 0).await;
+        drop(state.device_mut("GeneralGroup", GROUP).await);
+        let shown = async || {
+            let lamp = state.device_by_id(LAMP).await.unwrap();
+            lamp.device_state().unwrap().on
+        };
+        let was_off = async || {
+            let mut lamp = state.device_mut("H6076", LAMP).await;
+            lamp.set_lan_device_status(LanDeviceStatus::default());
+        };
+
+        was_off().await;
+        // Only what a group is told concerns others
+        state.poll_after_control(LAMP.to_string()).await;
+        assert_eq!(state.lan_looks.load(Ordering::Relaxed), 0);
+
+        let group_told = || {
+            let state = state.clone();
+            tokio::spawn(async move { state.poll_after_control(GROUP.to_string()).await })
+        };
+        group_told();
+        sleep(Duration::from_millis(1500)).await;
+        // Another one puts it off, as for a slider that is being moved
+        group_told();
+        sleep(Duration::from_millis(1000)).await;
+        assert!(!shown().await, "the first was not the last");
+        sleep(Duration::from_millis(2000)).await;
+        assert!(shown().await);
+
+        // One that the cloud reached late
+        was_off().await;
+        sleep(Duration::from_millis(4500)).await;
+        assert!(shown().await);
     }
 
     /// revived#87: which lights a group or a Tap-to-Run switches on is not known

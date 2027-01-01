@@ -17,6 +17,8 @@ pub async fn run_one_click(state: &StateHandle, item: &ParsedOneClick) -> anyhow
     let feasts = run_feasts(state, &item.name, &item.feasts).await;
     // Again, as that can take a while
     state.note_command_to_any_device().await;
+    let look = state.clone();
+    tokio::spawn(async move { look.look_at_lan_devices().await });
     combine(&item.name, iot, feasts)
 }
 
