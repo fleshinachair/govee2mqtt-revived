@@ -99,6 +99,30 @@ If it doesn't, [file an issue](https://github.com/fleshinachair/govee2mqtt-reviv
 your device SKU and we can investigate whether a quirks entry is needed.
 See [Supported Devices](SKUS.md) for more details.
 
+## How do I use a scene that I made in the Govee app (a DIY scene)?
+
+With a Govee API key, the DIY scenes that Govee lists for a light are in its effect list
+already. Govee leaves some out, and playing them goes through its cloud.
+
+**My effects** on the bridge's web page needs no API key, and a light with LAN Control then
+plays the scene without the cloud:
+
+1. In the Govee app, create a Tap-to-Run in which your light plays the scene.
+2. On the **My effects** page, press **Look for effects**. This needs your Govee account's
+   email and password in the settings.
+3. Give the effect a name and press **Save**. A few seconds later it is in the effect list
+   of all your lights of that model.
+4. You can now delete the Tap-to-Run. Playing the effect does not need it.
+
+* If you change the scene in the app, save it again under the same name.
+* A name that one of Govee's scenes has replaces that scene in the list.
+* A light without LAN Control gets the effect through your Govee account.
+* **Copy** gives you the effect as text, to share with somebody who has the same model.
+  They paste it at the bottom of the page. A shared text can only choose what the light
+  shows, not change its settings.
+* The effects are in `govee2mqtt-effects.json` in the bridge's data folder, which Home
+  Assistant backs up with the add-on. With Docker, mount `/data` to keep them.
+
 ## The Govee app can do something that the bridge can't. How can I help?
 
 Record it. This needs the email and password of your Govee account in the bridge's

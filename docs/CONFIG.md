@@ -23,6 +23,7 @@ options** to see them all. The names are those of the **App Config** column.
 |Lights are slow or drop out on a busy network|[`lan_query_attempts` and others](#polling-behavior-on-congested-networks)|
 |A light shows the wrong number of segments|[`segment_counts`](#wrong-number-of-segments)|
 |Scenes are slow or fail|[`prefer_lan_scenes`](#scenes-over-the-lan-first), [`lan_scenes_only`](#scenes-over-the-lan-only)|
+|Your own (DIY) scenes are missing, or need the cloud|No setting: [My effects](FAQ.md#how-do-i-use-a-scene-that-i-made-in-the-govee-app-a-diy-scene) on the web page|
 |You want the scenes of another model|[`extra_scene_models`](#scenes-from-other-models)|
 |Google Home chokes on long effect lists|[`disable_effects`, `allowed_effects`](#effects-scenes)|
 |A light without power still looks available|[`offline_unavailable`, `lan_offline_unavailable`](#offline-devices)|

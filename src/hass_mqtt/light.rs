@@ -10,7 +10,7 @@ use crate::service::device::DeviceState;
 use crate::service::hass::{
     availability_topic, light_segment_state_topic, light_state_topic, topic_safe_id, HassClient,
 };
-use crate::service::state::StateHandle;
+use crate::service::state::{sort_and_dedup_scenes, StateHandle};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::json;
@@ -118,7 +118,21 @@ pub async fn effect_list(
         scenes.push(crate::lamp_painting::VIBRANT_EFFECT.to_string());
     }
     let allowed = std::env::var("GOVEE_ALLOWED_EFFECTS").ok();
-    Ok(allowed_effects(scenes, allowed.as_deref()))
+    let own = state.own_effect_names(device);
+    Ok(with_own_effects(
+        allowed_effects(scenes, allowed.as_deref()),
+        own,
+    ))
+}
+
+/// The list of allowed effects does not hide one that the user has saved
+/// themselves
+fn with_own_effects(mut scenes: Vec<String>, own: Vec<String>) -> Vec<String> {
+    if own.is_empty() {
+        return scenes;
+    }
+    scenes.extend(own);
+    sort_and_dedup_scenes(scenes)
 }
 
 /// `allowed` is a comma separated list of names, matched without regard to case
@@ -443,6 +457,13 @@ mod test {
             ["Aurora", "Sunset"]
         );
         assert!(super::allowed_effects(scenes(), Some("")).is_empty());
+
+        // One that the user has saved is always there, once
+        let own = vec!["Stripes".to_string(), "Aurora".to_string()];
+        assert_eq!(
+            super::with_own_effects(vec!["Aurora".into(), "Sunset".into()], own),
+            ["Aurora", "Stripes", "Sunset"]
+        );
     }
 
     /// An appliance's light is its NIGHT light, not the appliance. Left unnamed

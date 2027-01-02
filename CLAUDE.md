@@ -216,6 +216,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/mqtt_connect.rs` | Connects to the local MQTT broker at start-up, with a new client for each attempt |
 | `src/service/iot.rs` | AWS IoT client and status subscriber |
 | `src/service/account_login.rs` | State of the account sign-in, and the hand-off of a 2FA code from the web page |
+| `src/service/own_effects.rs` | The user's own effects, for the "My effects" page: packets that a Tap-to-Run sends, such as a DIY scene, kept under a name in `govee2mqtt-effects.json` next to the cache. One that somebody shared may only choose what a light shows |
 | `src/service/app_recorder.rs` | What a device reports while its owner changes something in the Govee app, for the "Learn from the Govee app" page. It ends up in public issues: text is replaced unless known to be harmless |
 | `src/service/command_check.rs` | Compares power and brightness commands with what the light reports next, and counts the result for the problem report |
 | `src/service/off_watch.rs` | Times when a lamp on the LAN goes off after "off", and whether it comes back on within seconds |

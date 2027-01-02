@@ -20,10 +20,11 @@ use crate::service::app_recorder::AppRecorder;
 use crate::service::command_check::{Route, Setting, SETTLED_AFTER};
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
-use crate::service::hass::{topic_safe_id, HassClient};
+use crate::service::hass::{carry_on_if_unconfirmed, topic_safe_id, HassClient};
 use crate::service::iot::{new_transaction, IotClient};
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
 use crate::service::lamp_command::LampCommand;
+use crate::service::own_effects::{OwnEffect, OwnEffects};
 use crate::service::poll_backoff::PollBackoff;
 use crate::service::quirks::{known_wide_segments_from, restarts_on_lan_power};
 use crate::service::segment_batch::{
@@ -207,6 +208,7 @@ pub struct State {
     undoc_client: Mutex<Option<GoveeUndocumentedApi>>,
     account_login: AccountLogin,
     app_recorder: AppRecorder,
+    own_effects: OwnEffects,
     iot_client: Mutex<Option<IotClient>>,
     hass_client: Mutex<Option<HassClient>>,
     /// Whether the local MQTT broker can be reached
@@ -3306,9 +3308,10 @@ impl State {
         } else {
             vec![]
         };
+        let own = self.own_effect_names(&device);
         let mut categories = match self.native_scene_catalog(&device).await {
             Ok(categories) => categories,
-            Err(err) if donors.is_empty() => return Err(err),
+            Err(err) if donors.is_empty() && own.is_empty() => return Err(err),
             Err(err) => {
                 log::warn!("Unable to list native scenes for {device}: {err:#}");
                 vec![]
@@ -3317,7 +3320,91 @@ impl State {
         for model in donors {
             categories.extend(self.borrowed_scenes_of(model).await);
         }
+        if !own.is_empty() {
+            // One that replaces a scene of Govee's is listed once
+            for category in &mut categories {
+                category.scenes.retain(|scene| !own.contains(&scene.name));
+            }
+            let scenes = own.into_iter().map(|name| SceneCatalogEntry {
+                name,
+                icon_urls: vec![],
+                hint: None,
+            });
+            categories.push(SceneCatalogCategory {
+                name: "My effects".to_string(),
+                scenes: scenes.collect(),
+            });
+        }
         Ok(categories)
+    }
+
+    pub fn own_effects(&self) -> &OwnEffects {
+        &self.own_effects
+    }
+
+    /// The effects that the user has saved for this model, if the light can be
+    /// sent any
+    pub fn own_effect_names(&self, device: &Device) -> Vec<String> {
+        if device.takes_own_effects() {
+            self.own_effects.names_for(&device.sku)
+        } else {
+            vec![]
+        }
+    }
+
+    fn own_effect(&self, device: &Device, name: &str) -> Option<OwnEffect> {
+        self.own_effects
+            .get(&device.sku, name)
+            .filter(|_| device.takes_own_effects())
+    }
+
+    /// Plays one of the user's own effects, over the LAN if the light is there,
+    /// and otherwise through the Govee account, as the app itself does
+    async fn send_own_effect(
+        &self,
+        device: &Device,
+        effect: &OwnEffect,
+    ) -> anyhow::Result<ScenePath> {
+        let packets = effect.packets()?;
+        let name = &effect.name;
+        let path = match &device.lan_device {
+            Some(lan_dev) => {
+                log::info!("Using LAN API to set {device} to your own effect {name}");
+                lan_dev.send_effect(packets).await?;
+                ScenePath::Lan
+            }
+            None => {
+                self.send_pt_real_account_or_lan(
+                    device,
+                    packets,
+                    &format!("play your own effect {name}"),
+                )
+                .await?
+            }
+        };
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_own_effect(effect);
+        Ok(path)
+    }
+
+    /// Tells Home Assistant about the effects again. In the background, and once
+    /// if several are saved in a row.
+    pub fn announce_own_effects(self: &Arc<Self>) {
+        let state = Arc::clone(self);
+        let revision = self.own_effects.revision();
+        tokio::spawn(async move {
+            sleep(Duration::from_secs(2)).await;
+            if state.own_effects.revision() != revision {
+                return;
+            }
+            let Some(hass) = state.get_hass_client().await else {
+                return;
+            };
+            if let Err(err) = hass.register_with_hass(&state).await {
+                log::warn!("Unable to tell Home Assistant about your own effects: {err:#}");
+            }
+        });
     }
 
     async fn native_scene_catalog(
@@ -3542,6 +3629,9 @@ impl State {
         let Some(lan_dev) = device.lan_device.as_ref() else {
             return Ok(());
         };
+        if let Some(effect) = self.own_effect(&device, name) {
+            return self.send_own_effect(&device, &effect).await.map(|_| ());
+        }
         match device.direct_music_style(name) {
             // Automatic colours: a fixed colour given with the effect is not
             // remembered
@@ -3925,6 +4015,27 @@ impl State {
         {
             self.device_paint_vibrant(device).await?;
             return Ok(ScenePath::Lan);
+        }
+        // Ahead of a scene of Govee's with the same name
+        if let Some(effect) = self.own_effect(device, scene) {
+            let is_off = device
+                .device_state()
+                .is_some_and(|state| !state.light_on.unwrap_or(state.on));
+            if is_off {
+                let switched_on = self.device_light_power_on(device, true).await;
+                carry_on_if_unconfirmed(switched_on, device, "the power-on")?;
+                // Some lamps drop what is sent right after they power on
+                if let Some(settle) = device
+                    .resolve_quirk()
+                    .and_then(|quirk| quirk.power_on_colour_settle)
+                {
+                    sleep(settle).await;
+                }
+            }
+            return self
+                .send_own_effect(device, &effect)
+                .await
+                .with_context(|| format!("sending your own effect {scene} to {device}"));
         }
         if self.borrowed_scene(device, scene).is_some() {
             let lan = device.lan_device.as_ref().with_context(|| {
@@ -5451,6 +5562,85 @@ pub(crate) mod tests {
         assert_eq!(white, ["brightness", "colorwc"]);
         assert_eq!(from_off, ["turn", "colorwc"]);
         assert_eq!(fade, ["brightness", "colorwc", "brightness"]);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#103: from Home Assistant's effect to
+    /// what the light is sent
+    #[tokio::test]
+    async fn an_effect_of_the_users_own_goes_to_the_light_over_the_lan() {
+        use crate::service::own_effects::test::{place, stripes};
+        const ID: &str = "OW:NE:FF:EC:TS:00:00:01";
+        let file = place("state");
+        let state: StateHandle = Arc::new(State::new());
+        state.own_effects().load(file.clone());
+        let seen = lan_lamp(&state, "H619A", ID, "", 0).await;
+        state
+            .own_effects()
+            .save(stripes("A static Xmas stripes"))
+            .unwrap();
+
+        let device = state.device_by_id(ID).await.unwrap();
+        let offered = crate::hass_mqtt::light::effect_list(&state, &device)
+            .await
+            .unwrap();
+        assert!(offered.contains(&"A static Xmas stripes".to_string()));
+        let other = Device::new("H6072", "OW:NE:FF:EC:TS:00:00:02");
+        assert!(state.own_effect_names(&other).is_empty());
+
+        let payload = r#"{"state":"ON","effect":"A static Xmas stripes"}"#;
+        from_home_assistant(&state, ID, payload).await;
+        let sent: Vec<JsonValue> = {
+            let seen = seen.lock().unwrap();
+            let is_effect = |(command, _): &&(String, JsonValue)| command == "ptReal";
+            seen.iter()
+                .filter(is_effect)
+                .map(|(_, data)| data["command"].clone())
+                .collect()
+        };
+        assert_eq!(
+            sent,
+            [serde_json::json!(stripes("x").packets().unwrap())],
+            "one message with all packets"
+        );
+        let shown = |device: &Device| device.active_scene_name().map(str::to_string);
+        let name = Some("A static Xmas stripes".to_string());
+        assert_eq!(shown(&state.device_by_id(ID).await.unwrap()), name);
+
+        // A light without LAN control and account cannot be sent any
+        let mut away = state.device_by_id(ID).await.unwrap();
+        away.lan_device = None;
+        assert!(state.own_effect_names(&away).is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// As the app's Tap-to-Run would, for a light that is not on the LAN
+    #[tokio::test]
+    async fn an_effect_of_the_users_own_can_go_through_the_account() {
+        use crate::service::own_effects::test::{place, stripes};
+        const ID: &str = "OW:NE:FF:EC:TS:00:00:03";
+        let file = place("account");
+        let state: StateHandle = Arc::new(State::new());
+        state.own_effects().load(file.clone());
+        let published = account_lamp(&state, "H619A", ID).await;
+        state.own_effects().save(stripes("Stripes")).unwrap();
+        state
+            .device_mut("H619A", ID)
+            .await
+            .set_iot_device_status(LanDeviceStatus {
+                on: true,
+                ..Default::default()
+            });
+        published.lock().unwrap().clear();
+
+        let device = state.device_by_id(ID).await.unwrap();
+        state.device_set_scene(&device, "Stripes").await.unwrap();
+        let sent = published.lock().unwrap().clone();
+        let message = sent.iter().find(|msg| msg["cmd"] == "ptReal").unwrap();
+        assert_eq!(
+            message["data"]["command"],
+            serde_json::json!(stripes("x").packets().unwrap())
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     /// From Home Assistant's switch to what the lamp is sent, and what the

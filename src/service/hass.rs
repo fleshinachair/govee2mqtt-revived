@@ -534,7 +534,7 @@ pub struct HassClient {
 }
 
 impl HassClient {
-    async fn register_with_hass(&self, state: &StateHandle) -> anyhow::Result<()> {
+    pub(crate) async fn register_with_hass(&self, state: &StateHandle) -> anyhow::Result<()> {
         // Taken first: a device that appears while we work is picked up later
         let known: Vec<ServiceDevice> = state
             .devices()

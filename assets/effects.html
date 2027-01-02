@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>My effects</title>
+    <link rel="icon" href="favicon.ico" type="image/x-icon" />
+    <link href="bootstrap.min.css" rel="stylesheet" />
+    <link href="style.css" rel="stylesheet" />
+    <script src="theme.js"></script>
+    <script type="module" src="effects.js"></script>
+  </head>
+  <body>
+    <main class="container py-4">
+      <div class="theme-picker">
+        <label for="theme" class="small text-body-secondary">Theme</label>
+        <select id="theme" class="form-select form-select-sm w-auto">
+          <option value="auto">Follow system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+      <p><a href="index.html">&larr; Back to devices</a></p>
+      <h1>My effects</h1>
+      <p>
+        Add a scene that you made in the Govee app (a DIY scene) to the effects of
+        your lights in Home Assistant. A light with LAN Control then plays it
+        without Govee's cloud.
+      </p>
+      <p id="message" class="alert alert-info" role="status" hidden></p>
+
+      <h2 class="h5 mt-4">Saved effects</h2>
+      <p id="none" class="text-body-secondary">None yet.</p>
+      <ul id="saved" class="list-group mb-3"></ul>
+
+      <h2 class="h5 mt-4">Add one from the Govee app</h2>
+      <ol>
+        <li>
+          In the Govee app, create a Tap-to-Run in which your light plays the
+          scene.
+        </li>
+        <li>Press the button, then save the effect under a name of your choice.</li>
+        <li>You can now delete the Tap-to-Run.</li>
+      </ol>
+      <p id="no-account" class="alert alert-warning" hidden>
+        This needs your Govee account's email and password in the settings of
+        Govee2MQTT.
+      </p>
+      <p>
+        <button id="look" type="button" class="btn btn-primary">
+          Look for effects
+        </button>
+      </p>
+      <p id="nothing" hidden>
+        None of your Tap-to-Runs holds an effect for a light.
+      </p>
+      <ul id="found" class="list-group mb-3"></ul>
+
+      <h2 class="h5 mt-4">Add one that somebody has shared</h2>
+      <p>
+        It has to be made for the same model as your light. <strong>Copy</strong>
+        next to a saved effect gives you the text to share.
+      </p>
+      <label for="text">Text of the effect</label>
+      <textarea
+        id="text"
+        class="form-control mb-3"
+        rows="4"
+        autocomplete="off"
+        spellcheck="false"
+      ></textarea>
+      <p><button id="add" type="button" class="btn btn-primary">Add</button></p>
+    </main>
+  </body>
+</html>

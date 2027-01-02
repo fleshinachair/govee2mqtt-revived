@@ -2368,6 +2368,14 @@ pub enum LightModeReport {
 }
 
 impl LightModeReport {
+    /// Whether both name the same scene, music style or mode
+    pub fn shows_the_same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Music { style: one, .. }, Self::Music { style: two, .. }) => one == two,
+            _ => self == other,
+        }
+    }
+
     fn parse(frame: &[u8], music_mode: u8) -> Option<Self> {
         if frame.len() != 20 {
             return None;

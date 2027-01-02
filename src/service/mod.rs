@@ -18,6 +18,7 @@ pub mod mqtt_test_broker;
 pub mod off_watch;
 pub mod one_click;
 pub mod outside_changes;
+pub mod own_effects;
 pub mod platform_mqtt;
 pub mod poll_backoff;
 pub mod quirks;

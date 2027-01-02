@@ -381,6 +381,12 @@ impl ServeCommand {
     pub async fn run(&self, args: &crate::Args) -> anyhow::Result<()> {
         log::info!("Starting service. version {}", govee_version());
         let state = Arc::new(crate::service::state::State::new());
+        match crate::cache::data_folder() {
+            Ok(folder) => state
+                .own_effects()
+                .load(folder.join("govee2mqtt-effects.json")),
+            Err(err) => log::error!("Your own effects are not available: {err:#}"),
+        }
 
         // The web page comes first: it is where a verification code for the
         // Govee account is entered, which the sign-in below may wait for.

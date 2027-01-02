@@ -542,6 +542,9 @@ pub struct Device {
     scene_catalog_cache: Option<SceneCatalogCache>,
     /// The scenes of the catalog, by the code a light reports while playing one
     scene_names_by_code: HashMap<u16, String>,
+    /// The effect of the user's own that was started last, and what the light
+    /// should report while it plays
+    own_effect: Option<(String, Option<LightModeReport>)>,
     /// Whether `active_scene` was named by the light, not set by the bridge
     scene_from_report: bool,
     /// The speed picked for the active effect, if one has been
@@ -2716,11 +2719,29 @@ impl Device {
         self.active_scene = scene.map(|s| s.to_string());
         self.effect_speed = None;
         self.scene_from_report = false;
+        self.own_effect = None;
         self.reported_light_mode = None;
         let now = Instant::now();
         self.scene_commanded = Some(now);
         self.scene_started = scene.is_some().then_some(now);
         self.pending_scene_restore = None;
+    }
+
+    /// Like `set_active_scene`, for an effect that the user has saved
+    pub fn set_own_effect(&mut self, effect: &crate::service::own_effects::OwnEffect) {
+        self.set_active_scene(Some(&effect.name));
+        self.own_effect = Some((effect.name.clone(), effect.expected_report()));
+    }
+
+    fn is_playing_own_effect(&self) -> bool {
+        let own = self.own_effect.as_ref().map(|(name, _)| name);
+        own.is_some() && own == self.active_scene.as_ref()
+    }
+
+    /// Whether the bridge can send this light packets of the user's choice
+    pub fn takes_own_effects(&self) -> bool {
+        let has_account = self.has_iot_topic() && self.iot_control_allowed();
+        self.device_type() == DeviceType::Light && (self.lan_device.is_some() || has_account)
     }
 
     /// Stores which scene each reported code stands for, and names the scene
@@ -2766,6 +2787,12 @@ impl Device {
     }
 
     fn apply_light_mode_report(&mut self, report: LightModeReport) {
+        // The light plays what it was sent, whatever else has that code
+        if let Some((_, Some(expected))) = &self.own_effect {
+            if self.is_playing_own_effect() && expected.shows_the_same(report) {
+                return;
+            }
+        }
         match report {
             LightModeReport::Scene(code) => match self.scene_names_by_code.get(&code).cloned() {
                 Some(name) => {
@@ -2859,7 +2886,8 @@ impl Device {
     /// playing
     pub fn effect_speed(&self) -> Option<u8> {
         let active = self.active_scene.as_ref()?;
-        self.effects_with_speed.contains(active).then(|| {
+        let has_speed = self.effects_with_speed.contains(active) && !self.is_playing_own_effect();
+        has_speed.then(|| {
             self.effect_speed
                 .unwrap_or(crate::scene_speed::NORMAL_SPEED)
         })
@@ -4839,6 +4867,32 @@ mod test {
         assert_eq!(device.active_scene_name(), Some("Leisure"));
         device.set_reported_light_mode(LightModeReport::Other(0x15));
         assert_eq!(device.active_scene_name(), None);
+    }
+
+    /// A DIY scene has a code too, which may be that of a scene of Govee's
+    #[test]
+    fn an_effect_of_the_users_own_keeps_its_name() {
+        use crate::service::own_effects::test::stripes;
+        let mut device = light_with_scene_codes();
+        device.set_scene_names_by_code(HashMap::from([
+            (0x0192, "Forest".to_string()),
+            (33309, "Leisure".to_string()),
+        ]));
+        device.set_effects_with_speed(HashSet::from(["Forest".to_string()]));
+        // In place of Govee's scene of the same name
+        device.set_own_effect(&stripes("Forest"));
+        assert_eq!(device.effect_speed(), None);
+        device.set_own_effect(&stripes("Stripes"));
+        let_scene_command_settle(&mut device);
+        device.set_reported_light_mode(LightModeReport::Scene(0x0192));
+        assert_eq!(device.active_scene_name(), Some("Stripes"));
+
+        // Another scene is picked in the app, and then that of Govee's
+        device.set_reported_light_mode(LightModeReport::Scene(33309));
+        assert_eq!(device.active_scene_name(), Some("Leisure"));
+        device.set_reported_light_mode(LightModeReport::Scene(0x0192));
+        assert_eq!(device.active_scene_name(), Some("Forest"));
+        assert!(device.effect_speed().is_some());
     }
 
     #[test]

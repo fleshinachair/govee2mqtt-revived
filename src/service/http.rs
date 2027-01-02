@@ -19,6 +19,7 @@ use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
 use crate::service::health::Health;
+use crate::service::own_effects::{self, OwnEffect};
 use crate::service::state::StateHandle;
 use crate::version_info::govee_version;
 use anyhow::Context;
@@ -530,6 +531,120 @@ async fn recording_view(State(state): State<StateHandle>) -> Response {
     Json(state.app_recorder().view()).into_response()
 }
 
+/// The effects that the user has saved, for the "My effects" page
+async fn own_effects_list(State(state): State<StateHandle>) -> Response {
+    #[derive(Serialize)]
+    struct Light {
+        id: String,
+        name: String,
+    }
+
+    #[derive(Serialize)]
+    struct Item {
+        #[serde(flatten)]
+        effect: OwnEffect,
+        /// The lights that can play it
+        lights: Vec<Light>,
+    }
+
+    let mut devices = state.devices().await;
+    devices.retain(Device::takes_own_effects);
+    devices.sort_by_key(Device::name);
+    let effects: Vec<Item> = state
+        .own_effects()
+        .all()
+        .into_iter()
+        .map(|effect| Item {
+            lights: devices
+                .iter()
+                .filter(|device| device.sku.eq_ignore_ascii_case(&effect.model))
+                .map(|device| Light {
+                    id: device.id.clone(),
+                    name: device.name(),
+                })
+                .collect(),
+            effect,
+        })
+        .collect();
+    Json(serde_json::json!({
+        "effects": effects,
+        "has_account": state.get_undoc_client().await.is_some(),
+    }))
+    .into_response()
+}
+
+/// The effects in the Tap-to-Runs of the Govee app
+async fn own_effects_found(State(state): State<StateHandle>) -> Result<Response, Response> {
+    let found = own_effects::look(&state).await.map_err(generic)?;
+    Ok(Json(found).into_response())
+}
+
+#[derive(Deserialize)]
+struct FoundToSave {
+    id: String,
+    name: String,
+}
+
+/// These take a JSON body, as `login_resend` does
+async fn own_effects_save(
+    State(state): State<StateHandle>,
+    body: Result<Json<FoundToSave>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(FoundToSave { id, name }) = body.map_err(bad_request)?;
+    let effect = state
+        .own_effects()
+        .save_found(&id, &name)
+        .map_err(bad_request)?;
+    state.announce_own_effects();
+    Ok(Json(effect).into_response())
+}
+
+#[derive(Deserialize)]
+struct SharedEffect {
+    text: String,
+}
+
+/// Saves an effect that somebody else has shared
+async fn own_effects_add(
+    State(state): State<StateHandle>,
+    body: Result<Json<SharedEffect>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(SharedEffect { text }) = body.map_err(bad_request)?;
+    let effect = OwnEffect::from_shared_text(&text).map_err(bad_request)?;
+    let own = state.own_effects();
+    if own.get(&effect.model, &effect.name).is_some() {
+        return Err(response_with_code(
+            StatusCode::CONFLICT,
+            format!(
+                "there is already an effect called \"{}\" for the {}",
+                effect.name, effect.model
+            ),
+        ));
+    }
+    let effect = own.save(effect).map_err(bad_request)?;
+    state.announce_own_effects();
+    Ok(Json(effect).into_response())
+}
+
+#[derive(Deserialize)]
+struct EffectToDelete {
+    model: String,
+    name: String,
+}
+
+async fn own_effects_delete(
+    State(state): State<StateHandle>,
+    body: Result<Json<EffectToDelete>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(EffectToDelete { model, name }) = body.map_err(bad_request)?;
+    let is_removed = state.own_effects().remove(&model, &name).map_err(generic)?;
+    if !is_removed {
+        return Err(not_found(format!("there is no effect \"{name}\"")));
+    }
+    state.announce_own_effects();
+    Ok(response_with_code(StatusCode::OK, "ok"))
+}
+
 async fn redirect_to_index() -> Response {
     axum::response::Redirect::to("assets/index.html").into_response()
 }
@@ -591,6 +706,20 @@ fn build_router(state: StateHandle) -> Router {
         .route(
             "/api/recording/stop",
             post(recording_stop).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route("/api/own-effects", get(own_effects_list))
+        .route("/api/own-effects/found", get(own_effects_found))
+        .route(
+            "/api/own-effects/save",
+            post(own_effects_save).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/own-effects/add",
+            post(own_effects_add).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/own-effects/delete",
+            post(own_effects_delete).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/", get(redirect_to_index))
         .nest_service("/assets", ServeDir::new("assets"))
@@ -873,6 +1002,72 @@ mod login_test {
         );
         assert!(!stopped["report"].to_string().contains(ID));
         assert_eq!(latest().await?.json::<Value>().await?["running"], false);
+        Ok(())
+    }
+
+    /// What the "My effects" page asks for
+    #[tokio::test]
+    async fn effects_are_added_listed_and_deleted() -> anyhow::Result<()> {
+        use crate::service::own_effects::test::{place, stripes};
+        const ID: &str = "AA:BB:CC:DD:EE:FF:19:0A";
+        let (base, state) = serve().await?;
+        let file = place("http");
+        state.own_effects().load(file.clone());
+        state
+            .device_mut("H619A", ID)
+            .await
+            .set_lan_device(crate::lan_api::LanDevice {
+                ip: "127.0.0.1".parse()?,
+                device: ID.to_string(),
+                sku: "H619A".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        let ask = |what: &str, body: Value| {
+            let url = format!("{base}/api/own-effects/{what}");
+            async move { reqwest::Client::new().post(url).json(&body).send().await }
+        };
+        let list = || async {
+            reqwest::get(format!("{base}/api/own-effects"))
+                .await?
+                .json::<Value>()
+                .await
+        };
+        assert_eq!(list().await?, json!({"effects": [], "has_account": false}));
+
+        let text = json!({"text": serde_json::to_string(&stripes("Stripes"))?});
+        assert_eq!(ask("add", text.clone()).await?.status(), 200);
+        assert_eq!(ask("add", text).await?.status(), 409);
+        let listed = list().await?;
+        assert_eq!(listed["effects"][0]["name"], "Stripes");
+        assert_eq!(listed["effects"][0]["model"], "H619A");
+        assert_eq!(listed["effects"][0]["lights"][0]["id"], ID);
+        // The text to share is made from this
+        let again = serde_json::to_string(&listed["effects"][0])?;
+        assert_eq!(OwnEffect::from_shared_text(&again)?, stripes("Stripes"));
+
+        assert_eq!(ask("add", json!({"text": "{}"})).await?.status(), 400);
+        let unknown = json!({"id": "0", "name": "X"});
+        assert_eq!(ask("save", unknown).await?.status(), 400);
+        let found = reqwest::get(format!("{base}/api/own-effects/found")).await?;
+        assert_eq!(found.status(), 500);
+        let error: Value = found.json().await?;
+        assert!(error["msg"].as_str().unwrap().contains("Govee account"));
+        // As a form on another site could send it
+        let form = reqwest::Client::new()
+            .post(format!("{base}/api/own-effects/delete"))
+            .body("model=H619A&name=Stripes")
+            .send()
+            .await?;
+        assert_eq!(form.status(), 400);
+
+        let stripes = json!({"model": "H619A", "name": "Stripes"});
+        assert_eq!(ask("delete", stripes.clone()).await?.status(), 200);
+        assert_eq!(ask("delete", stripes).await?.status(), 404);
+        assert_eq!(list().await?["effects"], json!([]));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
         Ok(())
     }
 
@@ -1200,6 +1395,8 @@ mod ingress_test {
             ("index.html", include_str!("../../assets/index.html")),
             ("report.html", include_str!("../../assets/report.html")),
             ("report.js", include_str!("../../assets/report.js")),
+            ("effects.html", include_str!("../../assets/effects.html")),
+            ("effects.js", include_str!("../../assets/effects.js")),
             ("theme.js", include_str!("../../assets/theme.js")),
             (
                 "devices.js",

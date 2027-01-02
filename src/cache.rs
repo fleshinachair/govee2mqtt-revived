@@ -243,14 +243,17 @@ fn persist(cache: &Mutex<Cache>, revision: u64, data: &[u8], options: &CacheGetO
     }
 }
 
-fn cache_file_name() -> anyhow::Result<PathBuf> {
-    let cache_dir = std::env::var("GOVEE_CACHE_DIR")
+/// Where the bridge keeps its files
+pub fn data_folder() -> anyhow::Result<PathBuf> {
+    std::env::var("GOVEE_CACHE_DIR")
         .ok()
         .map(PathBuf::from)
         .or_else(dirs_next::cache_dir)
-        .context("failed to resolve a cache directory; set GOVEE_CACHE_DIR")?;
+        .context("failed to resolve a cache directory; set GOVEE_CACHE_DIR")
+}
 
-    Ok(cache_dir.join("govee2mqtt-cache.sqlite"))
+fn cache_file_name() -> anyhow::Result<PathBuf> {
+    Ok(data_folder()?.join("govee2mqtt-cache.sqlite"))
 }
 
 pub(crate) fn new_cache(conn: Connection) -> anyhow::Result<Mutex<Cache>> {

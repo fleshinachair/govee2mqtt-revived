@@ -664,7 +664,12 @@ impl LanDevice {
             "sending scene packet {encoded:x?} for {scene_name}, code {}",
             effect.scene_code
         );
-        for (nth, message) in scene_messages(&self.sku, encoded).into_iter().enumerate() {
+        self.send_effect(encoded).await
+    }
+
+    /// Sends the packets of an effect, in base64
+    pub async fn send_effect(&self, packets: Vec<String>) -> anyhow::Result<()> {
+        for (nth, message) in scene_messages(&self.sku, packets).into_iter().enumerate() {
             if nth > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
