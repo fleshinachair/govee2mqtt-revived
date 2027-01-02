@@ -799,6 +799,28 @@ fn build_router(state: StateHandle) -> Router {
         .with_state(state)
 }
 
+/// The web page has to work without the internet
+#[cfg(test)]
+#[test]
+fn pages_load_nothing_from_other_sites() {
+    let mut pages = 0;
+    for entry in std::fs::read_dir("assets").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "html") {
+            pages += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            // What is left are links to click on
+            let text: String = text.split("<a ").map(after_tag).collect();
+            assert!(!text.contains("://"), "{path:?}");
+        }
+    }
+    assert!(pages > 3);
+
+    fn after_tag(part: &str) -> &str {
+        part.split_once("</a>").map_or(part, |(_, after)| after)
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn test_build_router() {
