@@ -1691,9 +1691,8 @@ async fn run_light_command(
             power_on = false;
         }
         if let Some(color_temp) = command.color_temp {
-            state
-                .device_set_color_temperature(device, color_temp)
-                .await
+            let whitened = state.device_set_color_temperature(device, color_temp).await;
+            carry_on_if_unconfirmed(whitened, device, "the colour temperature")
                 .context("mqtt_light_command: state.device_set_color_temperature")?;
             power_on = false;
         }
