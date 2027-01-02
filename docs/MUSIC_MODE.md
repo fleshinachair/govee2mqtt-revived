@@ -168,8 +168,8 @@ The `parameter` byte is `00` on the H619A too, and its styles go over LAN first.
 picked each of the eleven in the Govee app, sent what the strip then reported back to it,
 and saw the same style
 ([#102](https://github.com/fleshinachair/govee2mqtt-revived/issues/102), BLE 3.04.39,
-Wi-Fi 2.06.02). A fixed colour was part of Energic only, red. Sprouting is Bloom in the
-app.
+Wi-Fi 2.06.02). They then confirmed Fountain through the bridge. A fixed colour was part
+of Energic only, red. Sprouting is Bloom in the app.
 
 The H6076 has a frame of its own, over LAN only. Energic, Hopping, Strike, Vibrate and
 Bounce have no parameter byte. Calm and Dynamic are the app's Rhythm with its switch,

@@ -39,7 +39,8 @@ References such as `wez#739` are issues and pull requests in
 
 **My effects** is a new page of the web page, for effects of your own. They are in the
 effect list in Home Assistant, and a light with LAN Control plays them without Govee's
-cloud. Nobody has tried any of this on a real light yet.
+cloud. crameyg confirmed a DIY scene and a scene at another speed on two H619A, over the
+LAN (#103). Nobody has reported on changed colors or on other models yet.
 
 * **One of Govee's scenes in your own colors.** Choose a scene, change its colors or its
   speed, try it on the light, and save it under a name. This needs no Govee account. It
@@ -56,7 +57,8 @@ Also on the web page:
 
 * **It works without the internet.** The device list used to load two of its parts from
   other sites, and stayed empty if they could not be reached.
-* **Tap-to-Run buttons**, below the devices, if you have set up your Govee account.
+* **Tap-to-Run buttons**, below the devices, if you have set up your Govee account. Nobody
+  has reported on them yet.
 
 ## New since the one hundred and fourth pre-release
 
@@ -70,8 +72,8 @@ Also on the web page:
   from Govee also no longer replaces what the light itself reported since. Reported by
   jknysz (#104) on an H601A.
 * **H619A: music effects go over the LAN**, all eleven. crameyg found the codes and tried
-  them on their strip (#102). Not yet tried through the bridge. A color you give with the
-  effect is sent too; whether the strip takes it is not known.
+  them on their strip, and confirmed Fountain through the bridge (#102). A color you give
+  with the effect is sent too; whether the strip takes it is not known.
 * **H5059 leak sensor:** the log now says whether an event was read as wet or dry, and
   shows an event that can't be read. That is to find out why **Moisture** stays unknown for
   khilzinger (#45).
