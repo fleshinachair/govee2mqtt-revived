@@ -9,7 +9,9 @@ use crate::hass_mqtt::light::LightConfig;
 use crate::hass_mqtt::zone_light::ZoneLightCommand;
 use crate::lamp_parts::{self, Part, PartCommand, PartState, MAX_KELVIN, MIN_KELVIN};
 use crate::service::device::Device as ServiceDevice;
-use crate::service::hass::{availability_topic, topic_safe_id, HassClient};
+use crate::service::hass::{
+    availability_topic, carry_on_if_unconfirmed, topic_safe_id, HassClient,
+};
 use crate::service::state::StateHandle;
 use anyhow::Context;
 use async_trait::async_trait;
@@ -208,7 +210,8 @@ pub async fn command_lamp_part(
 
     // A part can only light up while the lamp is on
     if on && lamp_off {
-        state.device_power_on(&device, true).await?;
+        let switched_on = state.device_power_on(&device, true).await;
+        carry_on_if_unconfirmed(switched_on, &device, "the power-on")?;
         // Some lamps drop what is sent right after they power on
         if let Some(settle) = device
             .resolve_quirk()

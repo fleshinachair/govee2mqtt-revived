@@ -4,7 +4,9 @@ use crate::ble::{
 };
 use crate::frame_switches::FrameSwitch;
 use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
-use crate::lan_api::{scene_effect_packets, Client as LanClient, DeviceColor, LanDevice};
+use crate::lan_api::{
+    scene_effect_packets, Client as LanClient, DeviceColor, LanDevice, StatusTimeout,
+};
 use crate::light_bars::LightBar;
 use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
@@ -1046,7 +1048,9 @@ impl State {
     }
 
     /// `sends` is how often the command may go out over the LAN in all, the one
-    /// that was just sent included
+    /// that was just sent included. A lamp that does not answer at all ends in a
+    /// `StatusTimeout`, after "off" has gone out once more: the command may be
+    /// what got lost (fleshinachair/govee2mqtt-revived#105).
     async fn await_lan_status(
         self: &Arc<Self>,
         device: &LanDevice,
@@ -1057,22 +1061,45 @@ impl State {
             anyhow::bail!("LAN control unavailable: no LAN client connected");
         };
         let first_sent = Instant::now();
-        let deadline = first_sent + Duration::from_secs(5);
+        let mut deadline = first_sent + Duration::from_secs(5);
         let mut sends_left = sends.saturating_sub(1);
         let mut sent = first_sent;
         let mut is_confirmed = false;
+        let mut silence = None;
         while Instant::now() <= deadline {
-            let status = client.query_status(device).await?;
-            is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
-            let is_due = sends_left > 0 && command.lan_resend_due(sent.elapsed(), status.on);
-            self.device_mut(&device.sku, &device.device)
-                .await
-                .set_lan_device_status(status);
-            if is_confirmed {
-                break;
-            }
-            if is_due {
-                log::info!("{device:?} has not taken {command:?}; sending it again");
+            let is_due = match client.query_status(device).await {
+                Ok(status) => {
+                    silence = None;
+                    is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
+                    let is_due = command.lan_resend_due(sent.elapsed(), status.on);
+                    self.device_mut(&device.sku, &device.device)
+                        .await
+                        .set_lan_device_status(status);
+                    if is_confirmed {
+                        break;
+                    }
+                    is_due
+                }
+                Err(err) if err.is::<StatusTimeout>() && command.may_be_repeated(false) => {
+                    silence = Some(err);
+                    // There is time for an answer to that one, whatever
+                    // `lan_query_attempts` is
+                    deadline = deadline.max(Instant::now() + Duration::from_secs(1));
+                    let is_first = sends_left + 1 == sends;
+                    if !is_first || sends_left == 0 {
+                        break;
+                    }
+                    true
+                }
+                Err(err) => return Err(err),
+            };
+            if is_due && sends_left > 0 {
+                let what = if silence.is_some() {
+                    "has not answered after"
+                } else {
+                    "has not taken"
+                };
+                log::info!("{device:?} {what} {command:?}; sending it again");
                 if command == LampCommand::Power(false) {
                     self.device_mut(&device.sku, &device.device)
                         .await
@@ -1086,7 +1113,10 @@ impl State {
             sleep(Duration::from_millis(100)).await;
         }
         self.notify_of_state_change(&device.device).await?;
-        Ok(is_confirmed)
+        match silence {
+            Some(err) => Err(err),
+            None => Ok(is_confirmed),
+        }
     }
 
     pub async fn device_control<V: Into<JsonValue>>(
@@ -1260,8 +1290,9 @@ impl State {
     ///
     /// Some lamps answer over the LAN and ignore what they are told there
     /// (fleshinachair/govee2mqtt-revived#87). One that still says it is on after
-    /// every "off" is to be switched off through the cloud as well. Not so for
-    /// "on": by then somebody may have switched the lamp off by hand.
+    /// every "off", or says nothing, is to be switched off through the cloud as
+    /// well. Not so for "on": by then somebody may have switched the lamp off by
+    /// hand.
     async fn switch_over_lan(
         self: &Arc<Self>,
         device: &Device,
@@ -1271,10 +1302,21 @@ impl State {
         self.note_command(device, Route::Lan, Setting::Power(on))
             .await;
         let command = LampCommand::Power(on);
-        let is_confirmed = self.send_lan_command(lan_dev, command).await?;
+        let result = self.send_lan_command(lan_dev, command).await;
         if !on {
             self.follow_repeated_off(&device.id).await;
         }
+        let is_confirmed = match result {
+            Ok(is_confirmed) => is_confirmed,
+            Err(err) if !on && err.is::<StatusTimeout>() && self.has_cloud_route(device).await => {
+                log::warn!(
+                    "{device} does not answer over the LAN, so it may have missed \"off\". \
+                     Switching it off through Govee's cloud as well"
+                );
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
         if is_confirmed || on || !self.has_cloud_route(device).await {
             return Ok(true);
         }
@@ -5250,6 +5292,142 @@ pub(crate) mod tests {
             }
         });
         seen
+    }
+
+    /// A lamp on the LAN that takes commands and answers no status query
+    async fn silent_lamp(state: &StateHandle, sku: &str, id: &str) -> SeenCommands {
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        crate::lan_api::set_test_cmd_port(id, sock.local_addr().unwrap().port());
+        state.set_lan_client(LanClient::for_test()).await;
+        state.device_mut(sku, id).await.set_lan_device(LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: id.to_string(),
+            sku: sku.to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        let seen = SeenCommands::default();
+        let commands = seen.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while let Ok((len, _)) = sock.recv_from(&mut buf).await {
+                let json: JsonValue = serde_json::from_slice(&buf[..len]).unwrap();
+                let command = json["msg"]["cmd"].as_str().unwrap().to_string();
+                if command != "devStatus" {
+                    let data = json["msg"]["data"].clone();
+                    commands.lock().unwrap().push((command, data));
+                }
+            }
+        });
+        seen
+    }
+
+    /// fleshinachair/govee2mqtt-revived#105: one lost "off" left the light on
+    #[tokio::test]
+    async fn an_off_that_gets_no_answer_is_repeated_and_goes_to_the_cloud() {
+        async fn switch(id: &str, has_api_key: bool, on: bool) -> (usize, usize, bool) {
+            let state: StateHandle = Arc::new(State::new());
+            let seen = silent_lamp(&state, "H6072", id).await;
+            let (base_url, captured) = spawn_platform_control_mock().await;
+            if has_api_key {
+                state
+                    .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+                    .await;
+            }
+            state.device_mut("H6072", id).await.set_http_device_info(
+                serde_json::from_value(serde_json::json!({
+                    "sku": "H6072",
+                    "device": id,
+                    "deviceName": "Far away",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.on_off",
+                        "instance": "powerSwitch",
+                        "parameters": {"dataType": "ENUM", "options": [
+                            {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                        ]}
+                    }],
+                }))
+                .unwrap(),
+            );
+            let device = state.device_by_id(id).await.unwrap();
+            let result = state.device_power_on(&device, on).await;
+            let wanted = serde_json::json!({ "value": u8::from(on) });
+            let sent = seen.lock().unwrap().clone();
+            assert!(sent
+                .iter()
+                .all(|seen| *seen == ("turn".into(), wanted.clone())));
+            let told_cloud = captured.lock().await.len();
+            (sent.len(), told_cloud, result.is_ok())
+        }
+        let (off, no_cloud, on) = tokio::join!(
+            switch("S1:LE:NT:LA:MP:00:00:01", true, false),
+            switch("S1:LE:NT:LA:MP:00:00:02", false, false),
+            switch("S1:LE:NT:LA:MP:00:00:03", true, true),
+        );
+        assert_eq!(off, (2, 1, true));
+        assert_eq!(no_cloud, (2, 0, false));
+        // Somebody may have switched it off by hand by then
+        assert_eq!(on, (1, 0, false));
+    }
+
+    /// The same report: a light that did not confirm the brightness never got
+    /// the colour
+    #[tokio::test]
+    async fn a_light_that_gives_no_answer_still_gets_the_whole_command() {
+        async fn commands(sku: &str, id: &str, payload: String) -> Vec<String> {
+            let state: StateHandle = Arc::new(State::new());
+            let seen = silent_lamp(&state, sku, id).await;
+            state
+                .device_mut(sku, id)
+                .await
+                .set_lan_device_status(LanDeviceStatus::default());
+            from_home_assistant(&state, id, &payload).await;
+            // A fade goes on in the background
+            let is_faded = || {
+                let seen = seen.lock().unwrap();
+                seen.last().is_some_and(|(_, data)| data["value"] == 60)
+            };
+            for _ in 0..100 {
+                if !payload.contains("transition") || is_faded() {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+            let seen = seen.lock().unwrap();
+            let mut names: Vec<_> = seen.iter().map(|(command, _)| command.clone()).collect();
+            names.dedup();
+            names
+        }
+        let red = r#""color":{"r":255,"g":0,"b":0}"#;
+        let (both, white, from_off, fade) = tokio::join!(
+            commands(
+                "H6072",
+                "S1:LE:NT:LA:MP:00:00:04",
+                format!(r#"{{"state":"ON","brightness":60,{red}}}"#),
+            ),
+            commands(
+                "H6072",
+                "S1:LE:NT:LA:MP:00:00:05",
+                r#"{"state":"ON","brightness":60,"color_temp":3000}"#.to_string(),
+            ),
+            commands(
+                "H60B0",
+                "S1:LE:NT:LA:MP:00:00:06",
+                format!(r#"{{"state":"ON",{red}}}"#),
+            ),
+            commands(
+                "H6072",
+                "S1:LE:NT:LA:MP:00:00:07",
+                format!(r#"{{"state":"ON","brightness":60,"transition":2,{red}}}"#),
+            ),
+        );
+        assert_eq!(both, ["brightness", "colorwc"]);
+        assert_eq!(white, ["brightness", "colorwc"]);
+        assert_eq!(from_off, ["turn", "colorwc"]);
+        assert_eq!(fade, ["brightness", "colorwc", "brightness"]);
     }
 
     /// From Home Assistant's switch to what the lamp is sent, and what the

@@ -1448,10 +1448,11 @@ async fn ramp_brightness(
 }
 
 /// A lamp on a slow Wi-Fi link can miss every status query that follows a
-/// command, although it took the command. For a fade that is no reason to
-/// stop: the next step does not depend on the reply. Any other failure, such
-/// as a command that could not be sent, still ends it.
-fn carry_on_if_unconfirmed(
+/// command, although it took the command. That is no reason to leave out the
+/// rest of a command with several steps, or of a fade: the next step does not
+/// depend on the reply (fleshinachair/govee2mqtt-revived#105). Any other
+/// failure, such as a command that could not be sent, still ends it.
+pub(crate) fn carry_on_if_unconfirmed(
     result: anyhow::Result<()>,
     device: &impl std::fmt::Display,
     what: &str,
@@ -1579,9 +1580,8 @@ async fn run_light_command(
             && (explicit_power_on || settle.is_some())
             && !brightness_first
         {
-            state
-                .device_light_power_on(device, true)
-                .await
+            let switched_on = state.device_light_power_on(device, true).await;
+            carry_on_if_unconfirmed(switched_on, device, "the power-on")
                 .context("mqtt_light_command: state.device_power_on")?;
             if let Some(settle) = settle {
                 log::info!(
@@ -1621,21 +1621,20 @@ async fn run_light_command(
             carry_on_if_unconfirmed(started, device, "the start of a fade")
                 .context("mqtt_light_command: state.device_set_brightness")?;
             if brightness_first {
-                state
-                    .device_light_power_on(device, true)
-                    .await
+                let switched_on = state.device_light_power_on(device, true).await;
+                carry_on_if_unconfirmed(switched_on, device, "the power-on")
                     .context("mqtt_light_command: state.device_power_on")?;
             }
             if let Some(color) = &command.color {
-                state
+                let coloured = state
                     .device_set_color_rgb(device, color.r, color.g, color.b)
-                    .await
+                    .await;
+                carry_on_if_unconfirmed(coloured, device, "the colour")
                     .context("mqtt_light_command: state.device_set_color_rgb")?;
             }
             if let Some(color_temp) = command.color_temp {
-                state
-                    .device_set_color_temperature(device, color_temp)
-                    .await
+                let whitened = state.device_set_color_temperature(device, color_temp).await;
+                carry_on_if_unconfirmed(whitened, device, "the colour temperature")
                     .context("mqtt_light_command: state.device_set_color_temperature")?;
             }
 
@@ -1661,14 +1660,12 @@ async fn run_light_command(
         let mut power_on = true;
 
         if let Some(brightness) = command.brightness {
-            state
-                .device_set_brightness(device, brightness)
-                .await
+            let dimmed = state.device_set_brightness(device, brightness).await;
+            carry_on_if_unconfirmed(dimmed, device, "the brightness")
                 .context("mqtt_light_command: state.device_set_brightness")?;
             if brightness_first {
-                state
-                    .device_light_power_on(device, true)
-                    .await
+                let switched_on = state.device_light_power_on(device, true).await;
+                carry_on_if_unconfirmed(switched_on, device, "the power-on")
                     .context("mqtt_light_command: state.device_power_on")?;
             }
             power_on = false;
@@ -1686,9 +1683,10 @@ async fn run_light_command(
         }
 
         if let Some(color) = &command.color {
-            state
+            let coloured = state
                 .device_set_color_rgb(device, color.r, color.g, color.b)
-                .await
+                .await;
+            carry_on_if_unconfirmed(coloured, device, "the colour")
                 .context("mqtt_light_command: state.device_set_color_rgb")?;
             power_on = false;
         }
@@ -1749,7 +1747,11 @@ async fn wake_segment(state: &StateHandle, id: &str, segment: u32) -> anyhow::Re
         return Ok(());
     };
     match device.segment_wake(segment) {
-        Some(SegmentWake::Lamp) => state.device_light_power_on(&device, true).await,
+        Some(SegmentWake::Lamp) => carry_on_if_unconfirmed(
+            state.device_light_power_on(&device, true).await,
+            &device,
+            "the power-on",
+        ),
         Some(SegmentWake::Part(instance)) => {
             state
                 .device_set_element_toggle(&device, instance, true)
