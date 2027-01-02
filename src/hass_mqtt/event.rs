@@ -134,28 +134,36 @@ pub fn reads_probes(cap: &DeviceCapability) -> bool {
 }
 
 /// Whether an event of a probe sensor reports water. The event may carry
-/// what the probes read; otherwise the listed option with its value does.
-/// `None` when neither says.
-pub fn water_detected<'a>(
-    cap: &'a DeviceCapability,
+/// what the probes read; otherwise the listed option with its value does, or
+/// else the one with its name. `None` when none of them says.
+pub fn water_detected(
+    cap: &DeviceCapability,
+    name: &str,
     value: &JsonValue,
-    probes: Option<&'a JsonValue>,
+    probes: Option<&JsonValue>,
 ) -> Option<bool> {
-    let probes = probes.filter(|p| !p.is_null()).or_else(|| {
-        let wanted = value_key(value);
-        cap.event_state
-            .as_ref()?
-            .get("options")?
-            .as_array()?
-            .iter()
-            .find(|o| o.get("value").map(value_key).as_ref() == Some(&wanted))?
-            .get("probesState")
-    })?;
-    let readings = probes.as_object()?;
-    if readings.is_empty() {
-        return None;
+    let is_any_wet = |probes: &JsonValue| {
+        let readings = probes.as_object().filter(|readings| !readings.is_empty())?;
+        let is_wet = |reading| matches!(value_key(reading).as_str(), "1" | "true");
+        Some(readings.values().any(is_wet))
+    };
+    if let Some(is_wet) = probes.and_then(is_any_wet) {
+        return Some(is_wet);
     }
-    Some(readings.values().any(|v| value_key(v) == "1"))
+
+    let options = cap.event_state.as_ref()?.get("options")?.as_array()?;
+    let wanted = value_key(value);
+    let has_value = |option: &&JsonValue| {
+        !value.is_null() && option.get("value").map(value_key).as_ref() == Some(&wanted)
+    };
+    let has_name = |option: &&JsonValue| {
+        !name.is_empty() && option.get("name").and_then(JsonValue::as_str) == Some(name)
+    };
+    options
+        .iter()
+        .find(has_value)
+        .or_else(|| options.iter().find(has_name))
+        .and_then(|option| is_any_wet(option.get("probesState")?))
 }
 
 impl EventConfig {
@@ -255,16 +263,32 @@ mod test {
                 ]}
             }"#);
         let value = |v: u32| serde_json::json!(v);
-        assert_eq!(water_detected(&leak, &value(1), None), Some(true));
-        assert_eq!(water_detected(&leak, &value(2), None), Some(false));
-        assert_eq!(water_detected(&leak, &value(3), None), None);
+        assert_eq!(water_detected(&leak, "", &value(1), None), Some(true));
+        assert_eq!(water_detected(&leak, "", &value(2), None), Some(false));
+        assert_eq!(water_detected(&leak, "", &value(3), None), None);
 
         // What the event itself reads wins: one wet probe is enough
         let lower_only = serde_json::json!({"bot": 1, "top": 0});
         assert_eq!(
-            water_detected(&leak, &value(2), Some(&lower_only)),
+            water_detected(&leak, "", &value(2), Some(&lower_only)),
             Some(true)
         );
+
+        // Readings in another form, or none: the option decides, by its name if
+        // need be
+        let none = JsonValue::Null;
+        for odd in [
+            serde_json::json!([1, 0]),
+            serde_json::json!({}),
+            none.clone(),
+        ] {
+            let detected = |name, value: JsonValue| water_detected(&leak, name, &value, Some(&odd));
+            assert_eq!(detected("LEAKED", value(1)), Some(true), "{odd}");
+            assert_eq!(detected("UN_LEAKED", none.clone()), Some(false), "{odd}");
+            assert_eq!(detected("", none.clone()), None, "{odd}");
+        }
+        let truthy = serde_json::json!({"bot": true, "top": false});
+        assert_eq!(water_detected(&leak, "", &none, Some(&truthy)), Some(true));
     }
 
     #[test]

@@ -17,7 +17,7 @@
 //! is closed cleanly by the broker.
 
 use crate::hass_mqtt::event::{
-    event_type_label, parse_event_capability, value_key, water_detected,
+    event_type_label, parse_event_capability, reads_probes, value_key, water_detected,
 };
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceCapabilityKind};
@@ -399,9 +399,23 @@ async fn handle_platform_message(state: &StateHandle, payload: &[u8], cooldown: 
         let wet = metadata.and_then(|metadata| {
             entries
                 .iter()
-                .filter_map(|e| water_detected(metadata, &e.value, e.probes_state.as_ref()))
+                .filter_map(|e| {
+                    water_detected(metadata, &e.name, &e.value, e.probes_state.as_ref())
+                })
                 .next_back()
         });
+        if metadata.is_some_and(reads_probes) {
+            // For fleshinachair/govee2mqtt-revived#45, where the events arrive
+            // and the sensor stays unknown
+            match wet {
+                Some(true) => log::info!("platform MQTT: {device} reads wet"),
+                Some(false) => log::info!("platform MQTT: {device} reads dry"),
+                None => log::warn!(
+                    "platform MQTT: cannot tell whether {device} is wet from {}",
+                    cap.state
+                ),
+            }
+        }
         if let Some(wet) = wet {
             state
                 .device_mut(&device.sku, &device.id)
