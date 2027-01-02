@@ -399,10 +399,29 @@ async fn list_one_clicks(State(state): State<StateHandle>) -> Result<Response, R
     Ok(Json(items).into_response())
 }
 
+#[derive(Deserialize)]
+struct OneClickByName {
+    name: String,
+}
+
+/// For the web page: the name can hold characters that do not arrive whole in
+/// a path, see `device_set_scene_by_name`
+async fn run_one_click_by_name(
+    State(state): State<StateHandle>,
+    body: Result<Json<OneClickByName>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(OneClickByName { name }) = body.map_err(bad_request)?;
+    run_named_one_click(&state, &name).await
+}
+
 async fn activate_one_click(
     State(state): State<StateHandle>,
     Path(name): Path<String>,
 ) -> Result<Response, Response> {
+    run_named_one_click(&state, &name).await
+}
+
+async fn run_named_one_click(state: &StateHandle, name: &str) -> Result<Response, Response> {
     let undoc = state
         .get_undoc_client()
         .await
@@ -417,7 +436,7 @@ async fn activate_one_click(
         .ok_or_else(|| anyhow::anyhow!("didn't find item {name}"))
         .map_err(not_found)?;
 
-    crate::service::one_click::run_one_click(&state, item)
+    crate::service::one_click::run_one_click(state, item)
         .await
         .map_err(generic)?;
 
@@ -752,6 +771,10 @@ fn build_router(state: StateHandle) -> Router {
         )
         .route("/api/oneclicks", get(list_one_clicks))
         .route("/api/oneclick/activate/{scene}", get(activate_one_click))
+        .route(
+            "/api/oneclick/run",
+            post(run_one_click_by_name).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/api/login", get(login_status))
         .route(
             "/api/login/code",
