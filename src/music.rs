@@ -173,8 +173,8 @@ const fn inline(name: &'static str, profile: u8) -> MusicStyle {
     }
 }
 
-/// `style` for a light that gets it with [`StyleRoute::AccountFirst`]: the
-/// app leaves the byte after the sensitivity at zero there
+/// `style` for a light where the app leaves the byte after the sensitivity at
+/// zero
 const fn with_zero_parameter(style: MusicStyle) -> MusicStyle {
     MusicStyle {
         lan_parameter: Some(0x00),
@@ -420,16 +420,39 @@ static MUSIC_PROFILES: &[SkuMusicProfiles] = &[
             with_zero_parameter(plain("Shiny", 0x31)),
         ],
     },
+    // fleshinachair/govee2mqtt-revived#102 (BLE 3.04.39, Wi-Fi 2.06.02): crameyg
+    // picked each style in the app, sent what the strip then reported back to
+    // it over the LAN, and saw the same style each time. The app's Energic is
+    // plain red, which that report carried; the bridge asks for automatic
+    // colours. The app calls Sprouting "Bloom".
+    SkuMusicProfiles {
+        sku: "H619A",
+        activation: Some(StyleRoute::Lan),
+        dialect: None,
+        styles: &[
+            with_zero_parameter(inline("Rhythm", 0x03)),
+            with_zero_parameter(inline("Spectrum", 0x04)),
+            with_zero_parameter(inline("Energic", 0x05)),
+            with_zero_parameter(inline("Rolling", 0x06)),
+            with_zero_parameter(plain("Sprouting", 0x30)),
+            with_zero_parameter(plain("Shiny", 0x31)),
+            with_zero_parameter(plain("Separation", 0x32)),
+            with_zero_parameter(plain("Hopping", 0x33)),
+            with_zero_parameter(plain("PianoKeys", 0x34)),
+            with_zero_parameter(plain("Fountain", 0x35)),
+            with_zero_parameter(plain("DayAndNight", 0x37)),
+        ],
+    },
     // fleshinachair/govee2mqtt-revived#91. The Platform API seldom gets a style
     // to this lamp, and it leaves the network when the app sends one over Wi-Fi.
     // jknysz read the ids from its `aa 05 0f` report (Wi-Fi 1.00.34, BLE
     // 1.04.11) and sent Bounce over the LAN: it played and the lamp stayed
     // connected. So did Calm and Dynamic, which Govee lists where the app has
-    // one Rhythm with a switch. The frames of the others are those that
-    // teh-hippo/ha-govee-led-ble has for this lamp, not tried over the LAN.
-    // The palette frames are what the app sent for Torch, as jknysz recorded
-    // it. The app offers the other four the same settings: only colours.
-    // Separation has more, which are not known.
+    // one Rhythm with a switch. The frames of Energic, Hopping, Strike and
+    // Vibrate are those that teh-hippo/ha-govee-led-ble has for this lamp, not
+    // tried over the LAN. The palette frames are what the app sent for Torch, as
+    // jknysz recorded it. All five styles that get them played over the LAN.
+    // Separation has more settings, which are not known.
     SkuMusicProfiles {
         sku: "H6076",
         activation: Some(StyleRoute::Lan),
@@ -677,6 +700,11 @@ mod test {
         assert_eq!(music_style_name("H612F", 0x31), Some("Shiny"));
 
         let lan = StyleRoute::Lan;
+        assert_eq!(direct("H619A", "Fountain"), Some((lan, 0x35, Some(0))));
+        assert_eq!(direct("H619A", "DayAndNight"), Some((lan, 0x37, Some(0))));
+        assert_eq!(music_style_name("H619A", 0x34), Some("PianoKeys"));
+        assert_eq!(direct("H619C", "Fountain"), None);
+
         assert_eq!(direct("H6076", "Bounce"), Some((lan, 0x08, None)));
         assert_eq!(direct("H6076", "Dynamic"), Some((lan, 0x04, Some(1))));
         assert_eq!(direct("H6076", "Calm"), Some((lan, 0x04, Some(0))));

@@ -164,6 +164,13 @@ account it goes over LAN, and otherwise the Platform API is asked as before. The
 the one in Govee's own list for the lamp; another source has them the other way
 round.
 
+The `parameter` byte is `00` on the H619A too, and its styles go over LAN first. crameyg
+picked each of the eleven in the Govee app, sent what the strip then reported back to it,
+and saw the same style
+([#102](https://github.com/fleshinachair/govee2mqtt-revived/issues/102), BLE 3.04.39,
+Wi-Fi 2.06.02). A fixed colour was part of Energic only, red. Sprouting is Bloom in the
+app.
+
 The H6076 has a frame of its own, over LAN only. Energic, Hopping, Strike, Vibrate and
 Bounce have no parameter byte. Calm and Dynamic are the app's Rhythm with its switch,
 `00` or `01`:
@@ -176,7 +183,7 @@ Bounce have no parameter byte. Calm and Dynamic are the app's Rhythm with its sw
 jknysz sent Bounce this way, and the lamp played it and stayed on the network, which it
 leaves when the Govee app sets a music mode over Wi-Fi
 ([#91](https://github.com/fleshinachair/govee2mqtt-revived/issues/91)). Calm and Dynamic
-work too. The others are as in
+work too. Energic, Hopping, Strike and Vibrate are as in
 [teh-hippo/ha-govee-led-ble](https://github.com/teh-hippo/ha-govee-led-ble) and not
 tried over the LAN.
 
@@ -191,10 +198,10 @@ a3 ff <remaining colour bytes>
 
 jknysz recorded these frames for Torch, with eight colours, when a Tap-to-Run of the
 Govee app set it. The bridge sends seven colours from red to violet, which the app starts
-with according to teh-hippo/ha-govee-led-ble, or the one given with the effect. Not yet
-tried over the LAN. Separation also has a separation point and a gradient in the app,
-whose bytes are not known here, so it still goes through the Platform API, which this lamp
-often ignores.
+with according to teh-hippo/ha-govee-led-ble, or the one given with the effect. jknysz
+saw all five play over the LAN and react to sound, at sensitivity 99. Separation also has
+a separation point and a gradient in the app, whose bytes are not known here, so it still
+goes through the Platform API, which this lamp often ignores.
 
 ## Supported devices
 
@@ -215,10 +222,11 @@ SKUs, and ids are not portable. The mapped SKUs live in
 | H2800 | Monitor light bar | read-back only, styles over LAN | Rhythm, Rolling, Smudge, Wave, MusicSurround, Hopping, Energic, Gradient Movement, Cover, Sway |
 | H6022 | Table lamp | styles through the account or LAN, no palette | Rhythm, Rolling, Energic, Spectrum |
 | H6076 | Floor lamp | styles over LAN, no palette of your own | Energic, Hopping, Dynamic, Calm, Strike, Vibrate, Bounce, Skittles, CandyCrush, Fusion, Torch, Luminous; named only: Separation |
+| H619A | LED strip | styles over LAN, no palette | Rhythm, Spectrum, Energic, Rolling, Sprouting, Shiny, Separation, Hopping, Piano Keys, Fountain, Day and Night |
 | H612F | LED strip | styles through the account or LAN, no palette; not confirmed | Rhythm, Sprouting, Shiny |
 
 The style ids above were captured from app traffic and visually verified
-on these SKUs, except the H6022 and H612F. The palette frames themselves have live runtime
+on these SKUs, except the H6022, H612F and H619A, where they come from owners. The palette frames themselves have live runtime
 verification on H607C only (2- and 5-colour writes, confirmed by the
 device's IoT echo and `aa 05 13` read-back — see `proof/`); on H6020 and
 H60B0 they rely on the shared classic dialect and golden tests against
