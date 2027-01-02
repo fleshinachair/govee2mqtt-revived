@@ -832,6 +832,7 @@ fn pages_load_nothing_from_other_sites() {
         if path.extension().is_some_and(|ext| ext == "html") {
             pages += 1;
             let text = std::fs::read_to_string(&path).unwrap();
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             // What is left are links to click on
             let text: String = text.split("<a ").map(after_tag).collect();
             assert!(!text.contains("://"), "{path:?}");
@@ -840,7 +841,7 @@ fn pages_load_nothing_from_other_sites() {
     assert!(pages > 3);
 
     fn after_tag(part: &str) -> &str {
-        part.split_once("</a>").map_or(part, |(_, after)| after)
+        part.split_once("</a").map_or(part, |(_, after)| after)
     }
 }
 
