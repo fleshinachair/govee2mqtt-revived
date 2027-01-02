@@ -2,8 +2,8 @@
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
-**This is the first full release**, after 105 pre-releases for testers. What it is, and
-how it differs from wez's version: [docs/V1.md](docs/V1.md).
+**This is the first full release.** What it is, and how it differs from wez's version:
+[docs/V1.md](docs/V1.md).
 
 It passes its automated tests. Not everything has been tried on real devices: where that
 is so, the notes below say it. Reported back so far: effects work on an H607C

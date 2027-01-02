@@ -1,7 +1,8 @@
 # What to test
 
-Thank you for trying it. Very little in this fork has been confirmed on real
-Govee hardware, so your report counts. "It works" is useful too.
+You don't have to test anything to use the bridge. But nobody has every Govee
+model, so if you try something on this list, your report helps everyone who has
+the same one. "It works" is useful too.
 
 ## Before you start
 
