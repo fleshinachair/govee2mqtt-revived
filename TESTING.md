@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the one hundred and sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with LAN control | On the web page, **My effects**: choose a scene, change a color, press **Try** | The model, and whether the light shows the new color |
+| A scene that you made in the Govee app, and a Govee account in the settings | Put it in a Tap-to-Run, save it on **My effects**, and press **Play** | Whether it looks as it does in the app |
+
 New in the one hundred and fifth pre-release:
 
 | You have | Try | Tell us |

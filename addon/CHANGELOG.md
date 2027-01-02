@@ -1,5 +1,12 @@
 # Changelog
 
+## One hundred and sixth pre-release
+
+- New page, My effects: play one of Govee's scenes in your own colors or at another speed, and save it as an effect
+- My effects also adds the scenes that you made in the Govee app (DIY scenes), from a Tap-to-Run, without an API key
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## One hundred and fifth pre-release
 
 - A light with a weak Wi-Fi link gets the whole command, and an "off" without an answer is sent again

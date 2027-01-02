@@ -37,7 +37,24 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundred and fifth pre-release
+## Status: one hundred and sixth pre-release
+
+On 2027-01-02, both on the new "My effects" page (`assets/effects.html`):
+
+* fleshinachair/govee2mqtt-revived#103, from crameyg: a DIY scene, read from a Tap-to-Run
+  and kept as packets (`service/own_effects.rs`). They played the frames of one on an H619A
+  with their own script, not through the bridge. May also help with
+  fleshinachair/govee2mqtt-revived#58 and fleshinachair/govee2mqtt-revived#40.
+* Govee's scenes in other colours (`service/scene_versions.rs`, `scene_colours.rs`), for
+  layouts that `scene_speed::parse_scene` knows. Counted in Govee's library on 2027-01-02:
+  226 of 240 scenes of an H619A, 101 of 110 of an H6076, none of an H6022, H6061, H6006,
+  H6008 or H6020. Not tried on a light. Not built: changing the colours of a saved effect.
+* After a restart of the bridge, a light that plays an effect of the user's own is shown
+  under the name of Govee's scene with the same code, if there is one.
+
+---
+
+## Earlier status: one hundred and fifth pre-release
 
 On 2027-01-02:
 
@@ -52,7 +69,7 @@ On 2027-01-02:
   LAN. Not tried: a fixed colour, and Energic with automatic colours.
 * fleshinachair/govee2mqtt-revived#45, H5059: events arrive, Moisture is unknown, and the
   cause is not found. The log now says what was read.
-* Asked for, not built: fleshinachair/govee2mqtt-revived#103, effects from frames that the
+* Asked for, built in the 106th: fleshinachair/govee2mqtt-revived#103, effects from frames that the
   Learn page recorded, such as a DIY scene, sent over the LAN.
 
 ---

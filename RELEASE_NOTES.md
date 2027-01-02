@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): one hundred and fifth pre-release
+# Govee to MQTT (Revived): one hundred and sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -33,6 +33,22 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the one hundred and fifth pre-release
+
+**My effects** is a new page of the web page, for effects of your own. They are in the
+effect list in Home Assistant, and a light with LAN Control plays them without Govee's
+cloud. Nobody has tried either of these on a real light yet.
+
+* **One of Govee's scenes in your own colors.** Choose a scene, change its colors or its
+  speed, try it on the light, and save it under a name. This needs no Govee account. It
+  works for nearly all scenes of most light strips and many lamps. See the
+  [FAQ](docs/FAQ.md#how-do-i-play-one-of-govees-scenes-in-other-colors).
+* **A scene that you made in the Govee app** (a DIY scene). Put it in a Tap-to-Run, and the
+  page finds it there. This needs your Govee account's email and password, but no API key.
+  You can share an effect as text with others who have the same model. Asked for by
+  crameyg (#103), who worked out how on an H619A. See the
+  [FAQ](docs/FAQ.md#how-do-i-use-a-scene-that-i-made-in-the-govee-app-a-diy-scene).
 
 ## New since the one hundred and fourth pre-release
 
