@@ -6,6 +6,12 @@ const message = find("message");
 const look = find("look");
 const add = find("add");
 const text = find("text");
+const light = find("light");
+const scene = find("scene");
+const speed = find("speed");
+const AS_GOVEE_MADE_IT = 50;
+let saved = [];
+let scenes = [];
 
 async function ask(path, body) {
   const response = await fetch(`../api/${path}`, body && {
@@ -79,22 +85,24 @@ function entry(name, details, ...controls) {
   return item;
 }
 
+function choice(value, words) {
+  const option = make("option", "", words);
+  option.value = value;
+  return option;
+}
+
 function saved_entry(effect) {
   const { model, name, frames, lights } = effect;
   const controls = [];
   if (lights.length) {
-    const light = make("select", "form-select form-select-sm w-auto");
-    light.setAttribute("aria-label", `Light to play ${name} on`);
-    for (const { id, name: label } of lights) {
-      const option = make("option", "", label);
-      option.value = id;
-      light.append(option);
-    }
-    light.hidden = lights.length < 2;
+    const player = make("select", "form-select form-select-sm w-auto");
+    player.setAttribute("aria-label", `Light to play ${name} on`);
+    player.append(...lights.map(({ id, name: label }) => choice(id, label)));
+    player.hidden = lights.length < 2;
     controls.push(
-      light,
+      player,
       button("Play", "primary", () =>
-        ask(`device/${encodeURIComponent(light.value)}/scene?name=${encodeURIComponent(name)}`)),
+        ask(`device/${encodeURIComponent(player.value)}/scene?name=${encodeURIComponent(name)}`)),
     );
   }
   controls.push(
@@ -142,12 +150,116 @@ function found_entry(effect) {
 }
 
 async function refresh() {
-  const { effects, has_account } = await ask("own-effects");
+  const { effects, lights, has_account } = await ask("own-effects");
+  saved = effects;
+  find("no-light").hidden = lights.length > 0;
+  find("change").hidden = lights.length === 0;
+  const chosen = light.value;
+  light.replaceChildren(
+    choice("", "Choose a light"),
+    ...lights.map(({ id, name, model }) => choice(id, `${name} (${model})`)),
+  );
+  light.value = lights.some(({ id }) => id === chosen) ? chosen : "";
   find("saved").replaceChildren(...effects.map(saved_entry));
   find("none").hidden = effects.length > 0;
   find("no-account").hidden = has_account;
   look.disabled = !has_account;
 }
+
+async function show_scenes() {
+  const id = light.value;
+  scenes = [];
+  scene.replaceChildren();
+  scene.disabled = true;
+  find("version").hidden = true;
+  find("no-scene").hidden = true;
+  say("");
+  if (!id) {
+    return;
+  }
+  scene.append(choice("", "Looking..."));
+  let found = [];
+  try {
+    found = await ask(`own-effects/scenes?device=${encodeURIComponent(id)}`);
+  } catch (error) {
+    if (light.value === id) {
+      scene.replaceChildren();
+      say(`The scenes could not be read: ${error.message}`, "danger");
+    }
+    return;
+  }
+  // Another light may have been chosen in the meantime
+  if (light.value !== id) {
+    return;
+  }
+  scenes = found;
+  scene.replaceChildren(
+    choice("", scenes.length ? "Choose a scene" : ""),
+    ...scenes.map(({ name }) => choice(name, name)),
+  );
+  scene.disabled = scenes.length === 0;
+  find("no-scene").hidden = scenes.length > 0;
+}
+
+function show_speed() {
+  const percent = Number(speed.value);
+  find("speed-shown").textContent = percent === AS_GOVEE_MADE_IT ? "normal" : `${percent}%`;
+}
+
+function show_original() {
+  const chosen = scenes.find(({ name }) => name === scene.value);
+  find("version").hidden = !chosen;
+  if (!chosen) {
+    return;
+  }
+  const { colors, has_speed } = chosen;
+  find("colors").replaceChildren(
+    ...colors.map((color, nth) => {
+      const input = make("input", "form-control form-control-color");
+      input.type = "color";
+      input.value = color;
+      input.setAttribute("aria-label", `Color ${nth + 1} of ${colors.length}`);
+      return input;
+    }),
+  );
+  find("colors-part").hidden = colors.length === 0;
+  find("speed-part").hidden = !has_speed;
+  speed.value = AS_GOVEE_MADE_IT;
+  show_speed();
+}
+
+function version() {
+  return {
+    device: light.value,
+    scene: scene.value,
+    colors: [...find("colors").children].map((input) => input.value),
+    speed: Number(speed.value),
+  };
+}
+
+light.addEventListener("change", show_scenes);
+scene.addEventListener("change", () => {
+  show_original();
+  find("name").value = `My ${scene.value}`.slice(0, 60);
+});
+speed.addEventListener("input", show_speed);
+find("original").addEventListener("click", show_original);
+find("try").addEventListener("click", () =>
+  attempt(find("try"), () => ask("own-effects/scene/try", version())));
+find("version").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(find("save"), async () => {
+    const wanted = find("name").value.trim();
+    const lights_of = ({ lights }) => lights.some(({ id }) => id === light.value);
+    const is_there = saved.some((effect) => effect.name === wanted && lights_of(effect));
+    if (is_there && !confirm(`Replace the effect "${wanted}"?`)) {
+      return;
+    }
+    const { name, model } = await ask("own-effects/scene/save", { ...version(), name: wanted });
+    say(`"${name}" is saved. It is in the effect list of your ${model} in a few seconds.`, "success");
+    await refresh();
+  });
+});
 
 look.addEventListener("click", () =>
   attempt(look, async () => {

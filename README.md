@@ -142,6 +142,7 @@ To go back, stop this add-on and start the old one.
 |Feature|Requires|Notes|
 |-------|--------|-------------|
 |DIY Scenes|API Key, or [My effects](docs/FAQ.md#how-do-i-use-a-scene-that-i-made-in-the-govee-app-a-diy-scene) on the web page|Find in the list of Effects for the light in Home Assistant|
+|Scenes in Your Own Colors|LAN or IoT|On the web page, under [My effects](docs/FAQ.md#how-do-i-play-one-of-govees-scenes-in-other-colors)|
 |Music Modes|API Key|Find in the list of Effects for the light in Home Assistant|
 |Effect Speed|LAN or IoT|An `Effect Speed` control for effects that have a speed. See the [FAQ](docs/FAQ.md#how-do-i-change-the-speed-of-an-effect)|
 |Tap-to-Run / One Click Scene|IoT|Find in the overall list of Scenes in Home Assistant, as well as under the `Govee to MQTT` device|

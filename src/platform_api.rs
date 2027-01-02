@@ -2564,7 +2564,7 @@ pub(crate) mod test {
             let (base_url, _) = capture_server();
             let mut fixture = Self {
                 info: HttpDeviceInfo {
-                    sku: format!("TEST-SCENE-{}", request_id()),
+                    sku: format!("TESTSCENE{}", request_id().replace('-', "")),
                     device: "scene-catalog-fixture".to_string(),
                     device_name: "Scene catalog fixture".to_string(),
                     device_type: DeviceType::Light,

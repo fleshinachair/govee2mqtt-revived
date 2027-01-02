@@ -22,6 +22,7 @@ pub mod own_effects;
 pub mod platform_mqtt;
 pub mod poll_backoff;
 pub mod quirks;
+pub mod scene_versions;
 pub mod segment_batch;
 pub mod segment_resend;
 pub mod state;

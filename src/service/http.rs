@@ -20,6 +20,7 @@ use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
 use crate::service::health::Health;
 use crate::service::own_effects::{self, OwnEffect};
+use crate::service::scene_versions::{changeable_scenes, SceneVersion};
 use crate::service::state::StateHandle;
 use crate::version_info::govee_version;
 use anyhow::Context;
@@ -533,10 +534,11 @@ async fn recording_view(State(state): State<StateHandle>) -> Response {
 
 /// The effects that the user has saved, for the "My effects" page
 async fn own_effects_list(State(state): State<StateHandle>) -> Response {
-    #[derive(Serialize)]
+    #[derive(Serialize, Clone)]
     struct Light {
         id: String,
         name: String,
+        model: String,
     }
 
     #[derive(Serialize)]
@@ -550,24 +552,30 @@ async fn own_effects_list(State(state): State<StateHandle>) -> Response {
     let mut devices = state.devices().await;
     devices.retain(Device::takes_own_effects);
     devices.sort_by_key(Device::name);
+    let lights: Vec<Light> = devices
+        .iter()
+        .map(|device| Light {
+            id: device.id.clone(),
+            name: device.name(),
+            model: device.sku.clone(),
+        })
+        .collect();
     let effects: Vec<Item> = state
         .own_effects()
         .all()
         .into_iter()
         .map(|effect| Item {
-            lights: devices
+            lights: lights
                 .iter()
-                .filter(|device| device.sku.eq_ignore_ascii_case(&effect.model))
-                .map(|device| Light {
-                    id: device.id.clone(),
-                    name: device.name(),
-                })
+                .filter(|light| light.model.eq_ignore_ascii_case(&effect.model))
+                .cloned()
                 .collect(),
             effect,
         })
         .collect();
     Json(serde_json::json!({
         "effects": effects,
+        "lights": lights,
         "has_account": state.get_undoc_client().await.is_some(),
     }))
     .into_response()
@@ -645,6 +653,58 @@ async fn own_effects_delete(
     Ok(response_with_code(StatusCode::OK, "ok"))
 }
 
+#[derive(Deserialize)]
+struct LightById {
+    device: String,
+}
+
+/// The scenes of a light that can be played in other colours or at another speed
+async fn own_effects_scenes(
+    State(state): State<StateHandle>,
+    Query(LightById { device }): Query<LightById>,
+) -> Result<Response, Response> {
+    let device = resolve_device_read_only(&state, &device).await?;
+    let scenes = changeable_scenes(&state, &device).await.map_err(generic)?;
+    Ok(Json(scenes).into_response())
+}
+
+/// Plays a changed scene without saving it
+async fn own_effects_try_scene(
+    State(state): State<StateHandle>,
+    body: Result<Json<SceneVersion>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(version) = body.map_err(bad_request)?;
+    let device = resolve_device_for_control(&state, &version.device).await?;
+    let effect = version.effect(&state, &device).await.map_err(bad_request)?;
+    state
+        .device_try_effect(&device, &effect)
+        .await
+        .map_err(generic)?;
+    Ok(response_with_code(StatusCode::OK, "ok"))
+}
+
+#[derive(Deserialize)]
+struct SceneToSave {
+    name: String,
+    #[serde(flatten)]
+    version: SceneVersion,
+}
+
+async fn own_effects_save_scene(
+    State(state): State<StateHandle>,
+    body: Result<Json<SceneToSave>, JsonRejection>,
+) -> Result<Response, Response> {
+    let Json(SceneToSave { name, version }) = body.map_err(bad_request)?;
+    let device = resolve_device_read_only(&state, &version.device).await?;
+    let effect = version.effect(&state, &device).await.map_err(bad_request)?;
+    let effect = state
+        .own_effects()
+        .save(OwnEffect { name, ..effect })
+        .map_err(bad_request)?;
+    state.announce_own_effects();
+    Ok(Json(effect).into_response())
+}
+
 async fn redirect_to_index() -> Response {
     axum::response::Redirect::to("assets/index.html").into_response()
 }
@@ -709,6 +769,15 @@ fn build_router(state: StateHandle) -> Router {
         )
         .route("/api/own-effects", get(own_effects_list))
         .route("/api/own-effects/found", get(own_effects_found))
+        .route("/api/own-effects/scenes", get(own_effects_scenes))
+        .route(
+            "/api/own-effects/scene/try",
+            post(own_effects_try_scene).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/api/own-effects/scene/save",
+            post(own_effects_save_scene).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
         .route(
             "/api/own-effects/save",
             post(own_effects_save).layer(DefaultBodyLimit::max(1024)),
@@ -1035,7 +1104,11 @@ mod login_test {
                 .json::<Value>()
                 .await
         };
-        assert_eq!(list().await?, json!({"effects": [], "has_account": false}));
+        let listed = list().await?;
+        assert_eq!(listed["effects"], json!([]));
+        assert_eq!(listed["has_account"], false);
+        assert_eq!(listed["lights"][0]["id"], ID);
+        assert_eq!(listed["lights"][0]["model"], "H619A");
 
         let text = json!({"text": serde_json::to_string(&stripes("Stripes"))?});
         assert_eq!(ask("add", text.clone()).await?.status(), 200);
@@ -1055,6 +1128,11 @@ mod login_test {
         assert_eq!(found.status(), 500);
         let error: Value = found.json().await?;
         assert!(error["msg"].as_str().unwrap().contains("Govee account"));
+        let version = json!({"device": "nowhere", "scene": "X", "colors": [], "name": "X"});
+        for what in ["scene/try", "scene/save"] {
+            assert_eq!(ask(what, version.clone()).await?.status(), 404, "{what}");
+            assert_eq!(ask(what, json!({})).await?.status(), 400, "{what}");
+        }
         // As a form on another site could send it
         let form = reqwest::Client::new()
             .post(format!("{base}/api/own-effects/delete"))

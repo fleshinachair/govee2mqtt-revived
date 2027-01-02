@@ -197,16 +197,19 @@ fn fields_of_pages(data: &[u8], pages: &[JsonValue]) -> Option<Vec<Field>> {
     has_choice.then_some(fields)
 }
 
-/// Where the speeds of one layer are
-struct Layer {
+/// Where the speeds and the colours of one layer are
+pub(crate) struct Layer {
     colour: usize,
     move_in: usize,
     move_all: usize,
     brightness: Vec<usize>,
+    /// The first colour, of three bytes like the others, which follow it
+    pub palette: usize,
+    pub num_colours: usize,
 }
 
-struct Scene {
-    layers: Vec<Layer>,
+pub(crate) struct Scene {
+    pub layers: Vec<Layer>,
     /// Where each ripple record starts; only H60B0 effects have them
     ripples: Vec<usize>,
 }
@@ -237,6 +240,8 @@ fn parse_layers(data: &[u8], base: usize) -> Option<Vec<Layer>> {
             move_all: start + move_all,
             // change_speed is the fourth byte of a block
             brightness: (0..blocks).map(|i| start + 6 + 6 * i + 3).collect(),
+            palette: start + after_blocks + 4,
+            num_colours: palette,
         });
         off += len;
     }
@@ -259,7 +264,7 @@ const RIPPLE_COLOUR_SPEED: usize = 6;
 ///   [colour_mode] [colour_speed] ...
 /// ```
 /// See <https://github.com/teh-hippo/ha-govee-led-ble/blob/master/tools/ble/kaitai/speculative/h60b0_scene_body.ksy>
-fn parse_scene(data: &[u8]) -> Option<Scene> {
+pub(crate) fn parse_scene(data: &[u8]) -> Option<Scene> {
     let [0x51, high, low, 0x0a, ..] = *data else {
         let layers = parse_layers(data, 0).or_else(|| match data.split_first() {
             Some((0x0a, rest)) => parse_layers(rest, 1),
@@ -390,22 +395,22 @@ fn fields_of_layer_speeds(data: &[u8], speed: &JsonValue) -> Option<Vec<Field>> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
     /// River (H61F2): three layers, the speed is the first movement of the
     /// first layer
-    const RIVER_PARAM: &str = "AyMAAAABAAGbmwKAFBQDgBQEIf53Vf6mPP72Mv+5FADyAACAACAAAgEBAAEyAADJFKoAgBQD/3xL/0FO/+kyEwD0AACAACMAAAABAAExEQCAFBQDgBQEG0L/KJT/PP72Mv+5EAD5AACAAA==";
+    pub(crate) const RIVER_PARAM: &str = "AyMAAAABAAGbmwKAFBQDgBQEIf53Vf6mPP72Mv+5FADyAACAACAAAgEBAAEyAADJFKoAgBQD/3xL/0FO/+kyEwD0AACAACMAAAABAAExEQCAFBQDgBQEG0L/KJT/PP72Mv+5EAD5AACAAA==";
 
     /// Firefly (H6022): three layers with one speed each
-    const FIREFLY_PARAM: &str = "QQBbJDIAAxgAAwoAAQXj5RYOF05VdTxQAAAC//8AAAAAFwADCQABBL/SAA4iYWg3MgcAAf//AAAAABYAAwgAAQP/0gAfSV9LWgQAAf//AAAAAA==";
+    pub(crate) const FIREFLY_PARAM: &str = "QQBbJDIAAxgAAwoAAQXj5RYOF05VdTxQAAAC//8AAAAAFwADCQABBL/SAA4iYWg3MgcAAf//AAAAABYAAwgAAQP/0gAfSV9LWgQAAf//AAAAAA==";
 
     /// Fire (H16B0): six layers behind a 0x0a marker
-    const H16B0_FIRE_PARAM: &str = "CgYmIgAAAgIB5pUAABQUAPQUA/8qAP8AAP88ABcA9xMA+QAAAwABAv8gMgAAAQIB5pUAABQUAgAUAf8WABcA+QMA+QAAAwABAv8pAAAAAgACrzEDzBQU2VkDzBQUA/QUAv8AAP8tAAAAgAAAgAAAAwABAv8gJgAAAQIB5pUAgBQUAgAUAf83ABcA9wMA9wAAAwABAv8mNgAAAgIB5lUAgBQUAPQUA/8qAP8AAP8xABUA9xEA+QAAAwABAv8mAAIIBAIB5lUAABQUAPQUA/8qAP8AAP8xABUA9xMA+QAAAwABAv8=";
+    pub(crate) const H16B0_FIRE_PARAM: &str = "CgYmIgAAAgIB5pUAABQUAPQUA/8qAP8AAP88ABcA9xMA+QAAAwABAv8gMgAAAQIB5pUAABQUAgAUAf8WABcA+QMA+QAAAwABAv8pAAAAAgACrzEDzBQU2VkDzBQUA/QUAv8AAP8tAAAAgAAAgAAAAwABAv8gJgAAAQIB5pUAgBQUAgAUAf83ABcA9wMA9wAAAwABAv8mNgAAAgIB5lUAgBQUAPQUA/8qAP8AAP8xABUA9xEA+QAAAwABAv8mAAIIBAIB5lUAABQUAPQUA/8qAP8AAP8xABUA9xMA+QAAAwABAv8=";
 
     /// Dusk (H60B0): one layer and one ripple record
-    const DUSK_PARAM: &str =
+    pub(crate) const DUSK_PARAM: &str =
         "UQAlCgEiAAAAAQAB/3sDlxQUAJoUAgAA/0wR/gAAgAAAgAAAAgAB/wASARABAAErWAErAAEC////AP//";
 
     fn decode(param: &str) -> Vec<u8> {

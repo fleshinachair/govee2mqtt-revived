@@ -95,6 +95,22 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl OwnEffect {
+    /// Of the packets as `ptReal` takes them
+    pub fn of_packets(model: &str, name: &str, packets: &[String]) -> anyhow::Result<Self> {
+        let frames = packets
+            .iter()
+            .map(|packet| {
+                let bytes = data_encoding::BASE64.decode(packet.as_bytes())?;
+                Ok(hex(&bytes))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Self {
+            model: model.to_string(),
+            name: name.to_string(),
+            frames,
+        })
+    }
+
     fn checked(self) -> anyhow::Result<Self> {
         let name = self.name.trim().to_string();
         anyhow::ensure!(!name.is_empty(), "the effect needs a name");

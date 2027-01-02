@@ -3358,8 +3358,33 @@ impl State {
             .filter(|_| device.takes_own_effects())
     }
 
-    /// Plays one of the user's own effects, over the LAN if the light is there,
-    /// and otherwise through the Govee account, as the app itself does
+    /// Plays one of the user's own effects, on a light that may be off
+    async fn play_own_effect(
+        self: &Arc<Self>,
+        device: &Device,
+        effect: &OwnEffect,
+    ) -> anyhow::Result<ScenePath> {
+        let is_off = device
+            .device_state()
+            .is_some_and(|state| !state.light_on.unwrap_or(state.on));
+        if is_off {
+            let switched_on = self.device_light_power_on(device, true).await;
+            carry_on_if_unconfirmed(switched_on, device, "the power-on")?;
+            // Some lamps drop what is sent right after they power on
+            if let Some(settle) = device
+                .resolve_quirk()
+                .and_then(|quirk| quirk.power_on_colour_settle)
+            {
+                sleep(settle).await;
+            }
+        }
+        self.send_own_effect(device, effect)
+            .await
+            .with_context(|| format!("sending your own effect {} to {device}", effect.name))
+    }
+
+    /// Sends it over the LAN if the light is there, and otherwise through the
+    /// Govee account, as the app itself does
     async fn send_own_effect(
         &self,
         device: &Device,
@@ -3662,7 +3687,7 @@ impl State {
 
     /// The effect of the scene library that the offered scene `name` stands
     /// for (see `lan_scene_effect`)
-    async fn library_effect(
+    pub async fn library_effect(
         &self,
         device: &Device,
         name: &str,
@@ -3675,6 +3700,42 @@ impl State {
                 .cloned()
                 .with_context(|| format!("scene {name} has no LAN form for {device}"));
         }
+        let (library, platform_scenes) = self.scene_sources(device).await?;
+        lan_scene_effect(&library, &platform_scenes, name, lan_scenes_wanted())
+            .cloned()
+            .with_context(|| format!("scene {name} has no LAN form for {device}"))
+    }
+
+    /// Govee's scenes that the light is offered, each with its effect in the
+    /// scene library. Scenes that are not in the library are left out.
+    pub async fn library_scenes(
+        &self,
+        device: &Device,
+    ) -> anyhow::Result<Vec<(String, LightEffectEntry)>> {
+        let names = self
+            .native_scene_catalog(device)
+            .await?
+            .into_iter()
+            .flat_map(|category| category.scenes)
+            .map(|scene| scene.name)
+            .collect();
+        let (library, platform_scenes) = self.scene_sources(device).await?;
+        Ok(sort_and_dedup_scenes(names)
+            .into_iter()
+            .filter_map(|name| {
+                let effect =
+                    lan_scene_effect(&library, &platform_scenes, &name, lan_scenes_wanted())?;
+                Some((name, effect.clone()))
+            })
+            .collect())
+    }
+
+    /// The scene library of a light, and Govee's list of scenes, which says
+    /// which entry of the library a name stands for
+    async fn scene_sources(
+        &self,
+        device: &Device,
+    ) -> anyhow::Result<(Vec<LightEffectCategory>, Vec<DeviceCapability>)> {
         let library = GoveeUndocumentedApi::get_scenes_for_device(&device.sku).await?;
         // A device that avoids the Platform API is offered the library's names
         let platform_scenes = match (
@@ -3690,9 +3751,7 @@ impl State {
             }
             _ => vec![],
         };
-        lan_scene_effect(&library, &platform_scenes, name, lan_scenes_wanted())
-            .cloned()
-            .with_context(|| format!("scene {name} has no LAN form for {device}"))
+        Ok((library, platform_scenes))
     }
 
     /// Sends the active effect again at another speed. The Platform API has no
@@ -3919,6 +3978,28 @@ impl State {
         }
         self.forget_wide_segments(device).await;
         let path = self.send_scene(device, scene, music_color).await?;
+        self.report_scene(device, scene, path).await;
+        Ok(())
+    }
+
+    /// Plays an effect that need not be saved
+    pub async fn device_try_effect(
+        self: &Arc<Self>,
+        device: &Device,
+        effect: &OwnEffect,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            device.takes_own_effects(),
+            "{device} needs the LAN API or AWS IoT to play an effect of your own"
+        );
+        self.forget_wide_segments(device).await;
+        let path = self.play_own_effect(device, effect).await?;
+        self.report_scene(device, &effect.name, path).await;
+        Ok(())
+    }
+
+    /// After a scene has been sent
+    async fn report_scene(self: &Arc<Self>, device: &Device, scene: &str, path: ScenePath) {
         // Without a power state a group has no state at all, and the web page
         // could not show the effect (revived#94)
         self.device_mut(&device.sku, &device.id)
@@ -3930,7 +4011,6 @@ impl State {
             log::warn!("Unable to report the new scene of {device}: {err:#}");
         }
         self.announce_scene_applied(device, scene, path);
-        Ok(())
     }
 
     /// Tells the broker that a scene has been applied, on
@@ -4018,24 +4098,7 @@ impl State {
         }
         // Ahead of a scene of Govee's with the same name
         if let Some(effect) = self.own_effect(device, scene) {
-            let is_off = device
-                .device_state()
-                .is_some_and(|state| !state.light_on.unwrap_or(state.on));
-            if is_off {
-                let switched_on = self.device_light_power_on(device, true).await;
-                carry_on_if_unconfirmed(switched_on, device, "the power-on")?;
-                // Some lamps drop what is sent right after they power on
-                if let Some(settle) = device
-                    .resolve_quirk()
-                    .and_then(|quirk| quirk.power_on_colour_settle)
-                {
-                    sleep(settle).await;
-                }
-            }
-            return self
-                .send_own_effect(device, &effect)
-                .await
-                .with_context(|| format!("sending your own effect {scene} to {device}"));
+            return self.play_own_effect(device, &effect).await;
         }
         if self.borrowed_scene(device, scene).is_some() {
             let lan = device.lan_device.as_ref().with_context(|| {
@@ -5564,6 +5627,24 @@ pub(crate) mod tests {
         assert_eq!(fade, ["brightness", "colorwc", "brightness"]);
     }
 
+    /// The packets of each effect that the lamp was sent since the last time.
+    /// It does not answer them, so it may read them later than the sender goes
+    /// on.
+    async fn effects_got(seen: &SeenCommands) -> Vec<JsonValue> {
+        for _ in 0..100 {
+            let got: Vec<JsonValue> = std::mem::take(&mut *seen.lock().unwrap())
+                .into_iter()
+                .filter(|(command, _)| command == "ptReal")
+                .map(|(_, data)| data["command"].clone())
+                .collect();
+            if !got.is_empty() {
+                return got;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        vec![]
+    }
+
     /// fleshinachair/govee2mqtt-revived#103: from Home Assistant's effect to
     /// what the light is sent
     #[tokio::test]
@@ -5589,16 +5670,8 @@ pub(crate) mod tests {
 
         let payload = r#"{"state":"ON","effect":"A static Xmas stripes"}"#;
         from_home_assistant(&state, ID, payload).await;
-        let sent: Vec<JsonValue> = {
-            let seen = seen.lock().unwrap();
-            let is_effect = |(command, _): &&(String, JsonValue)| command == "ptReal";
-            seen.iter()
-                .filter(is_effect)
-                .map(|(_, data)| data["command"].clone())
-                .collect()
-        };
         assert_eq!(
-            sent,
+            effects_got(&seen).await,
             [serde_json::json!(stripes("x").packets().unwrap())],
             "one message with all packets"
         );
@@ -5610,6 +5683,65 @@ pub(crate) mod tests {
         let mut away = state.device_by_id(ID).await.unwrap();
         away.lan_device = None;
         assert!(state.own_effect_names(&away).is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// A scene of Govee's in the user's colours: tried on the lamp, then saved
+    /// and played from Home Assistant
+    #[tokio::test]
+    async fn a_scene_plays_in_other_colours() {
+        use crate::scene_speed::tests::RIVER_PARAM;
+        use crate::service::own_effects::test::place;
+        use crate::service::scene_versions::{changeable_scenes, test::river, SceneVersion};
+        const ID: &str = "OW:NC:OL:OU:RS:00:00:01";
+        let mut library = scene_library(&[("River", &[(1, 0)]), ("Plain", &[(2, 7)])]);
+        library[0].scenes[0].light_effects = vec![river(RIVER_PARAM)];
+        let fixture = SceneCatalogFixture::new(&[], library).await;
+        let model = fixture.info.sku.clone();
+        let file = place("colours");
+        let state: StateHandle = Arc::new(State::new());
+        state.own_effects().load(file.clone());
+        let seen = lan_lamp(&state, &model, ID, "", 0).await;
+        let device = state.device_by_id(ID).await.unwrap();
+
+        let offered = changeable_scenes(&state, &device).await.unwrap();
+        let names: Vec<&str> = offered.iter().map(|scene| scene.name.as_str()).collect();
+        assert_eq!(names, ["River"], "the other has nothing to change");
+
+        let mut version = SceneVersion {
+            device: ID.to_string(),
+            scene: "River".to_string(),
+            colors: offered[0].colors.clone(),
+            speed: 50,
+        };
+        // As it is, it is what the scene itself sends
+        let same = version.effect(&state, &device).await.unwrap();
+        let sent = scene_effect_packets(&model, &river(RIVER_PARAM)).unwrap();
+        assert_eq!(same.packets().unwrap(), sent);
+
+        version.colors[0] = "#ff0102".to_string();
+        let effect = version.effect(&state, &device).await.unwrap();
+        let packets = serde_json::json!(effect.packets().unwrap());
+        assert_ne!(packets, serde_json::json!(sent));
+        state.device_try_effect(&device, &effect).await.unwrap();
+        assert_eq!(effects_got(&seen).await, std::slice::from_ref(&packets));
+        let shown = state.device_by_id(ID).await.unwrap();
+        assert_eq!(shown.active_scene_name(), Some("River"));
+        assert!(state.own_effects().all().is_empty(), "trying saves nothing");
+
+        let mine = OwnEffect {
+            name: "My River".to_string(),
+            ..effect
+        };
+        state.own_effects().save(mine).unwrap();
+        let payload = r#"{"state":"ON","effect":"My River"}"#;
+        from_home_assistant(&state, ID, payload).await;
+        assert_eq!(effects_got(&seen).await, [packets]);
+
+        // Nothing is sent to a light that cannot be reached
+        let mut away = device.clone();
+        away.lan_device = None;
+        assert!(state.device_try_effect(&away, &same).await.is_err());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
