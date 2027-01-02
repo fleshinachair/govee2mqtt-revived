@@ -547,6 +547,8 @@ async fn own_effects_list(State(state): State<StateHandle>) -> Response {
         effect: OwnEffect,
         /// The lights that can play it
         lights: Vec<Light>,
+        /// Whether its colours can be changed
+        has_colors: bool,
     }
 
     let mut devices = state.devices().await;
@@ -570,6 +572,7 @@ async fn own_effects_list(State(state): State<StateHandle>) -> Response {
                 .filter(|light| light.model.eq_ignore_ascii_case(&effect.model))
                 .cloned()
                 .collect(),
+            has_colors: !effect.colours().is_empty(),
             effect,
         })
         .collect();
@@ -1128,6 +1131,15 @@ mod login_test {
         assert_eq!(found.status(), 500);
         let error: Value = found.json().await?;
         assert!(error["msg"].as_str().unwrap().contains("Govee account"));
+        assert_eq!(listed["effects"][0]["has_colors"], true);
+        let in_blue = json!({
+            "device": ID, "scene": "Stripes", "own": true, "name": "Blue",
+            "colors": ["#0000ff", "#00ff00"],
+        });
+        assert_eq!(ask("scene/save", in_blue).await?.status(), 200);
+        assert_eq!(list().await?["effects"][0]["name"], "Blue");
+        let blue = json!({"model": "H619A", "name": "Blue"});
+        assert_eq!(ask("delete", blue).await?.status(), 200);
         let version = json!({"device": "nowhere", "scene": "X", "colors": [], "name": "X"});
         for what in ["scene/try", "scene/save"] {
             assert_eq!(ask(what, version.clone()).await?.status(), 404, "{what}");

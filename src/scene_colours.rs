@@ -19,13 +19,24 @@ impl SceneColours {
     /// understood
     pub fn of(scence_param: &str) -> Option<Self> {
         let data = data_encoding::BASE64.decode(scence_param.as_bytes()).ok()?;
-        let places: Vec<usize> = parse_scene(&data)?
-            .layers
-            .iter()
-            .flat_map(|layer| (0..layer.num_colours).map(|nth| layer.palette + 3 * nth))
-            .collect();
-        let is_whole = places.iter().all(|at| data.get(*at..at + 3).is_some());
-        (is_whole && !places.is_empty()).then_some(Self { data, places })
+        let places = places_of(&data, 0)?;
+        Some(Self { data, places })
+    }
+
+    /// The same, of an effect as it is sent to a light, which differs from the
+    /// one in the library at its start (see `ScenePrefixRules` in `ble`)
+    pub fn of_upload(data: Vec<u8>) -> Option<Self> {
+        let places = match *data.as_slice() {
+            // The layers of an H60B0 effect, and then its ripple light
+            [0x5a, high, low, ..] => {
+                let len = usize::from(u16::from_be_bytes([high, low]));
+                places_of(data.get(3..3 + len)?, 3)
+            }
+            // Most models have a marker in front
+            [0x02, ref rest @ ..] => places_of(rest, 1).or_else(|| places_of(&data, 0)),
+            _ => places_of(&data, 0),
+        }?;
+        Some(Self { data, places })
     }
 
     fn at(&self, place: usize) -> Option<Rgb> {
@@ -43,9 +54,9 @@ impl SceneColours {
         result
     }
 
-    /// The effect, base64 encoded, with each of its `distinct` colours replaced
-    /// by the one at the same position in `wanted`
-    pub fn replaced(&self, wanted: &[Rgb]) -> anyhow::Result<String> {
+    /// The effect with each of its `distinct` colours replaced by the one at the
+    /// same position in `wanted`
+    pub fn replaced(&self, wanted: &[Rgb]) -> anyhow::Result<Vec<u8>> {
         let distinct = self.distinct();
         anyhow::ensure!(
             wanted.len() == distinct.len(),
@@ -65,8 +76,20 @@ impl SceneColours {
                 bytes.copy_from_slice(new);
             }
         }
-        Ok(data_encoding::BASE64.encode(&data))
+        Ok(data)
     }
+}
+
+/// Where each colour of `data` starts. The data starts `base` bytes into the
+/// effect.
+fn places_of(data: &[u8], base: usize) -> Option<Vec<usize>> {
+    let places: Vec<usize> = parse_scene(data)?
+        .layers
+        .iter()
+        .flat_map(|layer| (0..layer.num_colours).map(|nth| layer.palette + 3 * nth))
+        .collect();
+    let is_whole = places.iter().all(|at| data.get(*at..at + 3).is_some());
+    (is_whole && !places.is_empty()).then(|| places.iter().map(|at| base + at).collect())
 }
 
 #[cfg(test)]
@@ -83,12 +106,12 @@ mod test {
         let river = SceneColours::of(RIVER_PARAM).unwrap();
         let colours = river.distinct();
         assert_eq!(colours[0], [0x21, 0xfe, 0x77]);
-        assert_eq!(river.replaced(&colours).unwrap(), RIVER_PARAM);
+        assert_eq!(river.replaced(&colours).unwrap(), decode(RIVER_PARAM));
 
         let wanted: Vec<Rgb> = (0..colours.len() as u8).map(|n| [n, 200, n]).collect();
-        let changed = river.replaced(&wanted).unwrap();
+        let (before, after) = (decode(RIVER_PARAM), river.replaced(&wanted).unwrap());
+        let changed = data_encoding::BASE64.encode(&after);
         assert_eq!(SceneColours::of(&changed).unwrap().distinct(), wanted);
-        let (before, after) = (decode(RIVER_PARAM), decode(&changed));
         assert_eq!(before.len(), after.len());
         for (at, (a, b)) in before.iter().zip(&after).enumerate() {
             let is_colour = river.places.iter().any(|p| (*p..p + 3).contains(&at));
@@ -98,7 +121,8 @@ mod test {
 
         // Two that become the same can no longer be told apart
         let same = river.replaced(&vec![[1, 2, 3]; colours.len()]).unwrap();
-        assert_eq!(SceneColours::of(&same).unwrap().distinct(), [[1, 2, 3]]);
+        let same = SceneColours::of(&data_encoding::BASE64.encode(&same));
+        assert_eq!(same.unwrap().distinct(), [[1, 2, 3]]);
     }
 
     #[test]
@@ -115,6 +139,9 @@ mod test {
         for param in [RIVER_PARAM, H16B0_FIRE_PARAM, DUSK_PARAM] {
             let data = decode(param);
             for len in 0..data.len() {
+                SceneColours::of_upload(data[..len].to_vec());
+                let marked = [&[0x5a, 0, 40], &data[..len]].concat();
+                SceneColours::of_upload(marked);
                 if let Some(cut) = SceneColours::of(&data_encoding::BASE64.encode(&data[..len])) {
                     cut.replaced(&cut.distinct()).unwrap();
                 }

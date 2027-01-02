@@ -7,6 +7,7 @@
 use crate::ble::{Base64HexBytes, LightModeReport};
 use crate::hass_mqtt::light::NO_EFFECT;
 use crate::lamp_painting::VIBRANT_EFFECT;
+use crate::scene_colours::{Rgb, SceneColours};
 use crate::service::state::StateHandle;
 use crate::undoc_api::{OneClickComponent, OneClickIotRuleEntry};
 use anyhow::Context;
@@ -72,6 +73,13 @@ struct Store {
     file: Option<PathBuf>,
     /// What was found last
     found: Vec<FoundEffect>,
+}
+
+/// What the `a3` packets of an effect hold
+struct Upload {
+    data: Vec<u8>,
+    /// The packet that each byte is in, and where
+    places: Vec<(usize, usize)>,
 }
 
 fn packet(frame: &str) -> anyhow::Result<[u8; 20]> {
@@ -183,6 +191,79 @@ impl OwnEffect {
         })?;
         mode[0] = 0xaa;
         Base64HexBytes::with_bytes(mode[..19].to_vec()).light_mode_report(&self.model)
+    }
+
+    /// `None` if there is no whole upload, or more than one
+    fn upload(&self) -> Option<Upload> {
+        let mut data = vec![];
+        let mut places = vec![];
+        let mut lines = 0usize;
+        let mut count = 0usize;
+        for (nth, frame) in self.frames.iter().enumerate() {
+            let bytes = packet(frame).ok()?;
+            let start = match bytes {
+                [0xa3, 0x00, 0x01, total, ..] if lines == 0 => {
+                    count = usize::from(total);
+                    4
+                }
+                [0xa3, line, ..] if lines > 0 => {
+                    let expected = if lines + 1 == count { 0xff } else { lines };
+                    if usize::from(line) != expected {
+                        return None;
+                    }
+                    2
+                }
+                [0xa3, ..] => return None,
+                _ => continue,
+            };
+            lines += 1;
+            // The last byte is the checksum
+            for (at, byte) in bytes.iter().enumerate().take(19).skip(start) {
+                data.push(*byte);
+                places.push((nth, at));
+            }
+        }
+        (lines > 0 && lines == count).then_some(Upload { data, places })
+    }
+
+    /// Each of its colours once. Empty if it is laid out in a way that is not
+    /// understood.
+    pub fn colours(&self) -> Vec<Rgb> {
+        self.upload()
+            .and_then(|upload| SceneColours::of_upload(upload.data))
+            .map(|colours| colours.distinct())
+            .unwrap_or_default()
+    }
+
+    /// The same effect with each of its `colours` replaced by the one at the
+    /// same position in `wanted`
+    pub fn in_colours(&self, wanted: &[Rgb]) -> anyhow::Result<Self> {
+        let (colours, places) = self
+            .upload()
+            .and_then(|upload| Some((SceneColours::of_upload(upload.data)?, upload.places)))
+            .with_context(|| format!("the colors of {} cannot be changed", self.name))?;
+        let mut packets = self
+            .frames
+            .iter()
+            .map(|frame| packet(frame))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        for (byte, (nth, at)) in colours.replaced(wanted)?.into_iter().zip(places) {
+            if let Some(place) = packets.get_mut(nth).and_then(|bytes| bytes.get_mut(at)) {
+                *place = byte;
+            }
+        }
+        let frames = packets
+            .iter_mut()
+            .map(|bytes| {
+                let [data @ .., sum] = bytes;
+                *sum = data.iter().fold(0, |sum, byte| sum ^ byte);
+                hex(bytes)
+            })
+            .collect();
+        Ok(Self {
+            frames,
+            ..self.clone()
+        })
     }
 
     fn is_called(&self, model: &str, name: &str) -> bool {
@@ -561,6 +642,62 @@ pub(crate) mod test {
             one_clicks(&mut groups, command.clone());
             let found = effects_in(&groups);
             assert!(!found.iter().any(|one| one.model == "H619A"), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_saved_effect_gets_other_colours() {
+        let diy = stripes("Stripes");
+        let (red, green, blue) = ([0xff, 0, 0], [0, 0xff, 0], [0, 0, 0xff]);
+        assert_eq!(diy.colours(), [red, green]);
+        assert_eq!(diy.in_colours(&[red, green]).unwrap(), diy);
+        let changed = diy.in_colours(&[blue, green]).unwrap();
+        assert_eq!(changed.colours(), [blue, green]);
+        assert_eq!(
+            changed.frames,
+            [
+                STRIPES[0],
+                "a3 ff 02 00 00 02 00 00 ff 00 ff 00 00 00 00 00 00 00 00 5c",
+                STRIPES[2],
+            ]
+        );
+        assert!(diy.in_colours(&[blue]).is_err());
+
+        // Any effect of the library, as each kind of model is sent it
+        use crate::scene_speed::tests::{DUSK_PARAM, H16B0_FIRE_PARAM, RIVER_PARAM};
+        for (model, param) in [
+            ("H61F2", RIVER_PARAM),
+            ("H16B0", H16B0_FIRE_PARAM),
+            ("H60B0", DUSK_PARAM),
+        ] {
+            let entry = crate::service::scene_versions::test::river(param);
+            let packets = crate::lan_api::scene_effect_packets(model, &entry).unwrap();
+            let effect = OwnEffect::of_packets(model, "x", &packets).unwrap();
+            let in_library = SceneColours::of(param).unwrap();
+            let mut wanted = in_library.distinct();
+            assert_eq!(effect.colours(), wanted, "{model}");
+            wanted[0] = [1, 2, 3];
+            let mut entry = entry;
+            entry.scence_param =
+                data_encoding::BASE64.encode(&in_library.replaced(&wanted).unwrap());
+            let packets = crate::lan_api::scene_effect_packets(model, &entry).unwrap();
+            let changed = effect.in_colours(&wanted).unwrap();
+            assert_eq!(changed.packets().unwrap(), packets, "{model}");
+        }
+
+        // No upload, half of one, and two
+        for frames in [
+            vec![STRIPES[2]],
+            vec![STRIPES[0], STRIPES[2]],
+            vec![STRIPES[1], STRIPES[2]],
+            vec![STRIPES[0], STRIPES[1], STRIPES[0], STRIPES[1]],
+        ] {
+            let odd = OwnEffect {
+                frames: frames.iter().map(|frame| frame.to_string()).collect(),
+                ..diy.clone()
+            };
+            assert!(odd.colours().is_empty(), "{frames:?}");
+            assert!(odd.in_colours(&[]).is_err());
         }
     }
 

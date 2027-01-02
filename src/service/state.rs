@@ -5711,6 +5711,7 @@ pub(crate) mod tests {
         let mut version = SceneVersion {
             device: ID.to_string(),
             scene: "River".to_string(),
+            own: false,
             colors: offered[0].colors.clone(),
             speed: 50,
         };
@@ -5737,6 +5738,24 @@ pub(crate) mod tests {
         let payload = r#"{"state":"ON","effect":"My River"}"#;
         from_home_assistant(&state, ID, payload).await;
         assert_eq!(effects_got(&seen).await, [packets]);
+
+        // The saved one can be changed again
+        let offered = changeable_scenes(&state, &device).await.unwrap();
+        let names: Vec<(&str, bool)> = offered
+            .iter()
+            .map(|scene| (scene.name.as_str(), scene.own))
+            .collect();
+        assert_eq!(names, [("My River", true), ("River", false)]);
+        assert_eq!(offered[0].colors, version.colors);
+        let back = SceneVersion {
+            scene: "My River".to_string(),
+            own: true,
+            colors: offered[1].colors.clone(),
+            ..version
+        };
+        let back = back.effect(&state, &device).await.unwrap();
+        assert_eq!(back.name, "My River");
+        assert_eq!(back.packets().unwrap(), sent);
 
         // Nothing is sent to a light that cannot be reached
         let mut away = device.clone();

@@ -92,7 +92,7 @@ function choice(value, words) {
 }
 
 function saved_entry(effect) {
-  const { model, name, frames, lights } = effect;
+  const { model, name, frames, lights, has_colors } = effect;
   const controls = [];
   if (lights.length) {
     const player = make("select", "form-select form-select-sm w-auto");
@@ -104,6 +104,14 @@ function saved_entry(effect) {
       button("Play", "primary", () =>
         ask(`device/${encodeURIComponent(player.value)}/scene?name=${encodeURIComponent(name)}`)),
     );
+    if (has_colors) {
+      controls.push(button("Change", "secondary", async () => {
+        light.value = player.value;
+        await show_scenes({ name, own: true });
+        choose_scene();
+        find("change").scrollIntoView({ block: "center" });
+      }));
+    }
   }
   controls.push(
     button("Copy", "secondary", async (element) => {
@@ -115,8 +123,12 @@ function saved_entry(effect) {
     button("Delete", "outline-danger", async () => {
       if (confirm(`Delete the effect "${name}"?`)) {
         await ask("own-effects/delete", { model, name });
-        say(`"${name}" is deleted.`);
         await refresh();
+        const kept = chosen_scene();
+        if (light.value && !(kept && !kept.own)) {
+          await show_scenes();
+        }
+        say(`"${name}" is deleted.`);
       }
     }),
   );
@@ -166,7 +178,8 @@ async function refresh() {
   look.disabled = !has_account;
 }
 
-async function show_scenes() {
+// Lists what can be changed on the chosen light. `wanted` is the one to choose.
+async function show_scenes(wanted) {
   const id = light.value;
   scenes = [];
   scene.replaceChildren();
@@ -193,10 +206,21 @@ async function show_scenes() {
     return;
   }
   scenes = found;
+  // By position, as one of your own can be called the same as one of Govee's
+  const group = (label, is_own) => {
+    const options = scenes.flatMap(({ name, own }, nth) => (own === is_own ? choice(nth, name) : []));
+    const element = make("optgroup", "");
+    element.label = label;
+    element.append(...options);
+    return options.length ? [element] : [];
+  };
   scene.replaceChildren(
     choice("", scenes.length ? "Choose a scene" : ""),
-    ...scenes.map(({ name }) => choice(name, name)),
+    ...group("My effects", true),
+    ...group("Govee's scenes", false),
   );
+  const chosen = scenes.findIndex(({ name, own }) => own === wanted?.own && name === wanted?.name);
+  scene.value = chosen < 0 ? "" : chosen;
   scene.disabled = scenes.length === 0;
   find("no-scene").hidden = scenes.length > 0;
 }
@@ -206,8 +230,10 @@ function show_speed() {
   find("speed-shown").textContent = percent === AS_GOVEE_MADE_IT ? "normal" : `${percent}%`;
 }
 
+const chosen_scene = () => (scene.value === "" ? undefined : scenes[scene.value]);
+
 function show_original() {
-  const chosen = scenes.find(({ name }) => name === scene.value);
+  const chosen = chosen_scene();
   find("version").hidden = !chosen;
   if (!chosen) {
     return;
@@ -228,20 +254,25 @@ function show_original() {
   show_speed();
 }
 
+function choose_scene() {
+  show_original();
+  const { name, own } = chosen_scene() ?? { name: "", own: true };
+  find("name").value = own ? name : `My ${name}`.slice(0, 60);
+}
+
 function version() {
+  const { name, own } = chosen_scene();
   return {
     device: light.value,
-    scene: scene.value,
+    scene: name,
+    own,
     colors: [...find("colors").children].map((input) => input.value),
     speed: Number(speed.value),
   };
 }
 
-light.addEventListener("change", show_scenes);
-scene.addEventListener("change", () => {
-  show_original();
-  find("name").value = `My ${scene.value}`.slice(0, 60);
-});
+light.addEventListener("change", () => show_scenes());
+scene.addEventListener("change", choose_scene);
 speed.addEventListener("input", show_speed);
 find("original").addEventListener("click", show_original);
 find("try").addEventListener("click", () =>
@@ -255,9 +286,16 @@ find("version").addEventListener("submit", (event) => {
     if (is_there && !confirm(`Replace the effect "${wanted}"?`)) {
       return;
     }
+    const source = chosen_scene();
     const { name, model } = await ask("own-effects/scene/save", { ...version(), name: wanted });
-    say(`"${name}" is saved. It is in the effect list of your ${model} in a few seconds.`, "success");
     await refresh();
+    await show_scenes(source);
+    // The colors that were chosen stay, unless they are what was just replaced
+    if (source.own && source.name === name) {
+      show_original();
+    }
+    find("version").hidden = !chosen_scene();
+    say(`"${name}" is saved. It is in the effect list of your ${model} in a few seconds.`, "success");
   });
 });
 
