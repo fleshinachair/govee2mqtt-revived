@@ -1,11 +1,12 @@
-# Govee to MQTT (Revived): one hundred and sixth pre-release
+# Govee to MQTT (Revived) 1.0
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
-**This is a build for testers.** It passes its automated tests, but very little
-has been tried for real: earlier pre-releases ran on one setup with three lights
-on the LAN, and one contributor has since signed in to a real Govee account with
-two-step verification. Reported back on recent builds: effects work on an H607C
+**This is the first full release**, after 105 pre-releases for testers. What it is, and
+how it differs from wez's version: [docs/V1.md](docs/V1.md).
+
+It passes its automated tests. Not everything has been tried on real devices: where that
+is so, the notes below say it. Reported back so far: effects work on an H607C
 over the LAN; on/off and the effect picker on the web page work with an H6062;
 the web page matches the Home Assistant theme; Rhythm and Stippling
 palettes work on an H60B2; **Unavailable When Offline** marked offline H601C
@@ -38,17 +39,24 @@ References such as `wez#739` are issues and pull requests in
 
 **My effects** is a new page of the web page, for effects of your own. They are in the
 effect list in Home Assistant, and a light with LAN Control plays them without Govee's
-cloud. Nobody has tried either of these on a real light yet.
+cloud. Nobody has tried any of this on a real light yet.
 
 * **One of Govee's scenes in your own colors.** Choose a scene, change its colors or its
   speed, try it on the light, and save it under a name. This needs no Govee account. It
-  works for nearly all scenes of most light strips and many lamps. See the
+  works for nearly all scenes of most light strips and many lamps. The colors of an effect
+  that you have saved can be changed again. See the
   [FAQ](docs/FAQ.md#how-do-i-play-one-of-govees-scenes-in-other-colors).
 * **A scene that you made in the Govee app** (a DIY scene). Put it in a Tap-to-Run, and the
   page finds it there. This needs your Govee account's email and password, but no API key.
   You can share an effect as text with others who have the same model. Asked for by
   crameyg (#103), who worked out how on an H619A. See the
   [FAQ](docs/FAQ.md#how-do-i-use-a-scene-that-i-made-in-the-govee-app-a-diy-scene).
+
+Also on the web page:
+
+* **It works without the internet.** The device list used to load two of its parts from
+  other sites, and stayed empty if they could not be reached.
+* **Tap-to-Run buttons**, below the devices, if you have set up your Govee account.
 
 ## New since the one hundred and fourth pre-release
 

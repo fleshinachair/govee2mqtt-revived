@@ -19,7 +19,8 @@ mappings come from reading issue text and code, not from reproducing bugs.
 
 No feature freeze (the owner, 2026-12-14, replacing one announced with the
 forty-eighth). Getting fixes to users quickly is what this fork offers: each one
-goes in and is released as soon as it is ready. 1.0 waits for this list.
+goes in and is released as soon as it is ready. 1.0 was released on 2027-01-02 by the
+owner's decision; what is not ticked below was still open then.
 
 - [ ] Owner runs the latest build daily at home (on 2026-12-14 they ran the
   35th, `2026.12.10.1336`, LAN only, with no problems reported).
@@ -27,19 +28,22 @@ goes in and is released as soon as it is ready. 1.0 waits for this list.
 - [ ] A move from wez's add-on checked on the final build. Read on 2026-12-14:
   every `unique_id` and topic pattern of wez `6f5a844` is still present; the
   one entity that goes away is the H7180's do-nothing light.
-- [ ] No open report of a crash, a failed start or a lost entity.
+- [x] No open report of a crash, a failed start or a lost entity (2027-01-02).
 - [ ] `docs/V1.md` read by the owner, linked from the README, and
   `docs/STATUS.md` brought up to date.
-- [ ] Release titled 1.0, keeping the date-style version number (a lower number
+- [x] Release titled 1.0, keeping the date-style version number (a lower number
   may not be offered to existing installs; not verified).
 
 After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundred and sixth pre-release
+## Status: 1.0, the first full release
 
-On 2027-01-02, both on the new "My effects" page (`assets/effects.html`):
+The owner decided on 2027-01-02 to stop calling the builds pre-releases. GitHub releases
+are made without `--prerelease` from now on. Before it there were 105 pre-releases.
+
+On 2027-01-02, the first two on the new "My effects" page (`assets/effects.html`):
 
 * fleshinachair/govee2mqtt-revived#103, from crameyg: a DIY scene, read from a Tap-to-Run
   and kept as packets (`service/own_effects.rs`). They played the frames of one on an H619A
@@ -48,7 +52,11 @@ On 2027-01-02, both on the new "My effects" page (`assets/effects.html`):
 * Govee's scenes in other colours (`service/scene_versions.rs`, `scene_colours.rs`), for
   layouts that `scene_speed::parse_scene` knows. Counted in Govee's library on 2027-01-02:
   226 of 240 scenes of an H619A, 101 of 110 of an H6076, none of an H6022, H6061, H6006,
-  H6008 or H6020. Not tried on a light. Not built: changing the colours of a saved effect.
+  H6008 or H6020. Not tried on a light. The colours of a saved effect can be
+  changed too (`OwnEffect::in_colours`), DIY scenes included; its speed cannot.
+* The web page loads nothing from other sites (`assets/vendor`), and has Tap-to-Run buttons
+  (`assets/components/shortcuts.js`).
+* The screenshots in `docs/images` are of made-up devices.
 * After a restart of the bridge, a light that plays an effect of the user's own is shown
   under the name of Govee's scene with the same code, if there is one.
 

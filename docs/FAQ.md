@@ -125,13 +125,15 @@ plays the scene without the cloud:
 
 ## How do I play one of Govee's scenes in other colors?
 
-On the bridge's web page, choose **My effects**, then under **Change one of Govee's scenes**
+On the bridge's web page, choose **My effects**, then under **Change a scene**
 the light and the scene. Change the colors or the speed, press **Try** to see it on the
 light, and **Save** it under a name. A few seconds later it is in the effect list of all
 your lights of that model. This needs no Govee account.
 
 * Save it under the scene's own name to replace that scene in the list.
 * The movement of the scene stays as Govee made it, and so does the number of colors.
+* **Change** next to a saved effect changes its colors again, also for a scene that you
+  made in the Govee app. Colors that you have made the same can't be told apart afterwards.
 * Only scenes that the bridge knows how to change are listed. On most light strips and
   many lamps that is nearly all of them. Some models, such as the H6022 and the H6061,
   store their scenes in another way: for those there is the speed of some scenes, or

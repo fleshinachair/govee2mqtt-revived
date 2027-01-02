@@ -228,7 +228,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/coordinator.rs` | Per-device serialization of control, follow-up poll |
 | `src/service/diagnostics.rs` | The sanitized "Report a problem" data. It ends up in public issues: add only approved items |
 | `src/service/poll_backoff.rs` | Pauses status polling after "too many requests" |
-| `src/service/http.rs`, `assets/` | HTTP API and web UI |
+| `src/service/http.rs`, `assets/` | HTTP API and web UI. Pages load nothing from other sites: libraries are in `assets/vendor` |
 | `src/service/health.rs` | What `/api/health` answers. An orchestrator may restart an unhealthy container, so count only what a restart can help |
 | `src/hass_mqtt/` | One module per HA entity type, plus `enumerator.rs` |
 | `src/platform_api.rs` | Official Platform API client and schema types |

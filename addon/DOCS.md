@@ -3,8 +3,7 @@
 A bridge between [Govee](https://govee.com) devices and Home Assistant, using
 the [MQTT integration](https://www.home-assistant.io/integrations/mqtt/).
 
-**This is a pre-release for testers.** Take a Home Assistant backup first, and
-report problems in
+Take a Home Assistant backup first, and report problems in
 [Issues](https://github.com/fleshinachair/govee2mqtt-revived/issues).
 
 ## Setup

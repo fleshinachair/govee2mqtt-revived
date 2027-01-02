@@ -1,9 +1,10 @@
 # Changelog
 
-## One hundred and sixth pre-release
+## 1.0, the first full release
 
 - New page, My effects: play one of Govee's scenes in your own colors or at another speed, and save it as an effect
 - My effects also adds the scenes that you made in the Govee app (DIY scenes), from a Tap-to-Run, without an API key
+- Web page: works without the internet, and has buttons for your Tap-to-Run shortcuts
 
 Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
 

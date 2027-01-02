@@ -1,4 +1,4 @@
-# Testing the pre-release
+# What to test
 
 Thank you for trying it. Very little in this fork has been confirmed on real
 Govee hardware, so your report counts. "It works" is useful too.
@@ -66,11 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
-New in the one hundred and sixth pre-release:
+New in 1.0:
 
 | You have | Try | Tell us |
 |---|---|---|
 | A light with LAN control | On the web page, **My effects**: choose a scene, change a color, press **Try** | The model, and whether the light shows the new color |
+| Tap-to-Run shortcuts, and a Govee account in the settings | Press one below the devices on the web page | Whether it runs |
 | A scene that you made in the Govee app, and a Govee account in the settings | Put it in a Tap-to-Run, save it on **My effects**, and press **Play** | Whether it looks as it does in the app |
 
 New in the one hundred and fifth pre-release:

@@ -14,11 +14,37 @@ under the repository owner's light supervision. The issue fixes made here, and
 the porting of other people's pull requests, were coded by Claude. Original
 authors are credited in the commit history.
 
-> **Pre-release.** This is an early build for testers. It passes its automated
-> tests, but most changes have not been confirmed on real hardware by this
-> fork. Take a Home Assistant backup first, and please
-> [report what breaks](#something-not-working-report-it).
-> [What changed](RELEASE_NOTES.md) · [What to test](TESTING.md) · [What is not fixed](docs/STATUS.md) · [What 1.0 will be](docs/V1.md)
+[What 1.0 is](docs/V1.md) · [What changed](RELEASE_NOTES.md) · [What is and is not fixed](docs/STATUS.md) · [What to test](TESTING.md)
+
+## What it adds to wez's version
+
+Your entities stay the same. These are new (the devices shown are made up):
+
+**A web page that controls everything**, on a computer, on a phone and inside Home
+Assistant: effects, colors, the separate lights of a lamp, and Tap-to-Run.
+
+<img src="docs/images/devices.png" alt="The device list with power, color, white, brightness and effect for each light, and buttons for Tap-to-Run" width="100%">
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><b>On a phone</b><br><br><img src="docs/images/phone.png" alt="The same list on a phone, with one light opened to show its controls"></td>
+    <td valign="top"><b>Your own effects:</b> Govee's scenes in your colors, or scenes that you made in the Govee app. <a href="docs/FAQ.md#how-do-i-play-one-of-govees-scenes-in-other-colors">How</a><br><br><img src="docs/images/my-effects.png" alt="The My effects page, with saved effects and a scene whose colors and speed are being changed"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Two-step verification:</b> type in the code that Govee emails you. <a href="docs/CONFIG.md#two-factor-authentication-2fa">More</a><br><br><img src="docs/images/sign-in.png" alt="The web page asking for Govee's verification code"></td>
+    <td valign="top"><b>Learn from the Govee app:</b> record what the app does, so that it can be added. <a href="docs/FAQ.md#the-govee-app-can-do-something-that-the-bridge-cant-how-can-i-help">More</a><br><br><img src="docs/images/learn.png" alt="The page that records what a device reports while you change something in the Govee app"></td>
+  </tr>
+</table>
+
+**In Home Assistant:** fan entities, Effect Speed, fades, next and previous scene, energy
+of the H5086 plug, device events such as "water empty", a switch for each light of some
+lamps, and lights without power shown as unavailable. More works over your own network, and
+the bridge starts when Govee's servers are down. See [Features](#features) and
+[what 1.0 is](docs/V1.md).
+
+**How much is tested?** Every build passes its automated tests, and people confirm fixes on
+their own devices, but nobody has every model. Take a Home Assistant backup first, and
+please [report what breaks](#something-not-working-report-it).
 
 **Updates come often, on purpose.** This fork exists to get fixes to people
 quickly, so each fix is released as soon as it is ready and tested, not held
@@ -145,7 +171,7 @@ To go back, stop this add-on and start the old one.
 |Scenes in Your Own Colors|LAN or IoT|On the web page, under [My effects](docs/FAQ.md#how-do-i-play-one-of-govees-scenes-in-other-colors)|
 |Music Modes|API Key|Find in the list of Effects for the light in Home Assistant|
 |Effect Speed|LAN or IoT|An `Effect Speed` control for effects that have a speed. See the [FAQ](docs/FAQ.md#how-do-i-change-the-speed-of-an-effect)|
-|Tap-to-Run / One Click Scene|IoT|Find in the overall list of Scenes in Home Assistant, as well as under the `Govee to MQTT` device|
+|Tap-to-Run / One Click Scene|IoT|Find in the overall list of Scenes in Home Assistant, under the `Govee to MQTT` device, and below the devices on the web page|
 |Live Device Status Updates|LAN and/or IoT|Devices typically report most changes within a couple of seconds.|
 |Light Transitions|LAN|Set `transition` (seconds) on `light.turn_on` together with a brightness. Fades of 2 seconds or more are made of stepped brightness commands; shorter ones apply at once. Any newer command ends a fade|
 |Energy Monitoring|IoT|Power, energy, voltage, current and power factor sensors for the H5086 smart plug|
