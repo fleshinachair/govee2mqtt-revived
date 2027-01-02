@@ -14,7 +14,7 @@ under the repository owner's light supervision. The issue fixes made here, and
 the porting of other people's pull requests, were coded by Claude. Original
 authors are credited in the commit history.
 
-[What 1.0 is](docs/V1.md) · [What changed](RELEASE_NOTES.md) · [What is and is not fixed](docs/STATUS.md) · [What to test](TESTING.md)
+[What 1.0 is](docs/V1.md) · [What changed](RELEASE_NOTES.md) · [What is and is not fixed](docs/STATUS.md) · [Pull requests in it](docs/PULL_REQUESTS.md) · [What to test](TESTING.md)
 
 ## What it adds to wez's version
 
@@ -45,6 +45,27 @@ the bridge starts when Govee's servers are down. See [Features](#features) and
 **How much is tested?** Every build passes its automated tests, and people confirm fixes on
 their own devices, but nobody has every model. Take a Home Assistant backup first, and
 please [report what breaks](#something-not-working-report-it).
+
+## What it fixes
+
+**127 of the issues open in wez's tracker have a fix here.** 11 are
+confirmed on a real device or account. The rest wait for somebody to try them: if one is
+yours, [tell us](https://github.com/fleshinachair/govee2mqtt-revived/issues). For example:
+
+* **Starting:** no longer stops when Govee is down ([#76](https://github.com/wez/govee2mqtt/issues/76)), at a group made in the Govee app
+  ([#760](https://github.com/wez/govee2mqtt/issues/760)), or at a name that is not in English ([#603](https://github.com/wez/govee2mqtt/issues/603)).
+* **Signing in:** two-step verification ([#627](https://github.com/wez/govee2mqtt/issues/627)), and "app version is too low" ([#626](https://github.com/wez/govee2mqtt/issues/626)).
+* **Staying connected:** entities come back after a restart of Home Assistant ([#572](https://github.com/wez/govee2mqtt/issues/572)), and
+  the bridge waits for an MQTT broker that starts late ([#402](https://github.com/wez/govee2mqtt/issues/402)).
+* **Lights:** effects that did nothing on some lamps ([#666](https://github.com/wez/govee2mqtt/issues/666)), going dark at some whites ([#742](https://github.com/wez/govee2mqtt/issues/742), [#775](https://github.com/wez/govee2mqtt/issues/775)), and
+  lights without power that still showed as on, with a setting ([#551](https://github.com/wez/govee2mqtt/issues/551)).
+* **Tap-to-Run:** shortcuts load and run ([#737](https://github.com/wez/govee2mqtt/issues/737)).
+* **Home Assistant:** real fan entities ([#87](https://github.com/wez/govee2mqtt/issues/87)), and a Status sensor that no longer fills the
+  database ([#758](https://github.com/wez/govee2mqtt/issues/758)).
+
+**All of them:** [fixes by issue, and what is not fixed](docs/STATUS.md) ·
+[the 83 pull requests that are in it, and who wrote them](docs/PULL_REQUESTS.md) ·
+[every change, build by build](RELEASE_NOTES.md)
 
 **Updates come often, on purpose.** This fork exists to get fixes to people
 quickly, so each fix is released as soon as it is ready and tested, not held
@@ -239,9 +260,25 @@ Contributions to this fork:
   H60B2 music palettes
   ([#6](https://github.com/fleshinachair/govee2mqtt-revived/pull/6)), and
   music palettes for the H7025, H61E5 and H8057
-  ([#8](https://github.com/fleshinachair/govee2mqtt-revived/pull/8))
-* [Brian Egge](https://github.com/brianegge): the H6602's scenes
-  ([#85](https://github.com/fleshinachair/govee2mqtt-revived/pull/85))
+  ([#8](https://github.com/fleshinachair/govee2mqtt-revived/pull/8)), and commands for
+  lamps that drop what follows a power-on ([#17](https://github.com/fleshinachair/govee2mqtt-revived/pull/17))
+* [Brian Egge](https://github.com/brianegge): the H6602's scenes, the segments of the
+  H61A2, and the two bars of the H6046 ([#85](https://github.com/fleshinachair/govee2mqtt-revived/pull/85), [#89](https://github.com/fleshinachair/govee2mqtt-revived/pull/89), [#90](https://github.com/fleshinachair/govee2mqtt-revived/pull/90))
+* [infy1995](https://github.com/infy1995): the code for two-step verification on the web
+  page, the scene picked in the Govee app, and most of what the H2800 can do
+  ([#20](https://github.com/fleshinachair/govee2mqtt-revived/pull/20), [#19](https://github.com/fleshinachair/govee2mqtt-revived/pull/19), [#29](https://github.com/fleshinachair/govee2mqtt-revived/pull/29) and 15 more)
+* [kaisengit](https://github.com/kaisengit): the H16B0 and the H60B0, and how to find a
+  lamp's LAN packets ([#52](https://github.com/fleshinachair/govee2mqtt-revived/pull/52), [#62](https://github.com/fleshinachair/govee2mqtt-revived/pull/62), [#63](https://github.com/fleshinachair/govee2mqtt-revived/pull/63), [#64](https://github.com/fleshinachair/govee2mqtt-revived/pull/64), [#66](https://github.com/fleshinachair/govee2mqtt-revived/pull/66), [#67](https://github.com/fleshinachair/govee2mqtt-revived/pull/67))
+* [mnbf9rca](https://github.com/mnbf9rca): scenes borrowed from other models, the H619A and
+  H619C, and security updates ([#74](https://github.com/fleshinachair/govee2mqtt-revived/pull/74), [#75](https://github.com/fleshinachair/govee2mqtt-revived/pull/75), [#76](https://github.com/fleshinachair/govee2mqtt-revived/pull/76), [#77](https://github.com/fleshinachair/govee2mqtt-revived/pull/77), [#78](https://github.com/fleshinachair/govee2mqtt-revived/pull/78))
+* [wi1k1n](https://github.com/wi1k1n): the H2800 ([#9](https://github.com/fleshinachair/govee2mqtt-revived/pull/9), [#15](https://github.com/fleshinachair/govee2mqtt-revived/pull/15), [#18](https://github.com/fleshinachair/govee2mqtt-revived/pull/18))
+* [skwash](https://github.com/skwash): the H1310 and H1370 ceiling fans, and the H7129
+  purifier ([#82](https://github.com/fleshinachair/govee2mqtt-revived/pull/82), [#83](https://github.com/fleshinachair/govee2mqtt-revived/pull/83))
+* [erikpendragon](https://github.com/erikpendragon): the H706A, H706B and H706C ([#7](https://github.com/fleshinachair/govee2mqtt-revived/pull/7))
+* [Locoxella](https://github.com/Locoxella): video mode of the H6054 ([#28](https://github.com/fleshinachair/govee2mqtt-revived/pull/28))
+* [danieldubrovski](https://github.com/danieldubrovski): the H1270 ([#27](https://github.com/fleshinachair/govee2mqtt-revived/pull/27))
+* [Wueschli](https://github.com/Wueschli): the ripple light of the H60B0 ([#72](https://github.com/fleshinachair/govee2mqtt-revived/pull/72))
+* [LiveForToday](https://github.com/LiveForToday): the H6052 ([#48](https://github.com/fleshinachair/govee2mqtt-revived/pull/48))
 * [Jason Willett](https://github.com/MatrixJson): fan entities for the H1310 and
   H1370 ceiling fans
   ([#95](https://github.com/fleshinachair/govee2mqtt-revived/pull/95),
@@ -316,6 +353,17 @@ Authors of open upstream pull requests applied here:
   ([#715](https://github.com/wez/govee2mqtt/pull/715))
 * [kencarsick](https://github.com/kencarsick): H6098 video mode
   ([#690](https://github.com/wez/govee2mqtt/pull/690))
+* [Numline1](https://github.com/Numline1): Effect Speed
+  ([#724](https://github.com/wez/govee2mqtt/pull/724))
+* [AnthonyJZuniga](https://github.com/AnthonyJZuniga): DreamView steps in Tap-to-Run
+  ([#773](https://github.com/wez/govee2mqtt/pull/773)), and shortcuts that ran only once
+  ([#772](https://github.com/wez/govee2mqtt/pull/772))
+* [smint86](https://github.com/smint86): scenes over the LAN
+  ([#754](https://github.com/wez/govee2mqtt/pull/754))
+* [Kuro4S](https://github.com/Kuro4S): fan speed of the H1310
+  ([#698](https://github.com/wez/govee2mqtt/pull/698))
+* [logicallyincorrect](https://github.com/logicallyincorrect): H60A6
+  ([#757](https://github.com/wez/govee2mqtt/pull/757))
 
 Others whose work arrived through `govee2mqtt-extended`:
 
