@@ -1261,6 +1261,20 @@ impl State {
             .note_command(route, setting);
     }
 
+    /// The Platform API has accepted `command`, which was asked for at `issued`.
+    /// `device` is as it was before that.
+    async fn note_platform_setting(
+        &self,
+        device: &Device,
+        command: LampCommand,
+        issued: chrono::DateTime<chrono::Utc>,
+    ) {
+        let was_on = device.device_state().is_some_and(|state| state.on);
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .note_platform_setting(command, issued, was_on);
+    }
+
     /// The lamp to switch over the LAN. `None` for one that such a command
     /// restarts, if there is another way to switch it.
     async fn lan_for_power<'a>(&self, device: &'a Device) -> Option<&'a LanDevice> {
@@ -1674,8 +1688,11 @@ impl State {
         if let Some(client) = self.get_platform_client().await {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} brightness");
+                let issued = chrono::Utc::now();
                 client.set_brightness(info, percent).await?;
                 self.note_command(device, Route::Platform, Setting::Brightness(percent))
+                    .await;
+                self.note_platform_setting(device, LampCommand::Brightness(percent), issued)
                     .await;
                 self.assume_group_light(device, GroupLight::Brightness(percent))
                     .await;
@@ -1731,7 +1748,10 @@ impl State {
         if let Some(client) = self.get_platform_client().await {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} color temperature");
+                let issued = chrono::Utc::now();
                 client.set_color_temperature(info, kelvin).await?;
+                self.note_platform_setting(device, LampCommand::Kelvin(kelvin), issued)
+                    .await;
                 self.device_mut(&device.sku, &device.id)
                     .await
                     .set_active_scene(None);
@@ -2548,7 +2568,10 @@ impl State {
         if let Some(client) = self.get_platform_client().await {
             if let Some(info) = &device.http_device_info {
                 log::info!("Using Platform API to set {device} color");
+                let issued = chrono::Utc::now();
                 client.set_color_rgb(info, r, g, b).await?;
+                let command = LampCommand::Colour(DeviceColor { r, g, b });
+                self.note_platform_setting(device, command, issued).await;
                 self.device_mut(&device.sku, &device.id)
                     .await
                     .set_active_scene(None);

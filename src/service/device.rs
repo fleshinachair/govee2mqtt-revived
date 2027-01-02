@@ -19,6 +19,7 @@ use crate::platform_api::{
 };
 use crate::service::account_commands::{AccountCommands, Remedy, API_KEY_FOR};
 use crate::service::command_check::{CommandChecks, Route, Setting};
+use crate::service::lamp_command::LampCommand;
 use crate::service::off_watch::{OffWatch, Seen};
 use crate::service::outside_changes::OutsideChanges;
 use crate::service::quirks::{
@@ -265,16 +266,28 @@ fn with_segment_count(
 
 /// A control request the Platform API reported as successful
 #[derive(Clone, Debug)]
-pub struct PendingPlatformControl {
-    pub instance: String,
-    pub value: serde_json::Value,
-    pub issued: DateTime<Utc>,
+struct PendingPlatformControl {
+    instance: String,
+    value: serde_json::Value,
+    issued: DateTime<Utc>,
+}
+
+impl PendingPlatformControl {
+    fn is_fresh(&self) -> bool {
+        is_in_control_window(self.issued)
+    }
 }
 
 /// How long a successful control request wins over a contradicting poll.
 /// The Platform API state can lag a control request by several seconds
 /// (wez/govee2mqtt#695).
 const PENDING_CONTROL_WINDOW_SECS: i64 = 25;
+
+/// Whether the Platform API may still be late with what was asked for at
+/// `issued`
+fn is_in_control_window(issued: DateTime<Utc>) -> bool {
+    Utc::now().signed_duration_since(issued).num_seconds() < PENDING_CONTROL_WINDOW_SECS
+}
 
 /// Whether a Platform API state reply calls the device offline
 fn says_offline(state: &HttpDeviceState) -> bool {
@@ -408,9 +421,12 @@ pub struct Device {
     /// What its extra switches were last told
     toggle_requests: ToggleRequests,
 
-    /// A control request the Platform API accepted that its state endpoint
-    /// may not show yet (see `apply_platform_control`)
-    pub pending_platform_control: Option<PendingPlatformControl>,
+    /// Control requests the Platform API accepted that its state endpoint
+    /// may not show yet, one for each instance (see `apply_platform_control`)
+    pending_platform_controls: Vec<PendingPlatformControl>,
+    /// The last brightness, colour or white that the Platform API accepted,
+    /// and when it was asked for (see `note_platform_setting`)
+    platform_setting: Option<(LampCommand, DateTime<Utc>)>,
     /// For a group, which Govee reports no status for: whether the last
     /// command from this bridge turned it on or off, and when
     assumed_group_power: Option<(bool, DateTime<Utc>)>,
@@ -2189,17 +2205,17 @@ impl Device {
                 }
             }
         }
-        if let Some(pending) = self.pending_platform_control.clone() {
-            let fresh = Utc::now()
-                .signed_duration_since(pending.issued)
-                .num_seconds()
-                < PENDING_CONTROL_WINDOW_SECS;
+        let mut all_pending = std::mem::take(&mut self.pending_platform_controls);
+        all_pending.retain(|pending| {
             let cap = state
                 .capabilities
                 .iter_mut()
                 .find(|c| c.instance.eq_ignore_ascii_case(&pending.instance));
             match cap {
-                Some(cap) if fresh && cap.state.pointer("/value") != Some(&pending.value) => {
+                Some(cap)
+                    if pending.is_fresh()
+                        && cap.state.pointer("/value") != Some(&pending.value) =>
+                {
                     // Stale: keep showing the value the control request set
                     log::info!(
                         "Platform API state for {} {} lags the last command; keeping {}",
@@ -2208,12 +2224,12 @@ impl Device {
                         pending.value
                     );
                     cap.state = serde_json::json!({ "value": pending.value });
+                    true
                 }
-                _ => {
-                    self.pending_platform_control.take();
-                }
+                _ => false,
             }
-        }
+        });
+        self.pending_platform_controls = all_pending;
         self.keep_scene_through_late_off(&mut state);
         if self.leaves_out_known_power(&state) {
             log::info!("The Platform API state for {self} leaves out whether it is on");
@@ -2222,7 +2238,41 @@ impl Device {
         }
         self.http_device_state.replace(state);
         self.last_http_device_state_update.replace(Utc::now());
+        if let Some(reported) = self.own_report_over_late_answer() {
+            self.last_http_device_state_update.replace(reported);
+        }
         self.clear_scene_if_light_powered_off(self.compute_http_device_state());
+    }
+
+    /// When the light itself last reported, if that says more than the answer
+    /// of the Platform API that was just stored: it came after the last setting
+    /// that the Platform API accepted, and the answer does not show that setting
+    /// yet. The answer then gets the time of the report, which goes on counting.
+    fn own_report_over_late_answer(&self) -> Option<DateTime<Utc>> {
+        let (command, issued) = self.platform_setting?;
+        let reported = self
+            .last_iot_device_status_update
+            .filter(|at| *at >= issued && is_in_control_window(issued))?;
+        // One from just before the setting reached the light
+        if !self.compute_iot_device_state()?.on {
+            return None;
+        }
+        let answer = self.compute_http_device_state()?;
+        let shown = LanDeviceStatus {
+            on: answer.on,
+            brightness: answer.brightness,
+            color: answer.color,
+            color_temperature_kelvin: answer.kelvin,
+            mode: None,
+        };
+        let is_late = !answer.on || !command.is_confirmed_by(&shown, Duration::MAX);
+        is_late.then(|| {
+            log::info!(
+                "The Platform API state for {self} does not show {command} yet; keeping \
+                 what the light reports itself"
+            );
+            reported
+        })
     }
 
     /// Whether a state reply of the Platform API is incomplete: it does not
@@ -2308,21 +2358,54 @@ impl Device {
         };
         cap.state = serde_json::json!({ "value": value.clone() });
         self.last_http_device_state_update.replace(Utc::now());
-        self.pending_platform_control
-            .replace(PendingPlatformControl {
-                instance: instance.to_string(),
-                value,
-                issued: Utc::now(),
-            });
+        self.expect_platform_value(instance, value);
         true
+    }
+
+    /// For a while, an answer of the Platform API that says otherwise is taken
+    /// for a late one
+    fn expect_platform_value(&mut self, instance: &str, value: serde_json::Value) {
+        self.pending_platform_controls
+            .retain(|pending| !pending.instance.eq_ignore_ascii_case(instance));
+        self.pending_platform_controls.push(PendingPlatformControl {
+            instance: instance.to_string(),
+            value,
+            issued: Utc::now(),
+        });
+    }
+
+    /// The Platform API accepted a brightness, colour or white for this light,
+    /// asked for at `issued`, when the light was on or not. That switches a
+    /// light on, so an "off" from just before no longer stands, and an answer
+    /// that says "off" is a late one (fleshinachair/govee2mqtt-revived#104).
+    pub fn note_platform_setting(
+        &mut self,
+        command: LampCommand,
+        issued: DateTime<Utc>,
+        was_on: bool,
+    ) {
+        let is_known_light =
+            self.device_type() == DeviceType::Light && self.http_device_state.is_some();
+        if !is_known_light || command == LampCommand::Brightness(0) {
+            return;
+        }
+        self.platform_setting = Some((command, issued));
+        let was_told_off = self
+            .pending_platform_controls
+            .iter()
+            .any(|pending| pending.instance == "powerSwitch" && pending.value.as_u64() == Some(0));
+        // One that was on may have been switched off by somebody since
+        if !was_on || was_told_off {
+            self.expect_platform_value("powerSwitch", serde_json::json!(1));
+        }
     }
 
     /// True while a recent control request still waits for the Platform
     /// API state to agree with it
     pub fn has_pending_platform_control(&self) -> bool {
-        self.pending_platform_control.as_ref().is_some_and(|p| {
-            Utc::now().signed_duration_since(p.issued).num_seconds() < PENDING_CONTROL_WINDOW_SECS
-        })
+        self.pending_platform_controls
+            .iter()
+            .any(PendingPlatformControl::is_fresh)
     }
 
     pub fn set_undoc_device_info(
@@ -3850,6 +3933,121 @@ mod test {
         assert!(!device.has_pending_platform_control());
         device.set_http_device_state(power_state(0));
         assert!(!device.compute_http_device_state().unwrap().on);
+    }
+
+    /// An H605C that reports `on` and `brightness` through the account
+    fn report_itself(device: &mut Device, on: bool, brightness: u8) {
+        device.set_iot_device_status(LanDeviceStatus {
+            on,
+            brightness,
+            ..Default::default()
+        });
+    }
+
+    fn power_and_brightness(on: u32, brightness: u32) -> HttpDeviceState {
+        let mut state = power_state(on);
+        state.capabilities.push(
+            serde_json::from_value(serde_json::json!({
+                "type": "devices.capabilities.range",
+                "instance": "brightness",
+                "state": {"value": brightness}
+            }))
+            .unwrap(),
+        );
+        state
+    }
+
+    /// fleshinachair/govee2mqtt-revived#104: off, and on again with a
+    /// brightness within the 25 seconds that the "off" is waited for
+    #[test]
+    fn a_light_that_is_soon_on_again_is_not_shown_as_off() {
+        let mut device = Device::new("H605C", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_http_device_state(power_and_brightness(1, 50));
+        device.apply_platform_control("powerSwitch", serde_json::json!(0));
+        assert!(!device.device_state().unwrap().on);
+
+        let issued = Utc::now();
+        report_itself(&mut device, true, 100);
+        // Whether the light had reported before the request was made or after
+        for was_on in [false, true] {
+            device.apply_platform_control("powerSwitch", serde_json::json!(0));
+            device.note_platform_setting(LampCommand::Brightness(100), issued, was_on);
+            device.set_http_device_state(power_and_brightness(1, 100));
+            let shown = device.device_state().unwrap();
+            assert_eq!((shown.on, shown.brightness), (true, 100));
+            assert!(!device.has_pending_platform_control());
+        }
+    }
+
+    /// The other half of it: the light has reported, the Platform API is late
+    #[test]
+    fn a_late_answer_does_not_replace_the_lights_own_report() {
+        let shown = |device: &Device| {
+            let state = device.device_state().unwrap();
+            (state.on, state.brightness)
+        };
+        let mut device = Device::new("H605C", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_http_device_state(power_and_brightness(0, 20));
+        device.note_platform_setting(LampCommand::Brightness(80), Utc::now(), false);
+        report_itself(&mut device, true, 80);
+        // Off, and then on at the old brightness
+        for on in [0, 1] {
+            device.set_http_device_state(power_and_brightness(on, 20));
+            assert_eq!(shown(&device), (true, 80), "{on}");
+        }
+        // It catches up
+        device.set_http_device_state(power_and_brightness(1, 80));
+        assert!(!device.has_pending_platform_control());
+        assert_eq!(shown(&device), (true, 80));
+
+        // Once the answer does show the setting, it counts like any other
+        device.note_platform_setting(LampCommand::Brightness(30), Utc::now(), true);
+        device.set_http_device_state(power_and_brightness(1, 30));
+        assert_eq!(shown(&device), (true, 30));
+
+        // So does one that the light has said nothing about since
+        device.last_iot_device_status_update = Some(Utc::now() - chrono::Duration::minutes(1));
+        device.note_platform_setting(LampCommand::Brightness(60), Utc::now(), true);
+        device.set_http_device_state(power_and_brightness(1, 31));
+        assert_eq!(shown(&device), (true, 31));
+
+        // A report from just before the light took the setting is no evidence
+        device.note_platform_setting(LampCommand::Brightness(60), Utc::now(), false);
+        report_itself(&mut device, false, 31);
+        device.set_http_device_state(power_and_brightness(1, 60));
+        assert_eq!(shown(&device), (true, 60));
+    }
+
+    #[test]
+    fn a_setting_does_not_make_up_a_power_state() {
+        // Somebody may have switched off a light that was on
+        let mut device = Device::new("H605C", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_http_device_state(power_and_brightness(1, 50));
+        device.note_platform_setting(LampCommand::Brightness(80), Utc::now(), true);
+        device.set_http_device_state(power_and_brightness(0, 80));
+        assert!(!device.device_state().unwrap().on);
+
+        // Not a light: brightness stands in for its power there
+        let mut humidifier = Device::new("H7160", "AA:BB:CC:DD:EE:FF:42:2B");
+        humidifier.set_http_device_state(power_and_brightness(0, 0));
+        humidifier.note_platform_setting(LampCommand::Brightness(80), Utc::now(), false);
+        assert!(!humidifier.has_pending_platform_control());
+        // Nothing is known of a group
+        let mut group = Device::new("GeneralGroup", "11263859");
+        group.note_platform_setting(LampCommand::Brightness(80), Utc::now(), false);
+        assert!(!group.has_pending_platform_control());
+    }
+
+    #[test]
+    fn controls_of_two_switches_are_waited_for_separately() {
+        let mut device = Device::new("H605C", "AA:BB:CC:DD:EE:FF:42:2A");
+        device.set_http_device_state(power_and_brightness(0, 20));
+        device.apply_platform_control("brightness", serde_json::json!(70));
+        device.apply_platform_control("powerSwitch", serde_json::json!(1));
+        device.set_http_device_state(power_and_brightness(1, 20));
+        assert!(device.has_pending_platform_control());
+        let shown = device.device_state().unwrap();
+        assert_eq!((shown.on, shown.brightness), (true, 70));
     }
 
     #[test]
