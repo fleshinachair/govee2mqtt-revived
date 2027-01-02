@@ -1,5 +1,14 @@
 # Changelog
 
+## One hundred and fifth pre-release
+
+- A light with a weak Wi-Fi link gets the whole command, and an "off" without an answer is sent again
+- A light controlled through Govee's API no longer shows as off when it was soon switched on again
+- H619A: music effects go over the LAN
+- H5059 leak sensor: the log says whether an event was read as wet or dry
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## One hundred and fourth pre-release
 
 - H6020: effects work over the LAN, without a Govee API key too

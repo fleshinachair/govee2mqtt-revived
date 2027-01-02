@@ -66,6 +66,15 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the one hundred and fifth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with LAN control that is far from the router | Set a brightness and a color together, then switch it off | Whether it does both, and goes off |
+| A light without LAN control, and an API key | Switch it off, and within 10 seconds on again with a brightness | Whether Home Assistant goes on showing it as on |
+| An H619A with LAN control | Pick Music: Fountain | Whether the strip plays it, and in which colors |
+| An H5059 leak sensor | Wet it once | What Moisture shows, and the log lines that say "platform MQTT" |
+
 New in the one hundred and fourth pre-release:
 
 | You have | Try | Tell us |

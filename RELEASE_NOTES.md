@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): one hundred and fourth pre-release
+# Govee to MQTT (Revived): one hundred and fifth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -33,6 +33,28 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the one hundred and fourth pre-release
+
+* **A light with a weak Wi-Fi link gets the whole command.** If it took a command and its
+  answers over the LAN got lost, the rest was left out: a brightness without the colour, or
+  a fade that stayed at 1%. An "off" that gets no answer is now sent once more, and through
+  Govee's cloud as well if you have an API key or a Govee account set up. Reported by
+  jknysz (#105).
+* **A light controlled through Govee's API no longer shows as off while it is lit**, when
+  you switched it off and soon on again with a brightness, color or white. A late answer
+  from Govee also no longer replaces what the light itself reported since. Reported by
+  jknysz (#104) on an H601A.
+* **H619A: music effects go over the LAN**, all eleven. crameyg found the codes and tried
+  them on their strip (#102). Not yet tried through the bridge. A color you give with the
+  effect is sent too; whether the strip takes it is not known.
+* **H5059 leak sensor:** the log now says whether an event was read as wet or dry, and
+  shows an event that can't be read. That is to find out why **Moisture** stays unknown for
+  khilzinger (#45).
+
+Confirmed by jknysz since the last one: the H6076 plays Torch, Skittles, CandyCrush, Fusion
+and Luminous over the LAN (#91), the H6006 and H6008 take 6500 K (#100), and the buttons
+for the separate lights of an H60B0 work (#97).
 
 ## New since the one hundred and third pre-release
 

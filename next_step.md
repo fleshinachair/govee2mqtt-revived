@@ -37,7 +37,27 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: one hundred and fourth pre-release
+## Status: one hundred and fifth pre-release
+
+On 2027-01-02:
+
+* fleshinachair/govee2mqtt-revived#105, from jknysz (code review): `StatusTimeout` after a
+  command no longer ends one with several steps (`carry_on_if_unconfirmed`), and "off" is
+  repeated once, then sent through the cloud (`await_lan_status`, `switch_over_lan`).
+* fleshinachair/govee2mqtt-revived#104, from jknysz (H601A): `note_platform_setting`,
+  `own_report_over_late_answer`, and one pending control for each instance. Not covered: a
+  light without reports of its own may show an old brightness if the one poll after a
+  command gets a late answer.
+* fleshinachair/govee2mqtt-revived#102, from crameyg: the H619A's music styles over the
+  LAN. Not tried: a fixed colour, and Energic with automatic colours.
+* fleshinachair/govee2mqtt-revived#45, H5059: events arrive, Moisture is unknown, and the
+  cause is not found. The log now says what was read.
+* Asked for, not built: fleshinachair/govee2mqtt-revived#103, effects from frames that the
+  Learn page recorded, such as a DIY scene, sent over the LAN.
+
+---
+
+## Earlier status: one hundred and fourth pre-release
 
 On 2027-01-01:
 
